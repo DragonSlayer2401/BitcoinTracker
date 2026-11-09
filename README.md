@@ -93,3 +93,7 @@ Start with [AGENTS.md](AGENTS.md) for repository rules and documentation routing
 
 See [Bot implementation status](docs/BOT_IMPLEMENTATION_STATUS.md) for the current phase and Phase 1 audit,
 observed checks, existing capabilities, and remaining acceptance evidence.
+
+For the planned forecast redesign, use [Prediction redesign phases](docs/prediction-redesign-phases.md).
+Forecast R1–R6 provide separate implementation prompts, visible deliverables and review checkpoints.
+They are independent of the bot implementation phase numbering.
