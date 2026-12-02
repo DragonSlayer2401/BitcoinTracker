@@ -2,9 +2,10 @@ import { getPredictionLabel } from '@/features/Forecasting/utils/predictionLabel
 import { useRef, useState } from 'react';
 import { Button, Modal, Table } from 'react-bootstrap';
 import Icon from '@/components/Icon';
+import { SnapshotPage } from '../../../components/ForecastSnapshotHistory';
 import { formatCountdown, formatPercent, formatPrice, formatTime } from '@/utils/format.utils';
 
-function ForecastTable({ forecasts, now, compact = false }) {
+function ForecastTable({ forecasts, now, compact = false, onInspect = null }) {
   return (
     <Table
       responsive={!compact}
@@ -61,6 +62,19 @@ function ForecastTable({ forecasts, now, compact = false }) {
                   {['analyzing', 'withheld'].includes(entry.status)
                     ? 'Not issued'
                     : `${formatPercent(entry.aboveProbability)} / ${formatPercent(entry.belowProbability)}`}
+                  {onInspect &&
+                    entry.kalshiMarket?.ticker &&
+                    Number.isFinite(entry.aboveProbability) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="link"
+                        className="d-block p-0"
+                        onClick={() => onInspect(entry)}
+                      >
+                        Inspect same-time V2 snapshots
+                      </Button>
+                    )}
                 </td>
                 <td className="tabular">
                   {formatPrice(entry.observedPrice)}
@@ -157,6 +171,7 @@ function EmptyJournal() {
 
 const JournalPanel = ({ forecasts, summary, outcomeGroups, now, onClear }) => {
   const [showHistory, setShowHistory] = useState(false);
+  const [inspectedCall, setInspectedCall] = useState(null);
   const [showClear, setShowClear] = useState(false);
   const historyButton = useRef(null);
   const hasCompletedForecasts = forecasts.some(
@@ -176,7 +191,10 @@ const JournalPanel = ({ forecasts, summary, outcomeGroups, now, onClear }) => {
           ref={historyButton}
           size="sm"
           variant="outline-secondary"
-          onClick={() => setShowHistory(true)}
+          onClick={() => {
+            setInspectedCall(null);
+            setShowHistory(true);
+          }}
         >
           View history
         </Button>
@@ -211,21 +229,49 @@ const JournalPanel = ({ forecasts, summary, outcomeGroups, now, onClear }) => {
           </Modal.Title>
         </Modal.Header>
         <Modal.Body>
-          <p className="small text-secondary">
-            Recorded forecasts and observed outcomes · Stored in this browser
-          </p>
-          {forecasts.length ? <ForecastTable forecasts={forecasts} now={now} /> : <EmptyJournal />}
-          <div className="mt-3">
-            <h3 className="h6">Kalshi · official results</h3>
-            <JournalSummary summary={outcomeGroups?.kalshi ?? summary} />
-          </div>
-          <p className="small text-secondary mt-2 mb-0">
-            Yes includes ties. Brier score is probability error; lower is better. Neutral calls and
-            no-call windows are excluded from directional accuracy. No-call windows have no
-            probability error score. Call coverage is the fraction of observation decisions that
-            issued a fixed prediction. Personal, overlapping observations are not an independent
-            validation set.
-          </p>
+          {inspectedCall ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline-secondary"
+                onClick={() => setInspectedCall(null)}
+              >
+                Back to saved calls
+              </Button>
+              <h3 className="h6 mt-3">V2 observations at the fixed-call time</h3>
+              <p>
+                {inspectedCall.kalshiMarket.ticker} ·{' '}
+                {new Date(inspectedCall.createdAt).toISOString()}
+              </p>
+              <SnapshotPage
+                ticker={inspectedCall.kalshiMarket.ticker}
+                asOf={inspectedCall.createdAt}
+              />
+            </>
+          ) : (
+            <>
+              <p className="small text-secondary">
+                Recorded forecasts and observed outcomes · Stored in this browser
+              </p>
+              {forecasts.length ? (
+                <ForecastTable forecasts={forecasts} now={now} onInspect={setInspectedCall} />
+              ) : (
+                <EmptyJournal />
+              )}
+              <div className="mt-3">
+                <h3 className="h6">Kalshi · official results</h3>
+                <JournalSummary summary={outcomeGroups?.kalshi ?? summary} />
+              </div>
+              <p className="small text-secondary mt-2 mb-0">
+                Yes includes ties. Brier score is probability error; lower is better. Neutral calls
+                and no-call windows are excluded from directional accuracy. No-call windows have no
+                probability error score. Call coverage is the fraction of observation decisions that
+                issued a fixed prediction. Personal, overlapping observations are not an independent
+                validation set.
+              </p>
+            </>
+          )}
         </Modal.Body>
         <Modal.Footer>
           <Button variant="outline-secondary" onClick={() => setShowHistory(false)}>

@@ -13,6 +13,7 @@ const MAXIMUM_FRAMES_PER_SECOND = 1000;
 /** One optional public venue connection shared by its owning browser or collector lifecycle. */
 export function createDerivativesStream({
   onUpdate = () => {},
+  onCapture,
   WebSocketImpl = globalThis.WebSocket,
   now = Date.now,
   timers = globalThis,
@@ -118,6 +119,7 @@ export function createDerivativesStream({
 
   function fail(reason) {
     if (stopped || reconnectTimer !== null) return;
+    onCapture?.({ kind: 'gap', receivedAt: now(), reason });
     closeSocket();
     clearMarket();
     transportStatus = 'reconnecting';
@@ -170,6 +172,7 @@ export function createDerivativesStream({
       connection.onopen = () => {
         if (socket !== connection || stopped) return;
         connectedAt = now();
+        onCapture?.({ kind: 'connected', receivedAt: connectedAt });
         transportStatus = 'connected';
         lastPingAt = connectedAt;
         try {
@@ -182,8 +185,9 @@ export function createDerivativesStream({
       };
       connection.onmessage = (event) => {
         if (socket !== connection || stopped) return;
+        const timestamp = now();
+        let capturedFrame = null;
         try {
-          const timestamp = now();
           const second = Math.floor(timestamp / 1000);
           if (second !== frameSecond) {
             frameSecond = second;
@@ -199,11 +203,27 @@ export function createDerivativesStream({
             frameCharacters > MAXIMUM_FRAME_CHARACTERS_PER_SECOND
           )
             throw new Error('Public futures messages exceed the supported frame limit.');
-          const message = JSON.parse(event.data);
+          capturedFrame = event.data;
+          const message = JSON.parse(capturedFrame);
           if (!message || typeof message !== 'object' || Array.isArray(message))
             throw new Error('Invalid public futures message.');
           acceptMessage(message, timestamp);
+          onCapture?.({
+            kind: 'frame',
+            receivedAt: timestamp,
+            payload: capturedFrame,
+            subscribed,
+            accepted: true,
+          });
         } catch (error) {
+          if (capturedFrame !== null)
+            onCapture?.({
+              kind: 'frame',
+              receivedAt: timestamp,
+              payload: capturedFrame,
+              subscribed,
+              accepted: false,
+            });
           fail(error instanceof SyntaxError ? 'Malformed public futures message.' : error.message);
         }
       };
@@ -245,6 +265,7 @@ export function createDerivativesStream({
     if (!stopped) return;
     stopped = false;
     if (typeof WebSocketImpl !== 'function') {
+      onCapture?.({ kind: 'gap', receivedAt: now(), reason: 'websocket_unavailable' });
       transportStatus = 'unavailable';
       transportReason = 'Public futures WebSocket support is unavailable.';
       publish();

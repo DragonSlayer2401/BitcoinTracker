@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { generateKeyPairSync } from 'node:crypto';
+import { createKalshiBenchmarkStream } from '@/services/kalshi/benchmarkStream/benchmarkStream.service';
 import {
   createKalshiRecorder,
   inspectKalshiArchive,
@@ -15,6 +16,8 @@ import {
 } from '@/services/kalshi/ingestion/kalshiBook.utils';
 import { createKalshiReferenceNormalizer } from '@/services/kalshi/ingestion/kalshiReference.utils';
 import { createKalshiMarketHistory } from '@/services/kalshi/ingestion/kalshiMarket.utils';
+import { loadEventDatasetSources } from '@/services/research/eventDatasets/eventDatasetSources.service';
+import { createMarketReplay } from '@/features/MarketData/features/MarketSnapshots/utils/marketSnapshot.utils';
 import {
   createKalshiRecordingStore,
   readKalshiArchive,
@@ -201,6 +204,151 @@ test('record → inspect shows contract, complementary executable depth, clock p
   expect(inspected.snapshot.referenceFeed.available).toBe(false);
   expect(inspected.snapshot.independentRestBooks.every((book) => !book.available)).toBe(true);
   expect(JSON.parse(lines[0]).snapshot.orderSubmissionEnabled).toBe(false);
+});
+
+test('reference-only capture polls and replays official BRTI without opening contract or book feeds', async () => {
+  const directory = await newDirectory();
+  const controller = new AbortController();
+  const createBookStream = jest.fn();
+  const streamTime = marketNow - 1000;
+  let fixture;
+  const finished = await runKalshiCaptureCommand(
+    ['record', '--directory', directory, '--reference-only', '--poll-seconds', '1', '--json'],
+    {
+      now: () => time,
+      signal: controller.signal,
+      createRecorder: async (options) => {
+        fixture = await setup({
+          ...options,
+          createBookStream,
+          createReferenceStream: ({ onCapture }) => ({
+            start: () =>
+              onCapture({
+                kind: 'benchmark-frame',
+                connectionId: 3,
+                receivedAt: time,
+                rawPayload: JSON.stringify({
+                  type: 'cfbenchmarks_value',
+                  seq: 12,
+                  msg: {
+                    index_id: 'BRTI',
+                    data: JSON.stringify({
+                      type: 'value',
+                      id: 'BRTI',
+                      value: '49999.23',
+                      time: streamTime,
+                    }),
+                  },
+                }),
+              }),
+            stop: () => {},
+          }),
+        });
+        return {
+          ...fixture.recorder,
+          poll: async () => {
+            await fixture.recorder.poll();
+            controller.abort();
+          },
+        };
+      },
+      write: (line) => {
+        if (JSON.parse(line).state !== 'recording') return;
+        time += 6000;
+      },
+    },
+  );
+  expect(finished.state).toBe('stopped');
+  expect(fixture.requests).toEqual([referencePath, referencePath]);
+  expect(createBookStream).not.toHaveBeenCalled();
+  const { records, sources } = await loadEventDatasetSources({
+    kalshiDirectories: [directory],
+    synthetic: true,
+  });
+  expect(sources).toMatchObject([{ status: 'verified' }]);
+  const replay = createMarketReplay({ records, provenance: 'synthetic-fixture' });
+  expect(replay.asOf(marketNow - 1).sources['cf-brti'].available).toBe(false);
+  const decision = replay.asOf(marketNow);
+  expect(decision.sources['cf-brti'].available).toBe(true);
+  expect(decision.observations.filter((row) => row.kind === 'reference')).toMatchObject([
+    {
+      price: '49999.23',
+      receiptKind: 'per-message',
+      eventAt: streamTime,
+      receivedAt: marketNow,
+      sequence: '12',
+      connectionId: 3,
+    },
+    {
+      price: '50000.12',
+      receiptKind: 'batch',
+      eventAt: marketNow,
+      receivedAt: marketNow,
+      sequence: null,
+    },
+  ]);
+});
+
+test('replays the BRTI exchange sequence and connection independently of local recording order', async () => {
+  let captureFrame;
+  const { recorder, directory } = await setup({
+    createReferenceStream: ({ onCapture }) => {
+      captureFrame = onCapture;
+      return { start: () => {}, stop: () => {} };
+    },
+  });
+  await recorder.start();
+  for (const seq of [42, 0, undefined, -1]) {
+    time += 1000;
+    captureFrame({
+      kind: 'benchmark-frame',
+      connectionId: 7,
+      receivedAt: time,
+      rawPayload: JSON.stringify({
+        type: 'cfbenchmarks_value',
+        seq,
+        msg: {
+          index_id: 'BRTI',
+          data: JSON.stringify({ type: 'value', id: 'BRTI', value: '50001', time }),
+        },
+      }),
+    });
+  }
+  const cutoff = time;
+  time += 1;
+  await recorder.stop();
+
+  const { records, sources } = await loadEventDatasetSources({
+    kalshiDirectories: [directory],
+    synthetic: true,
+  });
+  expect(sources).toMatchObject([{ status: 'verified' }]);
+  const frames = records.filter((record) => record.input.kind === 'benchmark-frame');
+  expect(frames).toHaveLength(4);
+  // V1 archives kept the exchange sequence only in the raw frame.
+  expect(frames[0].normalized.observations[0]).toMatchObject({
+    schemaVersion: 'kalshi-reference-observation-v1',
+    connectionId: 7,
+  });
+  expect(frames[0].normalized.observations[0]).not.toHaveProperty('sequence');
+  expect(frames[0].captureSequence).toBe(1);
+  expect(frames[0].ordinal).not.toBe(42);
+  const replay = createMarketReplay({ records, provenance: 'synthetic-fixture' });
+  const references = replay.asOf(cutoff).observations.filter((row) => row.kind === 'reference');
+  const [batch, ...stream] = references;
+  expect(batch).toMatchObject({ receiptKind: 'batch', sequence: null, eventAt: marketNow });
+  expect(batch).not.toHaveProperty('connectionId');
+  expect(stream).toMatchObject(
+    ['42', '0', null, null].map((sequence, index) => ({
+      receiptKind: 'per-message',
+      sequence,
+      connectionId: 7,
+      captureSequence: frames[index].captureSequence,
+      ordinal: frames[index].ordinal,
+      eventAt: frames[index].receivedAt,
+      receivedAt: frames[index].receivedAt,
+    })),
+  );
 });
 
 test('a subscription gap blocks depth until replacement snapshots and sends only data commands', async () => {
@@ -519,4 +667,56 @@ test('batched storage preserves row order and rejects a nonconsecutive batch bef
   await expect(invalid.appendBatch([row(1), row(3)])).rejects.toThrow(/consecutive/);
   expect((await invalid.getStatus()).recordCount).toBe(0);
   expect((await invalid.close()).complete).toBe(false);
+});
+
+test('BRTI history keeps each sample’s issuing connection when the stream reconnects', () => {
+  jest.useFakeTimers();
+  const stream = createKalshiBenchmarkStream({
+    WebSocketImpl: FixtureSocket,
+    now: () => time,
+    getEnvironment: () => environment,
+  });
+  const publishReading = (socket, price) => {
+    socket.emit('open');
+    socket.frame({ id: 1, type: 'subscribed', msg: { channel: 'cfbenchmarks_value', sid: 7 } });
+    socket.frame({
+      id: 2,
+      type: 'cfbenchmarks_value_indexlist',
+      sid: 7,
+      seq: 1,
+      msg: { index_ids: ['BRTI'] },
+    });
+    socket.frame({
+      type: 'cfbenchmarks_value',
+      sid: 7,
+      seq: 2,
+      msg: {
+        index_id: 'BRTI',
+        received_at: time,
+        data: JSON.stringify({ type: 'value', id: 'BRTI', time, value: price }),
+      },
+    });
+  };
+  try {
+    stream.seed({ receivedAt: time, samples: [{ time: time - 1000, price: 50000 }] });
+    stream.start();
+    publishReading(sockets[0], '50001');
+    sockets[0].emit('close');
+    time += 5000;
+    jest.advanceTimersByTime(5000);
+    publishReading(sockets[1], '50002');
+    const { samples, available } = stream.getSnapshot();
+    expect(available).toBe(true);
+    expect(samples).toHaveLength(3);
+    expect(samples[0]).toMatchObject({ price: 50000, provenance: 'rest-history' });
+    expect(samples[0]).not.toHaveProperty('connectionId');
+    expect(samples[0]).not.toHaveProperty('sequence');
+    expect(samples.slice(1)).toMatchObject([
+      { price: 50001, sequence: 2, connectionId: 1 },
+      { price: 50002, sequence: 2, connectionId: 2 },
+    ]);
+  } finally {
+    stream.stop();
+    jest.useRealTimers();
+  }
 });

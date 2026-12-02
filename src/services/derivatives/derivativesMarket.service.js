@@ -1,14 +1,13 @@
 import jStat from 'jstat';
 
 const SYMBOL = 'BTCUSDT';
-const RETENTION_MS = 240_000;
+
 const MAXIMUM_TRADES = 50_000;
 const MAXIMUM_LIQUIDATIONS = 10_000;
 const MAXIMUM_TICKERS = 512;
 const BUCKET_MS = 15_000;
 const FRESHNESS_MS = 5000;
 const DECIMAL = /^\d+(?:\.\d+)?$/;
-const WINDOWS = [15, 60, 180];
 
 function getNumber(value, allowZero = false) {
   const number = typeof value === 'string' && DECIMAL.test(value) ? Number(value) : NaN;
@@ -46,7 +45,9 @@ function parseExecution(entry, now, isLiquidation = false) {
 }
 
 /** Bounded venue observations; a connected public feed cannot prove market-wide completeness. */
-export function createDerivativesMarket() {
+export function createDerivativesMarket({ extendedWindows = false } = {}) {
+  const retentionMs = extendedWindows ? 310_000 : 240_000;
+  const windowSeconds = extendedWindows ? [5, 15, 30, 60, 120, 180, 300] : [15, 60, 180];
   let trades = [];
   let tradeIds = new Map();
   let liquidations = [];
@@ -77,15 +78,15 @@ export function createDerivativesMarket() {
 
   function prune(now) {
     let removed = 0;
-    while (removed < trades.length && trades[removed].time < now - RETENTION_MS) {
+    while (removed < trades.length && trades[removed].time < now - retentionMs) {
       tradeIds.delete(trades[removed].id);
       removed += 1;
     }
     if (removed) trades = trades.slice(removed);
-    liquidations = liquidations.filter((entry) => entry.time >= now - RETENTION_MS);
+    liquidations = liquidations.filter((entry) => entry.time >= now - retentionMs);
     tickerHistory = tickerHistory.filter((entry) => entry.value.time >= now - FRESHNESS_MS);
     for (const [key, time] of liquidationFrames) {
-      if (time < now - RETENTION_MS) liquidationFrames.delete(key);
+      if (time < now - retentionMs) liquidationFrames.delete(key);
     }
   }
 
@@ -229,9 +230,12 @@ export function createDerivativesMarket() {
     const isCompleteWindow = (seconds) =>
       completeSince !== null && completeSince <= now - seconds * 1000;
     const windows = Object.fromEntries(
-      WINDOWS.map((seconds) => {
+      windowSeconds.map((seconds) => {
         const startAt = now - seconds * 1000;
-        const available = hasFreshTrades && isCompleteWindow(seconds);
+        const available =
+          hasFreshTrades &&
+          isCompleteWindow(seconds) &&
+          (!extendedWindows || observedLastTradeAt > startAt);
         const entries = available ? observedTrades.filter((entry) => entry.time > startAt) : [];
         const buyBtc = entries.reduce(
           (sum, entry) => sum + (entry.side === 'buy' ? entry.size : 0),
@@ -254,6 +258,9 @@ export function createDerivativesMarket() {
           seconds,
           {
             available,
+            ...(extendedWindows
+              ? { endAt: now, quality: 'observed', continuity: 'unverified-cross-sequence' }
+              : {}),
             buyBtc: available ? buyBtc : null,
             sellBtc: available ? sellBtc : null,
             totalBtc: available ? totalBtc : null,
@@ -279,7 +286,7 @@ export function createDerivativesMarket() {
     if (hasFreshTrades && completeSince !== null) {
       for (let endAt = lastBucketEnd - 14 * BUCKET_MS; endAt <= lastBucketEnd; endAt += BUCKET_MS) {
         const startAt = endAt - BUCKET_MS;
-        if (startAt < completeSince || startAt < now - RETENTION_MS + FRESHNESS_MS) continue;
+        if (startAt < completeSince || startAt < now - retentionMs + FRESHNESS_MS) continue;
         const start = getBoundaryTrade(observedTrades, startAt);
         const end = getBoundaryTrade(observedTrades, endAt);
         if (!start || !end) continue;
@@ -322,11 +329,12 @@ export function createDerivativesMarket() {
         available: connected,
         coverage: 'venue-reported',
         windows: Object.fromEntries(
-          WINDOWS.map((seconds) => {
-            const available = connected && isCompleteWindow(seconds);
-            const entries = available
+          windowSeconds.map((seconds) => {
+            const covered = connected && isCompleteWindow(seconds);
+            const entries = covered
               ? observedLiquidations.filter((entry) => entry.time > now - seconds * 1000)
               : [];
+            const available = covered && (!extendedWindows || entries.length > 0);
             return [
               seconds,
               {

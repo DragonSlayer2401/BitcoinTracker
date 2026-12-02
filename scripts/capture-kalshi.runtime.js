@@ -8,7 +8,7 @@ import {
 
 const help = `Read-only KXBTC15M market, order-book and official reference capture.
 
-pnpm kalshi:capture record [--directory PATH] [--duration-seconds N] [--poll-seconds N]
+pnpm kalshi:capture record [--directory PATH] [--duration-seconds N] [--poll-seconds N] [--reference-only]
   [--max-bytes N] [--freshness-ms N] [--max-pending-records N] [--max-pending-bytes N] [--json]
 pnpm kalshi:capture inspect [--directory PATH] [--json]
 
@@ -17,6 +17,7 @@ Defaults: data/kalshi-market; poll every 30 seconds; quote/reference freshness 5
 These are local operating settings. A full queue stops capture as incomplete.
 Record stops on Ctrl+C or duration. Inspect verifies all saved normalized records by replay.
 Authenticated books/BRTI require server Kalshi credentials and account/channel entitlement.
+--reference-only records the official BRTI stream and REST reads for underlying-price studies.
 REST discovery remains public. Official references are never replaced by exchange proxies.
 No orders, forecast inputs, research experiments or account-history writes are performed.
 Network reads use the application's shared Kalshi rate-limit store. For an isolated smoke
@@ -66,6 +67,7 @@ export const runKalshiCaptureCommand = async (
       directory: { type: 'string' },
       'duration-seconds': { type: 'string' },
       'poll-seconds': { type: 'string' },
+      'reference-only': { type: 'boolean' },
       'max-bytes': { type: 'string' },
       'freshness-ms': { type: 'string' },
       'max-pending-records': { type: 'string' },
@@ -97,6 +99,7 @@ export const runKalshiCaptureCommand = async (
   if (pollMs < 1000) throw new Error('Polling must be at least one second apart.');
   const recorder = await createRecorder({
     directory,
+    referenceOnly: values['reference-only'] ?? false,
     now,
     maxBytes: integer(values['max-bytes'], 256 * 1024 * 1024),
     freshnessMs: integer(values['freshness-ms'], 5000),

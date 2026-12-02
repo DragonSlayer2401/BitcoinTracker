@@ -68,6 +68,7 @@ export default function useCoinbaseMarketData(now) {
   return {
     stream,
     ticker,
+    tickerAvailableAt: hasStreamTicker ? ticker?.receivedAt : quoteQuery.fulfilledTimeStamp,
     candles,
     quoteAge,
     historyAge,

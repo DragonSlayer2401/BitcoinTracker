@@ -494,8 +494,13 @@ export const createRecordingRepository = ({
     }
   };
 
-  /** Replay only finalized, owned files. Receipt order and newline framing are never repaired. */
-  const readRecording = (filename) => ({
+  /**
+   * Replay a finalized capture. The optional callback receives the manifest when the
+   * file opens. Reading to the end verifies every record and the final count.
+   * @param {string} filename
+   * @param {{onManifest?: (manifest: Record<string, any>) => void}} [options]
+   */
+  const readRecording = (filename, { onManifest } = {}) => ({
     [Symbol.asyncIterator]: () => {
       let stream;
       let chunks;
@@ -516,6 +521,7 @@ export const createRecordingRepository = ({
           throw fail('Replay requires a completed capture.', 'SPOT_RECORDING_INCOMPLETE');
         if (manifest.diskBytes !== manifest.bytesRecorded)
           throw fail('Recording byte count differs from its manifest.', 'SPOT_RECORDING_CORRUPT');
+        onManifest?.({ ...manifest });
         stream = createReadStream(manifest.location, { encoding: 'utf8' });
         chunks = stream[Symbol.asyncIterator]();
       };

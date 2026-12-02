@@ -52,6 +52,43 @@ For contract event datasets and receipt-time replay, use `pnpm research:dataset 
 See [event datasets](docs/event-datasets.md) for fixed-horizon snapshots, separate outcome
 labels, historical supplements and data-quality reports. These commands do not train models.
 
+For the Bitcoin Forecast V2 market inventory and frozen movement and settlement baselines,
+run `pnpm research:market-foundation --help`. The [Phase 1 validation record](docs/bitcoin-forecast-v2/VALIDATION.md)
+includes the replay command, coverage, matched results and measurement limits.
+
+Use `pnpm research:absorption --help` to evaluate recorded Coinbase or Bybit pressure against
+the next minute's BRTI movement. The [Phase 4B validation record](docs/bitcoin-forecast-v2/VALIDATION.md#phase-4b-recorded-absorption-responses)
+gives the recording inputs, UTC grid and replay command.
+
+For offline directional forecasting and learning, run `pnpm research:directional-learning --help`.
+It compares movement models with zero change and momentum on a later holdout. It also fits event
+probabilities and the expected time to a hit, using a separate calibration period for each horizon.
+The [movement comparison](docs/bitcoin-forecast-v2/VALIDATION.md#phase-5b-multi-date-directional-comparison)
+and [event validation record](docs/bitcoin-forecast-v2/VALIDATION.md#phase-5c-event-probabilities-and-timing)
+give the reproduction commands, support requirements and measured results.
+
+Use `pnpm research:settlement-shadow --help` to compare the archived incumbent with Phase 5
+holdout forecasts at the same cutoff and horizon. The offline command retains missed checkpoints
+and source or model gaps. A new output directory stores the individual comparisons and their digest.
+
+For the Phase 8 backtest, `pnpm research:backtest --protocol` prints the frozen evaluation rules.
+Use `pnpm research:backtest --artifacts test-artifacts --output NEW_DIRECTORY` to reproduce the
+historical evidence, or add `--benchmark` to measure offline projection latency in a separate run.
+The [Phase 8 validation record](docs/bitcoin-forecast-v2/VALIDATION.md#phase-8a-historical-evidence)
+identifies the required exports, measured coverage and decision.
+
+On the dashboard, **Compare forecasts** shows the current contract position, independent BTC
+movement by horizon, and both settlement estimates. **Freeze snapshot** holds one observation on
+screen. **Save snapshots while open** records comparisons, including unavailable forecasts, in a
+separate local archive. Reopen them in **Research data → Browse saved V2 comparisons**, look up
+comparisons for a checkpoint event, or inspect the exact issue time of a saved journal call.
+The incumbent supplies the dashboard's served estimate. [Phase 7 validation](docs/bitcoin-forecast-v2/VALIDATION.md#phase-7-presentation-and-monitoring)
+
+The V2 monitor defaults to `data/forecast-v2-monitor/monitor.sqlite`. Set
+`FORECAST_V2_MONITOR_DIRECTORY` to choose another directory. Hosted Vercel, Lambda and Netlify
+instances require an explicitly configured durable filesystem for this archive. Research API
+authentication also applies to its reads and writes.
+
 Public Kalshi contracts, quotes, results and Coinbase inputs need no API key. The browser streams Coinbase trades and liquidity; server routes fetch market history and Kalshi data.
 
 Official BRTI samples require server-only `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY`, plus Kalshi's benchmark entitlement. See [.env.example](.env.example). Without entitled access, probabilities use a clearly labeled Coinbase proxy and additional index uncertainty. The proxy cannot determine settlement.

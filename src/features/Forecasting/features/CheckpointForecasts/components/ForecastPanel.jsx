@@ -2,6 +2,7 @@ import { Button, Form, InputGroup, Table } from 'react-bootstrap';
 import Icon from '@/components/Icon';
 import ForecastStatus from './ForecastStatus';
 import ForecastPrediction from '../../../components/ForecastPrediction';
+import ForecastSnapshotHistory from '../../../components/ForecastSnapshotHistory';
 import KalshiEventControl from './KalshiEventControl';
 import ForecastModeControl from './ForecastModeControl';
 import { formatCountdown, formatPercent, formatPrice, formatTime } from '@/utils/format.utils';
@@ -159,6 +160,12 @@ function FixedCheckpointPredictions({ entries, now }) {
           </tbody>
         </Table>
       </div>
+      {sorted[0]?.kalshiMarket?.ticker && (
+        <ForecastSnapshotHistory
+          ticker={sorted[0].kalshiMarket.ticker}
+          label="Saved V2 comparisons for this event"
+        />
+      )}
     </section>
   );
 }

@@ -38,6 +38,10 @@ const useMarketData = ({ now, preferredTicker }) => {
     currentMarket,
     selectedMarket,
     hasContractError: marketsQuery.isError,
+    marketAvailableAt: marketsQuery.fulfilledTimeStamp,
+    presentationBenchmark: benchmarkQuery.currentData,
+    benchmarkAvailableAt: benchmarkQuery.fulfilledTimeStamp,
+    hasBenchmarkError: benchmarkQuery.isError,
     benchmark,
     benchmarkData,
   };

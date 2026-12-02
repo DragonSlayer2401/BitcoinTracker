@@ -5,6 +5,33 @@ import { formatTime } from '@/utils/format.utils';
 
 setupJournalTests();
 
+test('looks up the exact issued timestamp and keeps a legacy fixed call readable when V2 history is empty', async () => {
+  const originalFetch = globalThis.fetch;
+  const request = jest.fn(() =>
+    Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({ records: [], totals: {}, nextCursor: null }),
+    }),
+  );
+  const call = createSavedForecast({ id: 'archived-before-v2' });
+  try {
+    globalThis.fetch = request;
+    const view = await renderForecastJournal({ forecasts: [call] });
+    await view.user.click(screen.getByRole('button', { name: 'View history' }));
+    await view.user.click(screen.getByRole('button', { name: 'Inspect same-time V2 snapshots' }));
+    await screen.findByText(
+      'No V2 snapshot was saved for this contract at the exact fixed-call time.',
+    );
+    expect(request.mock.calls[0][0]).toBe(
+      `/api/research/forecast-v2?limit=5&ticker=${call.kalshiMarket.ticker}&asOf=${call.createdAt}`,
+    );
+    await view.user.click(screen.getByRole('button', { name: 'Back to saved calls' }));
+    expect(within(screen.getByRole('dialog')).getByText('80.0% / 20.0%')).toBeVisible();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('opens an empty journal from the keyboard and returns focus after closing history', async () => {
   const view = await renderForecastJournal();
   expect(screen.getByRole('heading', { name: 'No recorded forecasts' })).toBeVisible();

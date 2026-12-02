@@ -384,6 +384,26 @@ export const createKalshiMarketSpecification = ({
   };
 };
 
+/** Compare a 60-reading sum in 10^-18 USD/BTC units using the verified contract precision. */
+export const compareKalshiSettlementTotal = (total, targetValue, halfway) => {
+  const divisor = 60n * 10n ** 16n;
+  if ((total % divisor) * 2n === divisor && halfway === 'unspecified')
+    return { reason: 'undocumented_halfway_rounding' };
+  const rounded = roundRationalUnits(
+    total,
+    divisor,
+    halfway === 'unspecified' ? 'half-up' : halfway,
+  );
+  const target = parseDecimalUnits(targetValue, 2);
+  if (rounded === null || target === null || target <= 0n)
+    return { reason: 'invalid_settlement_target' };
+  return {
+    reason: null,
+    roundedAverage: formatDecimalUnits(rounded, 2),
+    localResult: rounded >= target ? 'YES' : 'NO',
+  };
+};
+
 /** Local arithmetic is diagnostic only: neither missing readings nor this result settles an account. */
 export const evaluateKalshiSettlementSamples = ({
   specification,
@@ -480,24 +500,17 @@ export const evaluateKalshiSettlementSamples = ({
     (sum, timestamp) => sum + parseDecimalUnits(byTime.get(timestamp), 18),
     0n,
   );
-  const divisor = 60n * 10n ** 16n;
-  const isHalfway = (total % divisor) * 2n === divisor;
-  if (isHalfway && specification.rounding?.halfway === 'unspecified')
-    return unavailable('undocumented_halfway_rounding');
-  // Away from an exact midpoint, both supported nearest-rounding conventions agree.
-  const rounded = roundRationalUnits(
+  const comparison = compareKalshiSettlementTotal(
     total,
-    divisor,
-    specification.rounding.halfway === 'unspecified' ? 'half-up' : specification.rounding.halfway,
+    specification.target?.value,
+    specification.rounding.halfway,
   );
-  const target = parseDecimalUnits(specification.target?.value, 2);
-  if (rounded === null || target === null || target <= 0n)
-    return unavailable('invalid_settlement_target');
+  if (comparison.reason) return unavailable(comparison.reason);
   return {
     status: 'local_comparison_only',
-    localResult: rounded >= target ? 'YES' : 'NO',
+    localResult: comparison.localResult,
     officialResult: null,
-    roundedAverage: formatDecimalUnits(rounded, 2),
+    roundedAverage: comparison.roundedAverage,
     observedSampleCount: 60,
     sourceAgencyStatus,
   };

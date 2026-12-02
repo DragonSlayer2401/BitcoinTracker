@@ -33,7 +33,7 @@ export const normalizeKalshiReferenceDecimal = (value) => {
   return normalized === '0' || normalized.length > 202 ? null : normalized;
 };
 
-const getRestTransport = (resourcePath) => {
+export const getKalshiReferenceRestTransport = (resourcePath) => {
   if (typeof resourcePath !== 'string' || !resourcePath.startsWith('/cfbenchmarks/')) return null;
   try {
     const url = new URL(resourcePath, 'https://external-api.kalshi.com');
@@ -168,7 +168,7 @@ export const createKalshiReferenceNormalizer = ({ maxObservations = 100_000 } = 
           issue('invalid_provider_send_time');
       }
     } else if (input.kind === 'benchmark-rest') {
-      transport = getRestTransport(input.resourcePath);
+      transport = getKalshiReferenceRestTransport(input.resourcePath);
       if (!transport) issue('invalid_reference_resource');
       else if (payload?.data?.error || !Array.isArray(payload?.data?.payload))
         issue('invalid_reference_response');

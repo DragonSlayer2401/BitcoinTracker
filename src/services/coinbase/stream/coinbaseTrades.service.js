@@ -1,6 +1,5 @@
 import jStat from 'jstat';
 
-const RETENTION_MS = 240_000;
 const MAXIMUM_TRADES = 50_000;
 const HEARTBEAT_AGE_MS = 5000;
 const MAXIMUM_RECENT_HEARTBEATS = 16;
@@ -48,7 +47,9 @@ function parseTrade(message, now) {
   };
 }
 
-export function createCoinbaseTrades() {
+export function createCoinbaseTrades({ extendedWindows = false } = {}) {
+  const retentionMs = extendedWindows ? 310_000 : 240_000;
+  const windowSeconds = extendedWindows ? [5, 15, 30, 60, 120, 180, 300] : [15, 60, 180];
   let trades = [];
   let tradesById = new Map();
   let lastTradeId = null;
@@ -57,6 +58,7 @@ export function createCoinbaseTrades() {
   let baselineId = null;
   let completeSince = null;
   let heartbeatTime = null;
+  let continuousHeartbeatSince = null;
   let heartbeatFraction = 0;
   let heartbeatTradeId = null;
   let pendingHeartbeat = null;
@@ -76,6 +78,7 @@ export function createCoinbaseTrades() {
     baselineId = null;
     completeSince = null;
     heartbeatTime = null;
+    continuousHeartbeatSince = null;
     heartbeatFraction = 0;
     heartbeatTradeId = null;
     pendingHeartbeat = null;
@@ -141,6 +144,8 @@ export function createCoinbaseTrades() {
         ) {
           throw new Error('Heartbeat trade marker conflicts with observed executions.');
         }
+        if (heartbeatTime === null || time - heartbeatTime > HEARTBEAT_AGE_MS)
+          continuousHeartbeatSince = time;
         heartbeatTime = time;
         heartbeatFraction = fraction;
         heartbeatTradeId = id;
@@ -239,13 +244,15 @@ export function createCoinbaseTrades() {
       completeSince: observedStart,
       lastTradeId: observedTrade?.id ?? (observedStart === null ? null : baselineId),
       flowReadySeconds:
-        observedStart === null ? 0 : Math.max(0, Math.min(180, (now - observedStart) / 1000)),
+        observedStart === null
+          ? 0
+          : Math.max(0, Math.min(extendedWindows ? 300 : 180, (now - observedStart) / 1000)),
       needsReconnect: pendingHeartbeat && now - pendingHeartbeat.receivedAt > 2000,
     };
   }
 
   function getSnapshot(now, liquidity) {
-    const obsolete = trades.findIndex((trade) => trade.time >= now - RETENTION_MS);
+    const obsolete = trades.findIndex((trade) => trade.time >= now - retentionMs);
     const removed = obsolete === -1 ? trades : trades.slice(0, obsolete);
     for (const trade of removed) tradesById.delete(trade.id);
     trades = obsolete === -1 ? [] : trades.slice(obsolete);
@@ -263,7 +270,7 @@ export function createCoinbaseTrades() {
     if (quality.available && completeSince !== null) {
       for (let endAt = lastBucketEnd - 14 * bucketMs; endAt <= lastBucketEnd; endAt += bucketMs) {
         const startAt = endAt - bucketMs;
-        if (startAt < completeSince || startAt < now - RETENTION_MS + 5000) continue;
+        if (startAt < completeSince || startAt < now - retentionMs + 5000) continue;
         const startTrade = eligibleTrades.findLast((trade) =>
           isAtOrBefore(trade.time, trade.subMillisecond, startAt),
         );
@@ -309,10 +316,16 @@ export function createCoinbaseTrades() {
       bucketSeconds: 15,
       samples: impactSamples,
     };
+    const windowEndAt = extendedWindows ? quality.confirmedThrough : now;
+    const windowStartAt = extendedWindows
+      ? Math.max(completeSince ?? Infinity, continuousHeartbeatSince ?? Infinity)
+      : completeSince;
     const windows = Object.fromEntries(
-      [15, 60, 180].map((seconds) => {
+      windowSeconds.map((seconds) => {
         const available =
-          quality.available && completeSince !== null && completeSince <= now - seconds * 1000;
+          quality.available &&
+          windowStartAt !== null &&
+          windowStartAt <= windowEndAt - seconds * 1000;
         if (!available)
           return [
             seconds,
@@ -330,7 +343,13 @@ export function createCoinbaseTrades() {
         let sellBtc = 0;
         let tradeCount = 0;
         for (const trade of eligibleTrades) {
-          if (trade.time <= now - seconds * 1000 || trade.time > now) continue;
+          if (
+            extendedWindows
+              ? isAtOrBefore(trade.time, trade.subMillisecond, windowEndAt - seconds * 1000) ||
+                !isAtOrBefore(trade.time, trade.subMillisecond, windowEndAt)
+              : trade.time <= now - seconds * 1000 || trade.time > now
+          )
+            continue;
           if (trade.side === 'buy') buyBtc += trade.size;
           else sellBtc += trade.size;
           tradeCount += 1;
@@ -340,6 +359,7 @@ export function createCoinbaseTrades() {
           seconds,
           {
             available: true,
+            ...(extendedWindows ? { endAt: windowEndAt, quality: 'verified' } : {}),
             tradeCount,
             buyBtc,
             sellBtc,

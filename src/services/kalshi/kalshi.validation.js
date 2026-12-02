@@ -20,8 +20,11 @@ export class KalshiDataError extends Error {
   }
 }
 
+export const isKalshiTicker = (ticker, { event = false } = {}) =>
+  typeof ticker === 'string' && (event ? EVENT_TICKER : MARKET_TICKER).test(ticker);
+
 export function assertKalshiTicker(ticker, { event = false } = {}) {
-  if (typeof ticker !== 'string' || !(event ? EVENT_TICKER : MARKET_TICKER).test(ticker)) {
+  if (!isKalshiTicker(ticker, { event })) {
     throw new KalshiDataError('Select a valid Kalshi 15-minute Bitcoin market.', 400);
   }
   return ticker;

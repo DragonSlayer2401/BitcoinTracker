@@ -1,8 +1,14 @@
+import { useState } from 'react';
+import dynamic from 'next/dynamic';
+import { Button } from 'react-bootstrap';
 import ForecastPrediction from '../../components/ForecastPrediction';
 import ForecastRisk from './components/ForecastRisk';
 import { formatPercent, formatPrice } from '@/utils/format.utils';
 
+const ForecastComparisonDialog = dynamic(() => import('./components/ForecastComparisonDialog'));
+
 const LiveEstimates = ({ now, marketData, recordedForecast, estimates }) => {
+  const [comparisonOpen, setComparisonOpen] = useState(false);
   const { ticker, stream, isLoading } = marketData;
   const { forecast, eventForecasts, riskForecast, savedRiskEstimate, savedRiskConditions } =
     estimates;
@@ -94,6 +100,23 @@ const LiveEstimates = ({ now, marketData, recordedForecast, estimates }) => {
             Model approximation. Kalshi’s official result determines settlement.
           </p>
         </details>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline-secondary"
+        className="mt-2"
+        onClick={() => setComparisonOpen(true)}
+      >
+        Compare forecasts
+      </Button>
+      {comparisonOpen && (
+        <ForecastComparisonDialog
+          now={now}
+          marketData={marketData}
+          estimates={estimates}
+          onHide={() => setComparisonOpen(false)}
+        />
       )}
     </>
   );

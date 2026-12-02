@@ -241,7 +241,7 @@ export function createKalshiBenchmarkStream({
     }
     if (latestTick && reading.time > latestTick.time + 1000) sourceGapCount += 1;
     latestTick = reading;
-    history.accept(reading);
+    history.accept({ ...reading, connectionId });
     if (connectedAt !== null && receivedAt - connectedAt >= 60_000) reconnectAttempt = 0;
   }
 

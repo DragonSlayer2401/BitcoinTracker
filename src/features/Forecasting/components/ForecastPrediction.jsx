@@ -6,7 +6,7 @@ export default function ForecastPrediction({
   forecast,
   label,
   caption,
-  description,
+  description = null,
   unavailableLabel = 'Estimate paused',
   compact = false,
 }) {

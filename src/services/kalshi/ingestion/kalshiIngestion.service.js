@@ -52,6 +52,7 @@ export const inspectKalshiArchive = async (directory, { now = Date.now } = {}) =
 /** One read-only session. Disk acknowledgement is ordered; bounded intake fails closed. */
 export const createKalshiRecorder = async ({
   directory,
+  referenceOnly = false,
   freshnessMs = 5000,
   horizonMs = 3 * 60 * 60_000,
   maxBytes = 256 * 1024 * 1024,
@@ -65,6 +66,7 @@ export const createKalshiRecorder = async ({
   createReferenceStream = createKalshiBenchmarkStream,
 } = {}) => {
   if (
+    typeof referenceOnly !== 'boolean' ||
     ![freshnessMs, horizonMs, maxBytes, maxPendingRecords, maxPendingBytes].every(positiveInteger)
   )
     throw new Error('Capture limits must be positive safe integers.');
@@ -192,6 +194,7 @@ export const createKalshiRecorder = async ({
     capture({ kind: 'reference-status', status, reason, receivedAt: now() });
   };
   const pollOnce = async () => {
+    if (referenceOnly) return pollReference();
     const seriesPayload = await read('/series/KXBTC15M', 'series');
     if (!seriesPayload || !accepting || stopped) return;
     const series = parseKalshiSeries(seriesPayload);
@@ -264,6 +267,9 @@ export const createKalshiRecorder = async ({
     for (const ticker of tickers)
       await read(`/markets/${ticker}/orderbook?depth=100`, 'book-rest', { ticker });
     if (!accepting || stopped) return;
+    await pollReference();
+  };
+  const pollReference = async () => {
     if (hasKalshiCredentials(getEnvironment())) {
       try {
         const resourcePath = '/cfbenchmarks/values?id=BRTI&maxResolution=PER_SECOND';

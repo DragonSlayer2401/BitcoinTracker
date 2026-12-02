@@ -5,6 +5,7 @@ import ResearchModelStatus from './components/ResearchModelStatus';
 import ResearchPerformance from './components/ResearchPerformance';
 import ResearchCollectionStatus from './components/ResearchCollectionStatus';
 import ResearchExperiments from './components/ResearchExperiments';
+import ForecastSnapshotHistory from '@/features/Forecasting/components/ForecastSnapshotHistory';
 import { useGetCollectorHealthQuery } from '@/services/research/collectorHealth.api';
 import { COLLECTOR_HEALTH_POLICY } from '../EvidenceCollection/utils/collectorHealth.utils';
 import {
@@ -103,6 +104,7 @@ const ResearchData = ({ warning, researchStatus }) => {
           </Modal.Title>
         </Modal.Header>
         <Modal.Body>
+          <ForecastSnapshotHistory label="Browse saved V2 comparisons" />
           <ResearchModelStatus report={report} />
           <ResearchPerformance analysis={report?.analysis} />
           <ResearchExperiments comparison={report?.comparison} challengers={report?.challengers} />

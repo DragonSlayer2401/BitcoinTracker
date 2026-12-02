@@ -38,6 +38,24 @@ const sourceError = (error) => {
   return /^[a-z][a-z_]+$/.test(error?.code ?? '') ? error.code : 'source_validation_failed';
 };
 
+/** Verify normalized Kalshi state across capture boundaries without retaining the records. */
+export const visitKalshiArchive = async (directory, visit) => {
+  let state = null;
+  let configuration = null;
+  for await (const entry of readKalshiArchive(directory)) {
+    const { record } = entry;
+    if (!state) {
+      configuration = record.configuration;
+      state = createKalshiIngestionState(configuration);
+    }
+    if (!isDeepStrictEqual(configuration, record.configuration))
+      reject('normalization_configuration_changed');
+    if (!isDeepStrictEqual(state.apply(record.input), record.normalized))
+      reject('normalization_replay_mismatch');
+    visit(entry);
+  }
+};
+
 /** Read-only adapters. A source is admitted only after its whole retained history verifies. */
 export const loadEventDatasetSources = async ({
   kalshiDirectories = [],
@@ -45,6 +63,7 @@ export const loadEventDatasetSources = async ({
   historicalFiles = [],
   synthetic = false,
   maxRecords = 500_000,
+  includeArchiveMetadata = false,
 } = {}) => {
   if (
     ![kalshiDirectories, spotFiles, historicalFiles].every(
@@ -72,6 +91,24 @@ export const loadEventDatasetSources = async ({
     const sourceRecords = [];
     const sourceIssues = [];
     let coverage = null;
+    let captureMetadata = null;
+    const describeCapture = ({
+      version,
+      captureId,
+      captureSequence,
+      createdAt,
+      closedAt,
+      retentionHours,
+      recordCount,
+    }) => ({
+      version,
+      captureId,
+      captureSequence: captureSequence ?? null,
+      createdAt,
+      closedAt,
+      retentionHours,
+      recordCount,
+    });
     let lastReceivedAt = null;
     let observedRecordCount = null;
     const addIssue = (code, details = {}) => sourceIssues.push({ sourceId, code, ...details });
@@ -119,6 +156,7 @@ export const loadEventDatasetSources = async ({
           reject('source_corrupt');
         sourceId = `kalshi:${marker.id}`;
         observedRecordCount = status.recordCount;
+        if (includeArchiveMetadata) captureMetadata = status.captures.map(describeCapture);
         if (status.recordCount > maxRecords) reject('source_record_limit');
         coverage = {
           retainedHistory: status.retainedHistory ?? null,
@@ -126,27 +164,16 @@ export const loadEventDatasetSources = async ({
           historicalOrderBooks: 'original-recordings-only',
         };
         if (status.retainedHistory?.warning) addIssue('retained_history_boundary');
-        let state = null;
-        let configuration = null;
-        for await (const { captureId, captureSequence, record } of readKalshiArchive(location)) {
-          if (!state) {
-            configuration = record.configuration;
-            state = createKalshiIngestionState(configuration);
-          }
-          if (!isDeepStrictEqual(configuration, record.configuration))
-            reject('normalization_configuration_changed');
-          const normalized = state.apply(record.input);
-          if (!isDeepStrictEqual(normalized, record.normalized))
-            reject('normalization_replay_mismatch');
+        await visitKalshiArchive(location, ({ captureId, captureSequence, record }) => {
           append({
             captureId,
             captureSequence,
             ordinal: record.ordinal,
             input: record.input,
-            normalized,
+            normalized: record.normalized,
             configuration: record.configuration,
           });
-        }
+        });
         if (sourceRecords.at(-1)?.input.kind !== 'capture-stopped') reject('source_not_stopped');
       } else if (sourceKind === 'coinbase') {
         const selected = path.resolve(location);
@@ -157,6 +184,7 @@ export const loadEventDatasetSources = async ({
         if (!capture) reject('source_missing');
         sourceId = `coinbase:${capture.captureId}`;
         observedRecordCount = capture.recordCount;
+        if (includeArchiveMetadata) captureMetadata = [describeCapture(capture)];
         if (capture.recordCount > maxRecords) reject('source_record_limit');
         coverage = {
           captureCount: 1,
@@ -267,6 +295,7 @@ export const loadEventDatasetSources = async ({
       }
       if (recordCount + sourceRecords.length > maxRecords) reject('dataset_record_limit');
       const report = {
+        ...(includeArchiveMetadata ? { requestedLocation: location, captureMetadata } : {}),
         sourceId,
         sourceKind,
         provenance,
@@ -295,6 +324,7 @@ export const loadEventDatasetSources = async ({
         previous.issues.push(issue);
       } else
         reports.set(sourceId, {
+          ...(includeArchiveMetadata ? { requestedLocation: location, captureMetadata } : {}),
           sourceId,
           sourceKind,
           provenance,
