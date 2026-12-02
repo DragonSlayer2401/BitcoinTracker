@@ -1,4 +1,8 @@
 import {
+  isChartTradingForecast,
+  chartTradingModelVersion,
+} from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
+import {
   getKalshiContract,
   isKalshiContract,
   isSameKalshiContract,
@@ -35,7 +39,7 @@ export const TRADING_ADVISOR_POLICY = Object.freeze({
   maxOpenRisk: 20,
   maxPositionCost: 10,
   maxDailyLoss: 5,
-  maxContracts: 20,
+  maxContracts: /** @type {number} */ (20),
   probabilityReserve: 0.05,
   minimumEntryEdge: 0.03,
   slippagePerContract: 0.01,
@@ -411,6 +415,14 @@ export const getTradingAdvice = ({
     contract: getKalshiContract(contract),
     probability: null,
     forecastCapturedAt: forecast?.capturedAt ?? null,
+    forecastSource:
+      forecast?.modelVersion === chartTradingModelVersion
+        ? {
+            version: forecast.modelVersion,
+            chartMode: forecast.chartMode ?? null,
+            calibrationStatus: forecast.calibrationStatus ?? null,
+          }
+        : null,
   };
   const result = (patch) => {
     const advice = { ...base, ...patch };
@@ -429,19 +441,7 @@ export const getTradingAdvice = ({
     return result({ reason: 'outside_active_contract' });
   const specificationProblem = getTradingSpecificationProblem(contract);
   if (specificationProblem) return result({ reason: specificationProblem });
-  if (
-    !forecast?.available ||
-    !finite(forecast.aboveProbability) ||
-    forecast.aboveProbability < 0 ||
-    forecast.aboveProbability > 1 ||
-    !timestamp(forecast.capturedAt) ||
-    forecast.capturedAt > now ||
-    now - forecast.capturedAt > 5000 ||
-    typeof forecast.modelVersion !== 'string' ||
-    !forecast.modelVersion ||
-    (forecast.contract && !isSameKalshiContract(forecast.contract, contract)) ||
-    (forecast.marketTicker && forecast.marketTicker !== contract.ticker)
-  )
+  if (!isChartTradingForecast(forecast, contract, now))
     return result({ reason: 'forecast_unavailable_or_stale' });
   const problem = getBookProblem({ contract, book, probability: forecast.aboveProbability, now });
   if (problem) return result({ reason: problem });
@@ -759,6 +759,8 @@ export const simulateTradingExecution = ({
   const noFill = (reason) => freeze({ ...base, reason });
   const specificationProblem = getTradingSpecificationProblem(contract);
   if (specificationProblem) return noFill(specificationProblem);
+  if (advice.forecastSource?.version !== chartTradingModelVersion)
+    return noFill('forecast_source_retired');
   if (
     !isTradingPriceValid(advice.limitPrice, contract, advice.side) ||
     !isTradingQuantityValid(advice.quantity, contract)

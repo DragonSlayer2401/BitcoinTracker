@@ -62,27 +62,6 @@ async function one(connection, table, policyId) {
 }
 
 /** Resolve only transitions already recorded at the decision time, inside its caller's transaction. */
-export async function getTradingPolicySelection(connection, policyId, evaluatedAt) {
-  let registration;
-  try {
-    registration = await one(connection, 'advisor_profit_trials', policyId);
-  } catch (error) {
-    if (/no such table: advisor_profit_trials/i.test(error.message)) return null;
-    throw error;
-  }
-  if (!registration || evaluatedAt < registration.registeredAt) return null;
-  const result = await connection.execute({
-    sql: `SELECT * FROM advisor_profit_transitions WHERE policy_id = ? AND observed_at <= ?
-          ORDER BY observed_at DESC, sequence DESC LIMIT 1`,
-    args: [policyId, evaluatedAt],
-  });
-  const transition = decode(result.rows[0]);
-  const id = transition?.kind === 'activated' ? transition.strategyId : 'standard';
-  const selected = registration.policies[id];
-  if (!selected) throw new ResearchDataError('The activated strategy was not registered.', 409);
-  return selected;
-}
-
 /** Append captured inputs and update every shadow account in one local database transaction. */
 export function createTradingPolicyTrialRepository({ client, now = Date.now }) {
   let initialization;
@@ -235,7 +214,5 @@ export function createTradingPolicyTrialRepository({ client, now = Date.now }) {
         );
         return result.rows.map((row) => getTradingPolicyTrialReport(decode(row), now()));
       }),
-    getSelection: (policyId, evaluatedAt) =>
-      read((transaction) => getTradingPolicySelection(transaction, policyId, evaluatedAt)),
   };
 }

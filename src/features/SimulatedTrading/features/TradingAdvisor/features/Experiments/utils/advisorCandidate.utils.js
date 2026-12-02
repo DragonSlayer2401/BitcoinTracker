@@ -1,4 +1,8 @@
 import {
+  isChartTradingForecast,
+  chartTradingModelVersion,
+} from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
+import {
   getKalshiContract,
   isSameKalshiContract,
 } from '@/features/MarketData/utils/kalshi/contract.utils';
@@ -106,18 +110,7 @@ export function isAdvisorCandidateOutputShape(value) {
 }
 
 function getForecastProblem(forecast, contract, now) {
-  return !forecast?.available ||
-    !finite(forecast.aboveProbability) ||
-    forecast.aboveProbability < 0 ||
-    forecast.aboveProbability > 1 ||
-    !timestamp(forecast.capturedAt) ||
-    forecast.capturedAt > now ||
-    now - forecast.capturedAt > 5000 ||
-    !boundedText(forecast.modelVersion, 160) ||
-    (forecast.contract && !isSameKalshiContract(forecast.contract, contract)) ||
-    (forecast.marketTicker && forecast.marketTicker !== contract.ticker)
-    ? 'forecast_unavailable_or_stale'
-    : null;
+  return isChartTradingForecast(forecast, contract, now) ? null : 'forecast_unavailable_or_stale';
 }
 
 function getMarketPoint(
@@ -145,8 +138,8 @@ function getMarketPoint(
   const buyNo = quote('buy', 'no');
   const sellYes = quote('sell', 'yes');
   const sellNo = quote('sell', 'no');
-  const rawPrice = forecast.referencePrice ?? forecast.kalshi?.referencePrice;
-  const referenceAt = forecast.referenceAt ?? forecast.kalshi?.referenceAt;
+  const rawPrice = forecast.referencePrice;
+  const referenceAt = forecast.referenceAt;
   const referencePrice =
     finite(rawPrice) &&
     rawPrice > 0 &&
@@ -166,10 +159,8 @@ function getMarketPoint(
     target: contract.target,
     targetDistance: referencePrice === null ? null : money(referencePrice - contract.target),
     remainingMs: Math.max(0, contract.expiresAt - observedAt),
-    minuteVolatility: finite(forecast.minuteVolatility ?? forecast.kalshi?.minuteVolatility)
-      ? (forecast.minuteVolatility ?? forecast.kalshi.minuteVolatility)
-      : null,
-    horizonVolatility: finite(forecast.volatility) ? forecast.volatility : null,
+    chartMode: forecast.chartMode,
+    calibrationStatus: forecast.calibrationStatus,
     yesBuyCost: buyYes.available ? buyYes.totalCost : null,
     noBuyCost: buyNo.available ? buyNo.totalCost : null,
     yesSaleNet: sellYes.available ? sellYes.netProceeds : null,
@@ -415,7 +406,7 @@ export const getAdvisorCandidateEvidence = ({
     }
   }
   const previousPlan =
-    lastPlan &&
+    lastPlan?.forecastVersion === chartTradingModelVersion &&
     isSameKalshiContract(lastPlan.contract, contract) &&
     timestamp(lastPlan.assessedAt) &&
     lastPlan.assessedAt <= now
@@ -445,9 +436,19 @@ export const getAdvisorCandidateEvidence = ({
         averagePrice: finite(position.averagePrice) ? position.averagePrice : null,
         ageMs:
           timestamp(position.openedAt) && position.openedAt <= now ? now - position.openedAt : null,
-        entryRationale: text(position.entryRationale ?? position.entryReason),
-        entryThesis: text(position.entryThesis),
-        entryProbability: finite(position.entryProbability) ? position.entryProbability : null,
+        entryRationale:
+          position.entryForecastVersion === chartTradingModelVersion
+            ? text(position.entryRationale ?? position.entryReason)
+            : null,
+        entryThesis:
+          position.entryForecastVersion === chartTradingModelVersion
+            ? text(position.entryThesis)
+            : null,
+        entryProbability:
+          position.entryForecastVersion === chartTradingModelVersion &&
+          finite(position.entryProbability)
+            ? position.entryProbability
+            : null,
       }
     : null;
   const account = {
@@ -465,6 +466,7 @@ export const getAdvisorCandidateEvidence = ({
   return freeze({
     ...base,
     available: true,
+    forecastVersion: chartTradingModelVersion,
     expiresAt: Math.min(base.expiresAt, contract.expiresAt),
     policy: copy(policy),
     points,
@@ -484,7 +486,7 @@ export const getAdvisorCandidateEvidence = ({
 
 /** A fixed rules challenger tests persistence and separate exit thresholds without imposing a minimum hold. */
 export function getHistoryRulesDecision(evidence) {
-  if (!evidence?.available) return null;
+  if (!evidence?.available || evidence.forecastVersion !== chartTradingModelVersion) return null;
   const { points, options, position, policy } = evidence;
   const recent = points.slice(-3);
   const current = points[points.length - 1];
@@ -597,6 +599,7 @@ export function validateAdvisorCandidateDecision({
   if (!isAdvisorCandidateOutputShape(decision)) return veto('invalid_candidate_output');
   if (
     !evidence?.available ||
+    evidence.forecastVersion !== chartTradingModelVersion ||
     decision.snapshotId !== evidence.snapshotId ||
     !evidence.options.some(
       (option) => option.id === decision.optionId && option.action === decision.action,
@@ -636,6 +639,7 @@ export function validateAdvisorCandidateDecision({
       : Number.parseInt(decision.reviewHorizon, 10) * 1000;
   const expiresAt = Math.min(now + ADVISOR_CANDIDATE_LIMITS.planAgeMs, evidence.contract.expiresAt);
   const plan = {
+    forecastVersion: chartTradingModelVersion,
     version: 'advisor-candidate-plan-v1',
     candidatePolicyVersion,
     snapshotId: evidence.snapshotId,

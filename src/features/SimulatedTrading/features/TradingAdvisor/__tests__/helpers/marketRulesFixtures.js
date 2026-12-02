@@ -1,3 +1,8 @@
+import {
+  chartForecastVersion,
+  chartForecastHorizons,
+} from '@/features/Forecasting/features/TechnicalForecast/utils/chartModelFeatures.utils';
+import { createChartTradingForecast } from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
 import { parseKalshiMarket, parseKalshiSeries } from '@/services/kalshi/kalshi.validation';
 
 export const marketStart = Date.UTC(2026, 10, 6, 23, 45);
@@ -125,18 +130,44 @@ export const createSpecifiedMarket = ({
     roundingRuleEvidence,
   });
 
+export const createTradingForecast = (contract, now, yes = 0.9) => {
+  const horizonSeconds = chartForecastHorizons.find(
+    (seconds) => now + seconds * 1000 >= contract.expiresAt,
+  );
+  return createChartTradingForecast({
+    chartIssue: {
+      schemaVersion: chartForecastVersion,
+      decisionAt: now,
+      provenance: 'original-recording',
+      series: { sourceId: 'cf-brti' },
+      anchor: { price: 50000, eventAt: now, availableAt: now },
+      forecasts: [{ horizonSeconds, mode: 'heuristic', status: 'issued' }],
+    },
+    settlement: {
+      version: 'chart-settlement-v1',
+      status: 'available',
+      contractTicker: contract.ticker,
+      target: contract.target,
+      outcomeDefinition: contract.outcomeDefinition,
+      cutoff: now,
+      quality: 'chart-path-assumption',
+      modelUsed: 'chart-linear-path-v1',
+      chartMode: 'heuristic',
+      calibrationStatus: 'uncalibrated',
+      horizonSeconds,
+      probabilityYes: yes,
+      probabilityNo: 1 - yes,
+    },
+    contract,
+  });
+};
+
 export const createTradingInputs = (contract = createSpecifiedMarket()) => {
   const now = contract.startsAt + 360_000;
   return {
     contract,
     now,
-    forecast: {
-      available: true,
-      aboveProbability: 0.9,
-      capturedAt: now,
-      modelVersion: 'synthetic-independent-model-v1',
-      contract,
-    },
+    forecast: createTradingForecast(contract, now),
     book: {
       ticker: contract.ticker,
       receivedAt: now,

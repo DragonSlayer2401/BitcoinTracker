@@ -22,6 +22,7 @@ const decisionLabels = {
 
 const reasonLabels = {
   outside_capture_window: 'The entry checkpoint was missed.',
+  forecast_source_retired: 'The unfilled order predates chart settlement forecasts.',
   forecast_unavailable_or_stale: 'A fresh forecast was unavailable.',
   book_unavailable_or_noncausal: 'A valid order book was unavailable at the decision time.',
   book_unavailable_or_stale: 'The order book was missing or stale.',

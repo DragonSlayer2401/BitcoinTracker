@@ -134,7 +134,6 @@ function StrategyExperiment({ trials }) {
             Candidates must be profitable, improve on the baseline, trade enough events, and stay
             within risk limits. Future results are monitored; deterioration restores standard rules
             within this experiment. The original adviser's account and policy remain separate.
-            Forecast-model learning runs separately.
           </p>
           <p className="small text-secondary mb-0">{trials.statisticalAssumption}</p>
         </>

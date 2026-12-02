@@ -1,3 +1,4 @@
+import { isChartTradingForecast } from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
 import 'server-only';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -108,10 +109,13 @@ export function createPaperTradingService({
     ) {
       // The callback captures current inputs synchronously before the first book request.
       const withinWindow = observedAt <= checkpointAt + policy.captureGraceMs;
-      const forecast = withinWindow
-        ? getForecast()
-        : { available: false, capturedAt: observedAt, reason: 'The entry checkpoint was missed.' };
-      const book = withinWindow && forecast?.available ? await readBook(contract.ticker) : null;
+      const observation = withinWindow ? getForecast?.({ contract, now: observedAt }) : null;
+      const forecast =
+        observation?.capturedAt === observedAt &&
+        isChartTradingForecast(observation, contract, observedAt)
+          ? observation
+          : { available: false, capturedAt: observedAt };
+      const book = forecast.available ? await readBook(contract.ticker) : null;
       pendingDecision = createPaperDecision({
         contract,
         forecast,
@@ -130,9 +134,13 @@ export function createPaperTradingService({
         // Commit an attempt before reading its price. After a crash, an unknown request
         // outcome becomes no-fill instead of granting a second, possibly better book.
         const withinFillWindow = now() <= decision.decidedAt + policy.maximumFillDelayMs;
-        const canRequest = withinFillWindow
-          ? await repository.claimExecutionAttempt({ decisionId: decision.id, requestedAt: now() })
-          : false;
+        const canRequest =
+          withinFillWindow && decision.version === 'paper-decision-v3'
+            ? await repository.claimExecutionAttempt({
+                decisionId: decision.id,
+                requestedAt: now(),
+              })
+            : false;
         const book = canRequest ? await readBook(decision.contract.ticker) : null;
         pendingEvent = simulatePaperFill({ decision, book, now: now() });
         if (pendingEvent) await flush();

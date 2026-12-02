@@ -9,6 +9,7 @@ import {
 } from '../../utils/paperTrading.utils';
 import {
   createMarketMetadata,
+  createTradingForecast,
   createSpecifiedMarket,
 } from '../../../TradingAdvisor/__tests__/helpers/marketRulesFixtures';
 import legacy from './helpers/legacyPaperAccount.json';
@@ -41,7 +42,7 @@ test('missing rules skip new opportunities and cancel a legacy pending intent wi
   const { contract, forecast, book, portfolio, decidedAt: now } = legacy.decision;
   const skipped = createPaperDecision({ contract, forecast, book, portfolio, now });
   expect(skipped).toMatchObject({
-    version: 'paper-decision-v2',
+    version: 'paper-decision-v3',
     status: 'skipped',
     reason: 'market_specification_unverified',
     reservedCapital: 0,
@@ -53,7 +54,7 @@ test('missing rules skip new opportunities and cancel a legacy pending intent wi
     now: legacy.execution.recordedAt,
   });
   expect(canceled).toMatchObject({
-    version: 'paper-execution-v2',
+    version: 'paper-execution-v3',
     kind: 'no-fill',
     reason: 'market_specification_unverified',
     quantity: 0,
@@ -86,13 +87,37 @@ test('new paper decisions and delayed fills use the verified grid while preservi
     yesAsks: [{ price: 0.4, quantity: 10 }],
     noAsks: [{ price: 0.65, quantity: 10 }],
   };
-  const decision = createPaperDecision({ contract, forecast, book, portfolio, now });
+  expect(createPaperDecision({ contract, forecast, book, portfolio, now }).status).toBe('skipped');
+  const decision = createPaperDecision({
+    contract,
+    forecast: createTradingForecast(contract, now, forecast.aboveProbability),
+    book,
+    portfolio,
+    now,
+  });
   expect(decision).toMatchObject({
-    version: 'paper-decision-v2',
+    version: 'paper-decision-v3',
     status: 'intent',
     limitPrice: 0.8,
   });
   expect(isPaperDecision(decision)).toBe(true);
+  const archived = {
+    ...decision,
+    version: 'paper-decision-v2',
+    forecast: {
+      available: true,
+      capturedAt: now,
+      aboveProbability: forecast.aboveProbability,
+      modelVersion: 'archived-model',
+      modelId: null,
+    },
+  };
+  expect(isPaperDecision(archived)).toBe(true);
+  expect(simulatePaperFill({ decision: archived, book, now: now + 3000 })).toMatchObject({
+    kind: 'no-fill',
+    reason: 'forecast_source_retired',
+    quantity: 0,
+  });
   const later = now + 3000;
   const execution = simulatePaperFill({
     decision,
@@ -100,7 +125,7 @@ test('new paper decisions and delayed fills use the verified grid while preservi
     now: later,
   });
   expect(execution).toMatchObject({
-    version: 'paper-execution-v2',
+    version: 'paper-execution-v3',
     kind: 'fill',
     quantity: 1,
     cost: 0.425,

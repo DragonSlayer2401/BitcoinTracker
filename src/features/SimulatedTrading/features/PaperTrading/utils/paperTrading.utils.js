@@ -1,3 +1,4 @@
+import { isChartTradingForecast } from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
 import {
   getKalshiContract,
   getKalshiOutcome,
@@ -228,11 +229,24 @@ const buildPaperDecision = ({
   portfolio,
   policy = PAPER_TRADING_POLICY,
   isLegacyReplay = false,
+  decisionVersion = 'paper-decision-v3',
 }) => {
   if (!isKalshiContract(contract) || !isPaperTradingPolicy(policy) || !timestamp(now)) {
     throw new Error('A verified contract, valid paper policy, and decision time are required.');
   }
-  const savedForecast = getForecastSnapshot(forecast);
+  const isChartDecision = decisionVersion === 'paper-decision-v3';
+  const savedForecast = isChartDecision
+    ? isChartTradingForecast(forecast, contract, now)
+      ? copy(forecast)
+      : {
+          available: false,
+          aboveProbability: null,
+          capturedAt: forecast?.capturedAt ?? null,
+          modelVersion: null,
+          modelId: null,
+          reason: 'chart_settlement_unavailable',
+        }
+    : getForecastSnapshot(forecast);
   const savedBook = getBookSnapshot(book);
   const savedPortfolio = copy({
     cash: portfolio?.cash,
@@ -240,7 +254,7 @@ const buildPaperDecision = ({
     dailyRealizedPnl: portfolio?.dailyRealizedPnl,
   });
   const decision = {
-    ...(isLegacyReplay ? {} : { version: 'paper-decision-v2' }),
+    ...(isLegacyReplay ? {} : { version: decisionVersion }),
     id: `${policy.id}:${contract.ticker}`,
     policyId: policy.id,
     contract: getKalshiContract(contract),
@@ -374,11 +388,12 @@ const buildPaperDecision = ({
 };
 
 export const createPaperDecision = (input) =>
-  buildPaperDecision({ ...input, isLegacyReplay: false });
+  buildPaperDecision({ ...input, isLegacyReplay: false, decisionVersion: 'paper-decision-v3' });
 
 export const isPaperDecision = (decision) => {
   try {
     if (
+      decision?.version !== 'paper-decision-v3' &&
       decision?.version !== 'paper-decision-v2' &&
       (decision?.version !== undefined || decision?.contract?.specification !== undefined)
     )
@@ -393,6 +408,7 @@ export const isPaperDecision = (decision) => {
         portfolio: decision.portfolio,
         policy: decision.policy,
         isLegacyReplay: decision.version === undefined,
+        decisionVersion: decision.version ?? null,
       }),
     );
   } catch {
@@ -401,7 +417,13 @@ export const isPaperDecision = (decision) => {
 };
 
 /** A delayed snapshot simulation, not a claim that an exchange would fill this order. */
-const buildPaperFill = ({ decision, book, now, isLegacyReplay = false }) => {
+const buildPaperFill = ({
+  decision,
+  book,
+  now,
+  isLegacyReplay = false,
+  executionVersion = 'paper-execution-v3',
+}) => {
   if (
     !isPaperDecision(decision) ||
     decision.status !== 'intent' ||
@@ -415,7 +437,7 @@ const buildPaperFill = ({ decision, book, now, isLegacyReplay = false }) => {
   if (now < earliest) return null;
   const savedBook = getBookSnapshot(book);
   const base = {
-    ...(isLegacyReplay ? {} : { version: 'paper-execution-v2' }),
+    ...(isLegacyReplay ? {} : { version: executionVersion }),
     id: `${decision.id}:execution`,
     decisionId: decision.id,
     kind: 'no-fill',
@@ -434,6 +456,8 @@ const buildPaperFill = ({ decision, book, now, isLegacyReplay = false }) => {
   if (!isLegacyReplay) {
     const specificationProblem = getTradingSpecificationProblem(decision.contract);
     if (specificationProblem) return noFill(specificationProblem);
+    if (executionVersion === 'paper-execution-v3' && decision.version !== 'paper-decision-v3')
+      return noFill('forecast_source_retired');
     if (
       !isTradingPriceValid(decision.limitPrice, decision.contract, decision.side) ||
       !isTradingQuantityValid(decision.quantity, decision.contract)
@@ -495,7 +519,8 @@ const buildPaperFill = ({ decision, book, now, isLegacyReplay = false }) => {
   });
 };
 
-export const simulatePaperFill = (input) => buildPaperFill({ ...input, isLegacyReplay: false });
+export const simulatePaperFill = (input) =>
+  buildPaperFill({ ...input, isLegacyReplay: false, executionVersion: 'paper-execution-v3' });
 
 export const isPaperExecutionEvent = (event, decision) => {
   try {
@@ -505,11 +530,17 @@ export const isPaperExecutionEvent = (event, decision) => {
       decision?.contract?.specification === undefined;
     return Boolean(
       event &&
-      (isLegacyReplay || event.version === 'paper-execution-v2') &&
+      (isLegacyReplay || ['paper-execution-v2', 'paper-execution-v3'].includes(event.version)) &&
       ['fill', 'no-fill'].includes(event.kind) &&
       same(
         event,
-        buildPaperFill({ decision, book: event.book, now: event.recordedAt, isLegacyReplay }),
+        buildPaperFill({
+          decision,
+          book: event.book,
+          now: event.recordedAt,
+          isLegacyReplay,
+          executionVersion: event.version ?? null,
+        }),
       ),
     );
   } catch {

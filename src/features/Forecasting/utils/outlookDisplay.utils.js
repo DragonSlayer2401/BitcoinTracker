@@ -3,20 +3,8 @@ import { formatPrice } from '@/utils/format.utils';
 const labels = {
   'cf-brti': 'CF Benchmarks BRTI',
   'coinbase-btc-usd': 'Coinbase BTC–USD',
-  'bybit-btcusdt': 'Bybit BTCUSDT',
-  no_model_artifact: 'No eligible directional model',
-  no_joint_path_model: 'No joint BRTI path model',
-  missing_price: 'No reference price',
-  spot_proxy_only: 'Spot proxy only. An official BRTI side is unavailable',
-  source_decimals_and_amendments_unavailable:
-    'Original BRTI decimals and amendment history unavailable',
-  missing_per_message_receipt: 'Individual receipt time unavailable',
-  'research-unvalidated': 'Unvalidated research estimate',
-  stale_price: 'Stale reference price',
-  feed_gap: 'Feed gap',
-  rsi: 'RSI',
-  emaSpread: 'EMA spread',
-  obvChange: 'OBV change',
+  horizon_below_observed_resolution: 'This horizon is shorter than the available candle interval.',
+  insufficient_contiguous_price_history: 'More consecutive closed candles are needed.',
 };
 
 export const outlookLabel = (value) => {
@@ -34,14 +22,7 @@ export const horizonLabel = (seconds) => {
 export const signedPrice = (value) =>
   Number.isFinite(value) ? (value > 0 ? '+' : '') + formatPrice(value) : 'Unavailable';
 
-export const intervalLabel = (interval, signed = false) => {
+export const intervalLabel = (interval) => {
   if (!Number.isFinite(interval?.lower) || !Number.isFinite(interval?.upper)) return 'Unavailable';
-  const format = signed ? signedPrice : formatPrice;
-  return format(interval.lower) + ' to ' + format(interval.upper);
-};
-
-export const elapsedLabel = (milliseconds) => {
-  if (!Number.isFinite(milliseconds)) return 'Unavailable';
-  if (milliseconds < 1000) return Math.round(milliseconds) + ' ms';
-  return Number((milliseconds / 1000).toFixed(1)) + ' sec';
+  return formatPrice(interval.lower) + ' to ' + formatPrice(interval.upper);
 };

@@ -7,16 +7,15 @@ import { parseArgs, parseEnv } from 'node:util';
 import { getResearchImplementation } from './researchImplementation.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const help = `Build the offline Bitcoin V2 market inventory and paired baseline report.
+const help = `Build the offline Bitcoin market inventory and price baseline report.
 
 pnpm research:market-foundation --start UTC --end UTC --as-of UTC [options]
 
 --start and --end are inclusive UTC minutes for the independent BRTI decision grid
 (1–1440 minutes per run). --as-of freezes the archive and label revision cutoff.
-The settlement panel includes every archived contract observed by --as-of.
 --data-directory PATH   Defaults to data. Contains default recording directories and SQLite archive.
 --database PATH        Select a stable local SQLite copy for observed evidence.
---max-sequence N       Freeze the highest allowed evidence_events sequence.
+--max-sequence N       Freeze the highest allowed historical evidence sequence (zero without snapshot tables).
 --spot-file PATH       Original Coinbase capture file (repeatable).
 --kalshi-directory PATH Original Kalshi archive (repeatable).
 --history-file PATH    Retrospective supplement for inventory (repeatable).
@@ -96,8 +95,8 @@ const run = async () => {
   validateMarketGrid(grid);
   const { loadMarketFoundationSources } =
     await import('../../src/services/research/marketFoundation/marketFoundationSources.service.js');
-  const { readSettlementBenchmarks } =
-    await import('../../src/services/research/settlementBenchmarks/settlementBenchmarks.service.js');
+  const { getSnapshotArchiveSequence } =
+    await import('../../src/services/research/marketFoundation/snapshotArchive.service.js');
   const { buildMarketBenchmarkReport } =
     await import('../../src/services/research/eventDatasets/marketBenchmarkReport.service.js');
   const configured = values.synthetic ? null : readConfiguration();
@@ -119,17 +118,17 @@ const run = async () => {
         readOnly: true,
       })
     : null;
-  let sources, settlement;
+  let sources;
   try {
     database?.exec('PRAGMA query_only = ON; BEGIN');
-    const maximum =
-      database?.prepare('SELECT MAX(sequence) AS n FROM evidence_events').get().n ?? 0;
+    const maximum = getSnapshotArchiveSequence(database) ?? 0;
     const maxEvidenceSequence = requested === undefined ? maximum : Number(requested);
     if (maxEvidenceSequence > maximum)
       throw new Error('--max-sequence exceeds the available archive.');
-    const archive = { database, databasePath, asOf: grid.asOf, maxEvidenceSequence };
     sources = await loadMarketFoundationSources({
-      ...archive,
+      database,
+      databasePath,
+      asOf: grid.asOf,
       configuredDatabaseUrl,
       dataDirectory,
       maxSequence: maxEvidenceSequence,
@@ -141,7 +140,6 @@ const run = async () => {
       rawFiles: values['raw-file'],
       synthetic: values.synthetic ?? false,
     });
-    settlement = await readSettlementBenchmarks(archive);
     if (databaseStamp(databasePath) !== before)
       throw new Error('Archive changed during inventory. Use an offline SQLite copy.');
   } finally {
@@ -149,7 +147,6 @@ const run = async () => {
   }
   const report = buildMarketBenchmarkReport({
     sources,
-    settlement,
     ...grid,
     implementation,
     directory: values.output ? path.resolve(values.output) : null,
@@ -187,18 +184,6 @@ const run = async () => {
         momentumMaeUsd: paired.momentum.displacementMaeUsd,
       }),
     ),
-  );
-  console.log('Archived settlement checkpoints');
-  console.table(
-    report.quality.settlement.byCheckpoint.map(({ minutes, baselines }) => ({
-      minutes,
-      scheduled: baselines.production.scheduled,
-      issued: baselines.production.available,
-      currentSideScored: baselines.currentSide.scored,
-      zeroDriftScored: baselines.zeroDrift.scored,
-      productionScored: baselines.production.scored,
-      productionBrier: baselines.production.metrics.brier.value,
-    })),
   );
   console.log(
     values.output

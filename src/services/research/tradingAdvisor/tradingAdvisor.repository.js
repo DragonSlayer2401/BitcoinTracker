@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
 import {
   getResearchReadTransaction,
   getResearchWriteTransaction,
@@ -19,14 +19,14 @@ import {
   simulateTradingExecution,
 } from '@/features/SimulatedTrading/features/TradingAdvisor/utils/tradingAdvisor.utils';
 import { createTradingAdvisorPolicy } from '@/features/SimulatedTrading/features/TradingAdvisor/utils/advisorPolicy.utils';
-import { getAdvisorForecastReconciliation } from '@/features/SimulatedTrading/features/TradingAdvisor/utils/advisorForecast.utils';
+import { isChartTradingForecast } from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
+
 import {
   ADVISOR_OPERATIONAL_REASONS,
   createAdvisorPlan,
   isMeaningfulAdvisorPlan,
 } from '@/features/SimulatedTrading/features/TradingAdvisor/utils/advisorPlan.utils';
 import { getAdvisorDecisionPortfolio } from '@/features/SimulatedTrading/features/TradingAdvisor/utils/advisorPortfolio.utils';
-import { getTradingPolicySelection } from './tradingPolicyTrials.repository';
 import {
   getKalshiOutcome,
   isSameKalshiContract,
@@ -434,7 +434,7 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
     }
     return event;
   }
-  async function saveAdvice({ advice, researchInputSnapshot = null, lease }) {
+  async function saveAdvice({ advice, lease }) {
     const value = clean(advice);
     const entry = encode(value);
     const { book, forecast, ...publicAdvice } = value;
@@ -446,10 +446,6 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
         modelId: forecast?.modelId ?? null,
       },
     });
-    const inputs =
-      ['buy', 'sell'].includes(value.action) && researchInputSnapshot
-        ? encode(researchInputSnapshot, MAXIMUM_RESEARCH_INPUT_BYTES)
-        : null;
     return write(async (transaction) => {
       await requireLease(transaction, value.policyId, lease);
       const original = await one(transaction, 'advisor_advice', 'id', value.id);
@@ -459,12 +455,7 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
         return decode(original);
       }
       const savedPolicy = await one(transaction, 'advisor_policies', 'id', value.policyId);
-      const basePolicy = decode(savedPolicy);
-      const policy =
-        basePolicy?.version === 2
-          ? ((await getTradingPolicySelection(transaction, value.policyId, value.evaluatedAt)) ??
-            basePolicy)
-          : basePolicy;
+      const policy = decode(savedPolicy);
       const account = await accountFrom(transaction, value.policyId);
       if (
         !policy ||
@@ -487,8 +478,11 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
       });
       if (value.accountVersion !== account.version || !same(value.portfolio, portfolio))
         reject('Advice must preserve its exact available portfolio.');
-      if (['buy', 'sell'].includes(value.action) && !researchInputSnapshot?.timing?.replayable)
-        reject('An actionable recommendation requires causal underlying forecast inputs.');
+      if (
+        ['buy', 'hold', 'sell'].includes(value.action) &&
+        !isChartTradingForecast(value.forecast, value.contract, value.evaluatedAt)
+      )
+        reject('An actionable recommendation requires a current chart settlement forecast.');
       const expected = getTradingAdvice({
         contract: value.contract,
         forecast: value.forecast,
@@ -515,11 +509,6 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
           summary.contentHash,
         ],
       });
-      if (inputs)
-        await transaction.execute({
-          sql: 'INSERT INTO advisor_inputs(advice_id, encoding, payload, content_hash) VALUES (?, ?, ?, ?)',
-          args: [value.id, 'gzip-json', gzipSync(inputs.payload), inputs.contentHash],
-        });
       await saveAccount(transaction, value.policyId, next);
       await saveValuation(transaction, value.policyId, next, value, 'advice');
       const previousPlan = await readLastPlan(transaction, value.policyId);
@@ -612,16 +601,11 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
     book,
     recordedAt,
     forecast = null,
-    researchInputSnapshot = null,
     observationAttemptToken = null,
     lease,
   }) {
     // Freeze all evidence before waiting for the writer, including unavailable recalculations.
     const savedForecast = clean(forecast);
-    const inputs = researchInputSnapshot
-      ? encode(researchInputSnapshot, MAXIMUM_RESEARCH_INPUT_BYTES)
-      : null;
-    const savedSnapshot = inputs ? JSON.parse(inputs.payload) : null;
     return write(async (transaction) => {
       const advice = decode(await one(transaction, 'advisor_advice', 'id', adviceId));
       if (!advice) reject('Execution requires saved advice.');
@@ -629,12 +613,10 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
       const id = `${adviceId}:execution`;
       const existing = decode(await one(transaction, 'advisor_events', 'id', id));
       if (existing) {
-        const archived = await one(transaction, 'advisor_execution_inputs', 'event_id', id);
         if (
           existing.recordedAt !== recordedAt ||
           !same(existing.book, book) ||
-          !same(existing.forecast ?? null, savedForecast) ||
-          (archived?.content_hash ?? null) !== (inputs?.contentHash ?? null)
+          !same(existing.forecast ?? null, savedForecast)
         )
           reject('A saved execution observation cannot be replaced.');
         return existing;
@@ -670,6 +652,13 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
       const risk = decode(
         await one(transaction, 'advisor_risk_state', 'policy_id', advice.policyId),
       );
+      if (
+        savedForecast?.available &&
+        !isChartTradingForecast(savedForecast, advice.contract, recordedAt)
+      )
+        reject(
+          'New execution observations require the chart settlement forecast for this contract.',
+        );
       const execution = simulateTradingExecution({
         advice,
         book,
@@ -706,52 +695,6 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
                 : execution.netProceeds -
                     (advice.probability + advice.policy.probabilityReserve) * execution.quantity,
             );
-      const forecastReconciliation = getAdvisorForecastReconciliation({
-        contract: advice.contract,
-        originalForecast: advice.forecast,
-        currentForecast: savedForecast
-          ? { ...savedForecast, researchInputSnapshot: savedSnapshot }
-          : null,
-        book,
-        now: recordedAt,
-      });
-      const blend = forecastReconciliation.marketBlend;
-      const activeBlend = forecastReconciliation.activeMarketBlend;
-      // Compare identical filled quantity, slippage and fees; these are forecast values,
-      // not simulated profits from alternative entry/exit strategies.
-      const forecastValuesAtFill = Object.fromEntries(
-        Object.entries({
-          refreshedProduction: forecastReconciliation.recomputed
-            ? savedForecast?.aboveProbability
-            : null,
-          executionMidpoint: forecastReconciliation.executionBookProbability,
-          rawMarketBlend: blend?.appliedMarket ? blend.rawAboveProbability : null,
-          calibratedMarketBlend:
-            blend?.appliedMarket && blend.modelId && blend.calibrationStatus === 'fitted'
-              ? blend.aboveProbability
-              : null,
-          activeMarketBlend:
-            activeBlend?.appliedMarket &&
-            activeBlend.modelId &&
-            activeBlend.calibrationStatus === 'fitted'
-              ? activeBlend.aboveProbability
-              : null,
-        }).map(([name, aboveProbability]) => {
-          if (execution.kind !== 'fill' || !Number.isFinite(aboveProbability)) return [name, null];
-          const probability = advice.side === 'yes' ? aboveProbability : 1 - aboveProbability;
-          return [
-            name,
-            {
-              probability,
-              expectedNetValue: round(
-                advice.action === 'buy'
-                  ? probability * execution.quantity - execution.totalCost
-                  : execution.netProceeds - probability * execution.quantity,
-              ),
-            },
-          ];
-        }),
-      );
       const value = await appendEvent(
         transaction,
         {
@@ -765,18 +708,11 @@ export function createTradingAdvisorRepository({ client, now = Date.now }) {
           recordedAt,
           probability: advice.probability,
           forecast: savedForecast,
-          forecastReconciliation,
-          forecastValuesAtFill,
           expectedNetValueAtFill,
           conservativeExpectedNetValueAtFill,
         },
         account,
       );
-      if (inputs)
-        await transaction.execute({
-          sql: 'INSERT INTO advisor_execution_inputs(event_id, encoding, payload, content_hash) VALUES (?, ?, ?, ?)',
-          args: [id, 'gzip-json', gzipSync(inputs.payload), inputs.contentHash],
-        });
       return value;
     });
   }

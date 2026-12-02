@@ -13,124 +13,65 @@ pnpm dev
 
 Open [localhost:3000](http://localhost:3000). On Windows, if Turbopack cannot spawn its Sass worker, run `pnpm exec next dev --webpack`. The equivalent production verification is `pnpm exec next build --webpack`.
 
-## What it does
+## Reading the dashboard
 
-- Shows the chart, live forecasts, checkpoint controls, market data, forecast history and model/data controls on the main dashboard. **Research** opens the paper-trading workspace with simulated balances, position-aware guidance, performance, risk, setup and the original paper-trading results. **Setup** configures a $1–$100 allocation and conservative/balanced risk allowance, then starts or stops a local collector. The existing account's losses and history are retained.
-- V2 sizes entries by cautious estimated edge, fees, liquidity and remaining risk capacity. Fresh account valuation, drawdown, correlated BTC exposure and reentry cooldowns constrain recommendations and delayed fills. There is no daily-loss entry cutoff. Partial orders fill what qualifies and cancel the remainder.
-- Saved adviser reports remain readable when their frozen policy is unsupported by the current engine, including older risk-based checkpoint policies. Balances, losses and policy settings are preserved; the report explains the incompatibility and withholds current guidance. Unsupported policies cannot start new trading decisions or research trials, and report reads do not migrate them to current defaults.
-- **Performance** compares three frozen entry/exit/sizing strategies with standard rules on future contracts, after fees and observed fills. A qualifying strategy can take over the same paper account; deterioration restores standard rules. Forecast-model learning remains separate. These are experiments, not proven profitability.
-- Loads the actual Kalshi target and 15-minute close time. YES means the rounded final-minute BRTI average is at or above the target; equality is YES.
-- Defaults to the current contract. Select an upcoming event to schedule it, even while its target is pending. Keep the page open for the scheduled start.
-- Counts down to the original close time. Joining with 12 minutes left starts at 12 minutes, without extending the event.
-- Shows a live estimate plus separate immutable fixed calls at any selected 12/9/6/3/1 minutes remaining. The default selection is 9 and 6 minutes. A call uses fresh data at its absolute checkpoint, with five seconds of scheduling grace; missed checkpoints are never backfilled. Valid weak and balanced estimates can publish without a confidence threshold. Previously saved calls keep their original policy.
-- Optional **Auto record** starts the selected checkpoints for each newly open verified Kalshi event. Keep the browser open and the computer awake. Preferences persist; changes affect the next event, and turning Auto off prevents subsequent event starts. This does not place trades.
-- Coordinates recording through one browser tab. Other tabs follow saved calls, and a waiting tab takes over when the writer closes. Automatic starts survive reloads and history clearing without recapturing the same event.
-- Shows the estimated chance that a fixed call loses, plus current buying/selling pressure and market conditions.
-- Models the final-minute average, including already observed benchmark readings and uncertainty in missing readings.
-- Uses the full hour of BRTI history for responsive index volatility and movement features when complete; Coinbase trades remain an optional pressure input. Healthy native BRTI estimates continue through Coinbase outages.
-- Displays a native Coinbase BTC/USD chart with separate candle, MACD and RSI panes, drawings, zoom and an expanded view. It reuses the existing three-hour Coinbase candle response and live ticker without additional market requests.
-- Keeps the Kalshi BRTI reference price separate from the Coinbase chart. Chart indicators and drawings are visual tools; they do not change live estimates, fixed calls, model training or settlement.
-- Scores forecasts only against the official finalized Kalshi result, retrying after reconnecting or reloading.
-- Records real contracts at 12/9/6/3/1 minutes remaining for chronological evaluation and guarded outcome learning.
-- Compares settlement-only, spot-only, futures-only and combined predictions on identical captured inputs; the continuous collector also checks replay and records future BRTI labels.
+The dashboard shows the selected KXBTC15M contract, its countdown, the original round prediction, and the live price and settlement estimates.
 
-Coinbase candles, executed trades and order-book data remain market inputs. Their source is explicitly labeled. The old Coinbase forecast mode, custom targets, custom scheduling controls, and legacy research recorder have been retired.
+- **Next round prediction** appears with about one minute left in the current contract. It locks an UP or DOWN call for the following 15-minute round using the price trend available at issuance. At rollover, **Original round prediction** shows that same call. The local server can record it with the dashboard closed. Reloading or switching contracts reads the stored prediction and its timestamp. The official target can arrive later. [Timing and evidence](docs/bitcoin-forecast-v2/ARCHITECTURE.md#immutable-round-openings)
+- **Round monitoring** shows how the latest price, support, resistance and formations affect that opening. It reports conditional recovery through the BRTI closing average and labels advice for a recorded simulated position or a hypothetical one-contract holding. A sale requires strong technical failure, a qualified holding value and enough executable bids after costs. The panel timestamps its advice and expires a sale when its quote expires. Monitoring writes observations to research history. The existing trading services own orders and fills. [Monitoring and limits](docs/bitcoin-forecast-v2/ARCHITECTURE.md#monitoring-an-issued-round)
 
-The current Kalshi target appears as an amber line with a price label on the Coinbase chart. It is a reference strike; Kalshi still settles using the BRTI index. Completed exchange candles and the latest trade marker are distinct, with no invented intraminute candles. BRTI drawings remain stored separately from Coinbase drawings.
+- **Bitcoin price outlook** estimates the direction, terminal price and range for a selected horizon from receipt-dated BRTI prices or Coinbase BTC/USD candles. Expand the evidence to see the measured chart structure, momentum, price levels and uncertainty for that issue. Contract targets, exchange quotes and trading pressure do not enter this calculation.
+- **Kalshi UP/DOWN estimate** uses the shortest price horizon covering the close, the verified contract terms and the exact BRTI seconds already observed in its closing minute. UP requires the rounded average to meet or exceed the strike. For future readings the projector assumes a shared price path. Its modeled probabilities are **uncalibrated**, including when a trained chart model supplies the terminal price. The card distinguishes a local result from the exchange's official outcome.
+- The horizon selector initially follows the settlement calculation. A manual selection changes the price outlook you are inspecting. With Coinbase candles alone, a price outlook can still issue. Stale BRTI, missing elapsed closing seconds, unverified rules or an unsupported forecast for the covering horizon can each withhold the modeled odds. The dashboard gives the reason.
 
-## Data access
+The price chart opens with **Price source** set to **Follow analysis**. When the engine issues evidence, the chart draws the matching BRTI or Coinbase markings automatically. Solid lines and point symbols identify observed structure. Dashed paths and labeled objectives show possible future prices. Click a mark or choose **Inspect a marking** to see what the engine detected, when it detected it and how it influenced the forecast. **Overlay settings** lets you choose the evidence timeframe and turn individual layers on or off. Manual drawings, MACD and RSI remain available. [Chart marking controls](docs/bitcoin-forecast-v2/FEATURES.md#reading-chart-markings)
 
-For isolated append-only Coinbase BTC-USD capture, replay, status and retention, use
-`pnpm spot:capture --help`. See [spot capture](docs/spot-capture.md) for commands and
-data-quality limits. This command does not start the research collector.
+Use **Chart round (UTC)** to review one of the last twelve completed quarter hours. The chart shows the stored opening prediction, risk changes, sale advice, fills and official outcome when those records exist. A time-only event has a vertical marker. Historical price coverage depends on the selected feed, and a round with no recorded opening is identified in the chart. Choose **Live round** to resume following the clock. [Recorded round history](docs/bitcoin-forecast-v2/ARCHITECTURE.md#displaying-chart-markings)
 
-For read-only Kalshi market, order-book and official BRTI recording, use
-`pnpm kalshi:capture --help`. See [Kalshi ingestion](docs/kalshi-ingestion.md) for
-record/inspect commands, entitlement, reference provenance and archive limits.
+## Collecting evidence and paper trading
 
-For contract event datasets and receipt-time replay, use `pnpm research:dataset --help`.
-See [event datasets](docs/event-datasets.md) for fixed-horizon snapshots, separate outcome
-labels, historical supplements and data-quality reports. These commands do not train models.
+`pnpm research:collect` runs the continuous collector. It records the first observed chart issue and settlement projection or abstention per active contract minute, and separately records the verified official outcome when available. `--once` captures the current observation. `--report` reads chart collection and heartbeat counts. The collector keeps pending chart work in a separate `.chart.json` sidecar so retries can reuse the original observations.
 
-For the Bitcoin Forecast V2 market inventory and frozen movement and settlement baselines,
-run `pnpm research:market-foundation --help`. The [Phase 1 validation record](docs/bitcoin-forecast-v2/VALIDATION.md)
-includes the replay command, coverage, matched results and measurement limits.
+**Research** opens the paper-trading workspace. **Setup** configures a simulated allocation and risk setting. The collector options `--paper-trading` and `--trading-advisor` enable their respective simulated workflows. `--paper-report` and `--advisor-report` read the existing accounts. New probability-based decisions use the chart settlement estimate for the same contract. Missing or stale chart odds withhold a new recommendation or entry. Quotes, fees, depth, limits and risk settings can further restrict execution. Outstanding commitments, valuations, official settlements and existing paper balances retain their accounting history. Strategy comparisons and the optional AI shadow adviser operate under the same chart-source requirement. No real orders are submitted.
 
-Use `pnpm research:absorption --help` to evaluate recorded Coinbase or Bybit pressure against
-the next minute's BRTI movement. The [Phase 4B validation record](docs/bitcoin-forecast-v2/VALIDATION.md#phase-4b-recorded-absorption-responses)
-gives the recording inputs, UTC grid and replay command.
+## Forecast and data commands
 
-For offline directional forecasting and learning, run `pnpm research:directional-learning --help`.
-It compares movement models with zero change and momentum on a later holdout. It also fits event
-probabilities and the expected time to a hit, using a separate calibration period for each horizon.
-The [movement comparison](docs/bitcoin-forecast-v2/VALIDATION.md#phase-5b-multi-date-directional-comparison)
-and [event validation record](docs/bitcoin-forecast-v2/VALIDATION.md#phase-5c-event-probabilities-and-timing)
-give the reproduction commands, support requirements and measured results.
+To evaluate original round predictions, run `pnpm research:evaluate-rounds freeze --database LOCAL.sqlite --output NEW_SNAPSHOT.json` with Node 22.13 or newer. Copy the SHA-256 from its receipt into `pnpm research:evaluate-rounds score --snapshot NEW_SNAPSHOT.json --sha256 DIGEST`. The freeze reads a local SQLite database in one read-only transaction. Scoring uses the saved bytes and prints aggregate coverage, paired opening baselines, recovery observations and exit economics. Use `pnpm research:evaluate-levels PANEL` to score the first issued call per distinct price boundary on a frozen BRTI panel. [Registered windows](docs/bitcoin-forecast-v2/round-evaluation-protocol.json) · [Results and replay commands](docs/bitcoin-forecast-v2/VALIDATION.md#round-forecasting-phase-h-verification)
 
-Use `pnpm research:settlement-shadow --help` to compare the archived incumbent with Phase 5
-holdout forecasts at the same cutoff and horizon. The offline command retains missed checkpoints
-and source or model gaps. A new output directory stores the individual comparisons and their digest.
+To inspect chart annotations at a recorded cutoff, run `pnpm --silent forecast:chart --input prices.json --annotations`. Each issue includes source-matched support and resistance, detector geometry, significant indicator confirmations and projected paths when the underlying evidence exists. Each item has a stable ID, timestamps, native-axis coordinates and an explanation. The protected `GET /api/research/round-annotations?startsAt=<UTC epoch milliseconds>` endpoint provides the stored round's opening, subsequent risk changes, exit advice, fills and verified settlement. [Annotation contract and paging](docs/bitcoin-forecast-v2/FEATURES.md#chart-annotation-contract)
 
-For the Phase 8 backtest, `pnpm research:backtest --protocol` prints the frozen evaluation rules.
-Use `pnpm research:backtest --artifacts test-artifacts --output NEW_DIRECTORY` to reproduce the
-historical evidence, or add `--benchmark` to measure offline projection latency in a separate run.
-The [Phase 8 validation record](docs/bitcoin-forecast-v2/VALIDATION.md#phase-8a-historical-evidence)
-identifies the required exports, measured coverage and decision.
+To inspect possible BTC price paths, run `pnpm --silent forecast:chart --input prices.json --paths --remaining-ms 473250`. Each horizon shows how far the same scenarios travel and where they end. The optional duration is in milliseconds. The 30-second summary requires finer data than Coinbase minute candles.
 
-On the dashboard, **Compare forecasts** shows the current contract position, independent BTC
-movement by horizon, and both settlement estimates. **Freeze snapshot** holds one observation on
-screen. **Save snapshots while open** records comparisons, including unavailable forecasts, in a
-separate local archive. Reopen them in **Research data → Browse saved V2 comparisons**, look up
-comparisons for a checkpoint event, or inspect the exact issue time of a saved journal call.
-The incumbent supplies the dashboard's served estimate. [Phase 7 validation](docs/bitcoin-forecast-v2/VALIDATION.md#phase-7-presentation-and-monitoring)
+With `pnpm research:collect --once --paths`, the collector also prints the technical boundary events and, for an eligible Kalshi market, a closing average and recovery history for each scenario. Continuous collection with `--paths` prints at most one such report per UTC minute. The paths are unweighted. Use `pnpm research:evaluate-paths PANEL` to compare their primary price estimates with unchanged price and momentum on a frozen BRTI recording. Add `--paths` to `pnpm research:evaluate-settlement --capture CAPTURE.jsonl` for scenario coverage and closing-average errors on finalized markets. [Phase C results](docs/bitcoin-forecast-v2/VALIDATION.md#round-forecasting-phase-c-verification)
 
-The V2 monitor defaults to `data/forecast-v2-monitor/monitor.sqlite`. Set
-`FORECAST_V2_MONITOR_DIRECTORY` to choose another directory. Hosted Vercel, Lambda and Netlify
-instances require an explicitly configured durable filesystem for this archive. Research API
-authentication also applies to its reads and writes.
+Use `pnpm --silent forecast:chart --structure --input prices.json` to inspect observed ranges, persistent support and resistance, and formation history alongside each price issue in a chronological replay. The dashboard and collector automatically request additional same-source bars for this analysis. Coinbase minute candles can cover twelve closed hours. BRTI starts with up to four completed hours and can accumulate more while the feed runs. Missing observations limit the timeframes available. Browser sessions save structure in IndexedDB. The collector saves a compressed checkpoint for each source next to its recorder state. [Structural evidence fields](docs/bitcoin-forecast-v2/FEATURES.md#observed-structural-evidence)
 
-Public Kalshi contracts, quotes, results and Coinbase inputs need no API key. The browser streams Coinbase trades and liquidity; server routes fetch market history and Kalshi data.
+| Command                                                                               | Purpose                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm --silent forecast:chart`                                                        | Fetch recent public Coinbase candles and print price forecasts for ten horizons. The 15- and 30-second horizons require finer observations.                                                                                     |
+| `pnpm --silent forecast:chart --input prices.json`                                    | Replay one receipt-dated input or a chronological array. Add `--model FILE` for eligible trained estimates.                                                                                                                     |
+| `pnpm research:market-foundation --help`                                              | Build a frozen price panel and inventory from archived observations. The report includes zero-change and momentum price baselines.                                                                                              |
+| `pnpm research:train-chart PANEL [PANEL ...] --source cf-brti --output NEW_DIRECTORY` | Fit a chart-only model from frozen panels. The new directory contains examples and a fit report. A qualifying fit also writes `model.json`.                                                                                     |
+| `pnpm research:evaluate-movement PANEL --output NEW_DIRECTORY`                        | Replay the chart heuristic on a frozen price panel. Compare it with no change and trailing momentum at identical cutoffs.                                                                                                       |
+| `pnpm research:evaluate-settlement --capture CAPTURE.jsonl --output NEW_DIRECTORY`    | Replay original Kalshi recordings and score chart odds against official outcomes. Repeat `--capture` to include additional recordings. Add `--archive-panel PANEL` to compare saved forecast probabilities at matching cutoffs. |
+| `pnpm spot:capture --help` and `pnpm kalshi:capture --help`                           | Inspect the separate raw Coinbase and Kalshi capture and replay commands.                                                                                                                                                       |
+| `pnpm research:dataset --help`                                                        | Build fixed-time event snapshots with separate outcome labels from recordings.                                                                                                                                                  |
+| `pnpm research:collect --help`                                                        | See collection, simulated-account and report options.                                                                                                                                                                           |
 
-Official BRTI samples require server-only `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY`, plus Kalshi's benchmark entitlement. See [.env.example](.env.example). Without entitled access, probabilities use a clearly labeled Coinbase proxy and additional index uncertainty. The proxy cannot determine settlement.
+Use `--lookback-minutes 60` on the forecast CLI to match the one-hour live price history when supplying REST inputs to a model fitted on that lookback. Configure the optional server-only `CHART_FORECAST_MODEL_PATH` with a verified model from original recordings for the dashboard and collector. A trained point forecast and trained direction probabilities have separate support requirements. Other eligible horizons use the chart heuristic. Insufficient price history or unresolved direction can withhold the point forecast.
 
-Enter the production Key ID and the full downloaded private key in the ignored `.env.local` file. Run `pnpm kalshi:check` to verify fresh BRTI access, then restart the development server and any running collector. The check prints only the feed status and safe guidance; it does not write research records.
+On a chart-only database, the market-foundation report marks historical snapshot tables as absent. It still builds the panel from available raw recordings. Older databases with linked decision and input snapshot rows remain readable.
 
-The benchmark API documentation does not publish an entitlement price. Confirm any access charge and distribution terms with Kalshi. Existing entitled access supplies the required hour of BRTI history, with no additional subscription needed by this implementation.
+The offline evaluation commands write a new local directory. Their reports give the number of forecasts issued, withheld and eligible for each comparison. The movement replay also exports formation outcomes. The settlement replay uses frozen historical probabilities when available. Earlier training and rollout commands have been retired. [Chart verification results](docs/bitcoin-forecast-v2/VALIDATION.md#subphase-e-historical-verification)
 
-## Reliability and learning
+## Data access and storage
 
-The settlement model is experimental. Passing implementation tests is not evidence of predictive accuracy. The proxy uncertainty floor is an explicit engineering assumption, not a fitted error estimate.
+Public Kalshi contracts, quotes, results and Coinbase prices require no API key. Official BRTI samples require entitled Kalshi access and server-only `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY`. Configure the ignored `.env.local` file, run `pnpm kalshi:check` to check feed access, then restart the app and collector. See the [environment example](.env.example).
 
-Candidates train on earlier real Kalshi outcomes, calibrate and test on separate later events, and must pass prospective comparisons before activation. All checkpoints from one event are grouped so repeated observations cannot inflate the independent sample count. Benchmarks include the current-side rule and contemporaneous Kalshi quotes where available. Training never rewrites captured calls.
+Local development uses SQLite at `data/bitcoin-research.db`. Hosted deployments can configure `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. Configure `RESEARCH_API_USERNAME` and `RESEARCH_API_PASSWORD` and protect remote access with HTTPS. **Research data** exports the chart records. The protected HTTP export at `/api/research/export` also reads original historical evidence (`type=evidence`) and forecast snapshots (`type=forecasts`), including their recorded probabilities and outcomes. Existing browser archives remain in their original storage. The protected forecast-monitor reader supports an existing comparison archive at `FORECAST_V2_MONITOR_DIRECTORY`.
 
-Baseline v2 and learned v2 record their price and history sources. BRTI results qualify BRTI models; older model generations and proxy history do not substitute for new prospective evidence. Existing v1 forecasts retain their original probabilities and outcomes.
-
-## Storage and deployment
-
-Local development defaults to SQLite at `data/bitcoin-research.db`. Hosted/serverless deployments can use `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. Configure `RESEARCH_API_USERNAME` and `RESEARCH_API_PASSWORD` plus HTTPS/access controls for access beyond localhost.
-
-The Kalshi-only migration removes old non-Kalshi research, forecast snapshots, and model artifacts. Browser startup clears old journal records, schedules and pending uploads before sync resumes. Kalshi records are retained. An already-open old tab may request a reload to clear its previous in-memory state.
-
-Deploy as a Next.js application with serverless route support. Continuous collection while the browser is closed requires a separate always-on process; a serverless request cannot own a permanent WebSocket.
-
-```sh
-pnpm test
-pnpm format:check
-pnpm build
-pnpm research:collect --once
-pnpm research:collect --report
-```
-
-No deployment or trading execution is included.
+Deploy as a Next.js application with server routes. Continuous collection while the browser is closed requires a separate always-on collector process. The chart engine and simulated trading have functional verification. Settlement calibration, prospective accuracy and profitability remain unestablished.
 
 ## Working on the code
 
-Start with [AGENTS.md](AGENTS.md) for repository rules and documentation routing. Documentation under
-`docs/` is being rebuilt in reviewed phases.
-
-See [Bot implementation status](docs/BOT_IMPLEMENTATION_STATUS.md) for the current phase and Phase 1 audit,
-observed checks, existing capabilities, and remaining acceptance evidence.
-
-For the planned forecast redesign, use [Prediction redesign phases](docs/prediction-redesign-phases.md).
-Forecast R1–R6 provide separate implementation prompts, visible deliverables and review checkpoints.
-They are independent of the bot implementation phase numbering.
+Start with the [repository guide](AGENTS.md) for architecture, services and testing standards. Run `pnpm test`, `pnpm format:check` and `pnpm build` for changes to executable behavior. The [forecast project state](docs/bitcoin-forecast-v2/STATE.md) identifies the current workflow and preserves earlier checkpoints.

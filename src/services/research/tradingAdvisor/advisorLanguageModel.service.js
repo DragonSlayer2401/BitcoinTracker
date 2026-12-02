@@ -1,4 +1,5 @@
 import 'server-only';
+import { chartTradingModelVersion } from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
 import { createHash } from 'node:crypto';
 import {
   ADVISOR_CANDIDATE_OUTPUT_SCHEMA,
@@ -206,6 +207,7 @@ export function getAdvisorLanguageModelRequest(evidence, configuration) {
     typeof evidence !== 'object' ||
     Array.isArray(evidence) ||
     evidence.available !== true ||
+    evidence.forecastVersion !== chartTradingModelVersion ||
     !Array.isArray(evidence.options) ||
     evidence.options.length === 0 ||
     !Array.isArray(evidence.evidenceIds) ||

@@ -5,7 +5,7 @@
  * geometryQuality: number, geometry: Record<string, number|string>, pivotIds: string[],
  * zoneIds?: string[], levels: PatternEdges, levelSlopes?: PatternEdges, objectiveDistance: number,
  * expiryBars: number, supportingEvidence: string[], conflictingEvidence: string[]}} PatternDescriptor */
-const terminalStates = ['failed', 'invalidated', 'expired'];
+const terminalStates = ['completed', 'failed', 'invalidated', 'expired'];
 export const isClosedPattern = (pattern) => terminalStates.includes(pattern.state);
 
 const getObjectives = (pattern, { upper, lower }) => {
@@ -23,7 +23,15 @@ const hasObjectives = (pattern, objectives) =>
   (pattern.bias === 'bearish' || objectives.bullish !== null) &&
   (pattern.bias === 'bullish' || objectives.bearish !== null);
 
-const addEvent = (pattern, state, reason, decisionAt, bar, levels = pattern.levels) => {
+const addEvent = (
+  pattern,
+  state,
+  reason,
+  decisionAt,
+  bar,
+  levels = pattern.levels,
+  objectives = getObjectives(pattern, levels),
+) => {
   const event = {
     state,
     reason,
@@ -32,7 +40,7 @@ const addEvent = (pattern, state, reason, decisionAt, bar, levels = pattern.leve
     inputAvailableAt: bar?.availableAt ?? null,
     close: bar?.close ?? null,
     levels,
-    objectives: getObjectives(pattern, levels),
+    objectives,
     pivotIds: pattern.pivotIds,
   };
   return {
@@ -97,11 +105,32 @@ export const getProjectedLevels = (pattern, endAt) => {
   return Number.isFinite(upper) && lower > 0 && lower < upper ? { upper, lower } : null;
 };
 
-const observeClose = (pattern, previousBar, bar, decisionAt, completesGeometry) => {
+const completeObjective = (pattern, bar, decisionAt, levels) => {
+  const bullish = pattern.breakDirection === 'bullish';
+  const target = pattern.objectives[pattern.breakDirection];
+  // A wick in the confirmation candle could have preceded the confirming close.
+  // A subsequent candle's entire extent is usable only after confirmation was observable.
+  const wholeBarKnown = bar.startAt >= pattern.breakAvailableAt && bar.endAt > pattern.breakEndAt;
+  const price = wholeBarKnown ? (bullish ? bar.high : bar.low) : bar.close;
+  if (!(bullish ? price >= target : price <= target)) return pattern;
+  return addEvent(
+    pattern,
+    'completed',
+    'confirmed_objective_reached',
+    decisionAt,
+    bar,
+    levels,
+    pattern.objectives,
+  );
+};
+
+const observeClose = (pattern, previousBar, bar, decisionAt, completesGeometry, persistent) => {
   if (bar.endAt > pattern.expiresAt)
     return addEvent(pattern, 'expired', 'exposure_elapsed', decisionAt, bar);
-  const levels = getProjectedLevels(pattern, bar.endAt);
-  const previousLevels = getProjectedLevels(pattern, bar.startAt);
+  // A confirmed triangle can reach its fixed objective after the original rails meet.
+  const confirmedLevels = persistent && pattern.state === 'confirmed' ? pattern.breakLevels : null;
+  const levels = getProjectedLevels(pattern, bar.endAt) ?? confirmedLevels;
+  const previousLevels = getProjectedLevels(pattern, bar.startAt) ?? confirmedLevels;
   if (!levels || !previousLevels)
     return addEvent(pattern, 'expired', 'boundaries_converged', decisionAt, bar);
   const objectives = getObjectives(pattern, levels);
@@ -128,6 +157,14 @@ const observeClose = (pattern, previousBar, bar, decisionAt, completesGeometry) 
     );
   }
   if (pattern.state === 'confirmed') {
+    if (
+      persistent &&
+      bar.barAvailableAt > pattern.breakAvailableAt &&
+      bar.endAt >= pattern.breakAvailableAt
+    ) {
+      const completed = completeObjective(pattern, bar, decisionAt, levels);
+      if (completed !== pattern) return completed;
+    }
     const returned =
       pattern.breakDirection === 'bullish' ? bar.close <= levels.upper : bar.close >= levels.lower;
     return returned &&
@@ -150,7 +187,7 @@ const observeClose = (pattern, previousBar, bar, decisionAt, completesGeometry) 
   if (pattern.state !== 'formed' && completesGeometry) return pattern;
   if (pattern.state !== 'formed')
     return addEvent(pattern, 'invalidated', 'break_before_formation', decisionAt, bar, levels);
-  return addEvent(
+  const confirmed = addEvent(
     {
       ...pattern,
       breakDirection: side,
@@ -165,15 +202,54 @@ const observeClose = (pattern, previousBar, bar, decisionAt, completesGeometry) 
     bar,
     levels,
   );
+  return persistent ? completeObjective(confirmed, bar, decisionAt, levels) : confirmed;
 };
 
 const stageOrder = ['emerging', 'developing', 'formed'];
 
+const updateGeometry = (pattern, descriptor, bar, decisionAt) => ({
+  ...pattern,
+  ...descriptor,
+  levelSlopes: descriptor.levelSlopes ?? { upper: 0, lower: 0 },
+  geometryEndAt: bar.endAt,
+  geometryAvailableAt: bar.availableAt,
+  geometryIssuedAt: decisionAt,
+  objectives: getObjectives(descriptor, descriptor.levels),
+  updatedAt: decisionAt,
+});
+
 /** Evaluate frozen edges before considering geometry learned at this cutoff. */
 export const advancePattern = (pattern, descriptor, context) => {
-  const { bars, decisionAt, previousEndAt, revised, frame } = context;
+  const {
+    bars,
+    decisionAt,
+    previousEndAt,
+    revised,
+    frame,
+    persistent = false,
+    prepended,
+  } = context;
   const latest = bars.at(-1);
-  if (revised) return addEvent(pattern, 'invalidated', 'history_revised', decisionAt, latest);
+  if (revised) {
+    if (
+      persistent &&
+      context.continuous &&
+      pattern.state !== 'confirmed' &&
+      descriptor &&
+      latest &&
+      decisionAt < pattern.expiresAt + frame.intervalSeconds * 1000
+    ) {
+      const updated = updateGeometry(pattern, descriptor, latest, decisionAt);
+      return addEvent(
+        updated,
+        descriptor.stage,
+        'geometry_reobserved_after_revision',
+        decisionAt,
+        latest,
+      );
+    }
+    return addEvent(pattern, 'invalidated', 'history_revised', decisionAt, latest);
+  }
   if (!latest || frame.startAt > previousEndAt)
     return addEvent(pattern, 'expired', 'history_interrupted', decisionAt, latest);
   // A rolling lookback may start exactly at the previous close.
@@ -186,37 +262,52 @@ export const advancePattern = (pattern, descriptor, context) => {
       bar,
       decisionAt,
       bar === latest && descriptor?.stage === 'formed',
+      persistent,
     );
     if (isClosedPattern(pattern)) return pattern;
     previousBar = bar;
   }
   if (decisionAt >= pattern.expiresAt + frame.intervalSeconds * 1000)
     return addEvent(pattern, 'expired', 'exposure_elapsed', decisionAt, latest);
-  if (pattern.state === 'confirmed' || latest.endAt <= previousEndAt) return pattern;
+  if (pattern.state === 'confirmed') return pattern;
+  if (latest.endAt <= previousEndAt) {
+    if (
+      !prepended ||
+      !descriptor ||
+      (JSON.stringify(pattern.geometry) === JSON.stringify(descriptor.geometry) &&
+        JSON.stringify(pattern.anchors) === JSON.stringify(descriptor.anchors))
+    )
+      return pattern;
+    const updated = updateGeometry(pattern, descriptor, latest, decisionAt);
+    return addEvent(updated, descriptor.stage, 'earlier_context_received', decisionAt, latest);
+  }
   if (!descriptor) {
+    if (persistent && pattern.category !== 'candlestick') {
+      const disproved = pattern.anchors.some(
+        (anchor) =>
+          anchor.status === 'provisional' &&
+          frame.swings?.pivots.some(
+            (pivot) => pivot.id === anchor.id && pivot.status === 'invalidated',
+          ),
+      );
+      if (!disproved) return pattern;
+    }
     return stageOrder.indexOf(pattern.state) < 2
       ? addEvent(pattern, 'invalidated', 'incomplete_geometry_lost', decisionAt, latest)
       : pattern;
   }
   if (stageOrder.indexOf(descriptor.stage) < stageOrder.indexOf(pattern.state)) {
     // A disproved provisional swing cannot remain developing on an emerging seed.
-    return pattern.state === 'formed'
+    return pattern.state === 'formed' || (persistent && frame.startAt > pattern.anchorAt)
       ? pattern
       : addEvent(pattern, 'invalidated', 'incomplete_geometry_lost', decisionAt, latest);
   }
-  const extension = {
-    ...pattern,
-    ...descriptor,
-    levelSlopes: descriptor.levelSlopes ?? { upper: 0, lower: 0 },
-    geometryEndAt: latest.endAt,
-    geometryAvailableAt: latest.availableAt,
-    geometryIssuedAt: decisionAt,
-    objectives: getObjectives(descriptor, descriptor.levels),
-    updatedAt: decisionAt,
-  };
-  return descriptor.stage === pattern.state
-    ? extension
-    : addEvent(extension, descriptor.stage, 'geometry_advanced', decisionAt, latest);
+  const extension = updateGeometry(pattern, descriptor, latest, decisionAt);
+  if (descriptor.stage !== pattern.state)
+    return addEvent(extension, descriptor.stage, 'geometry_advanced', decisionAt, latest);
+  if (persistent && descriptor.pivotIds.some((id) => !pattern.pivotIds.includes(id)))
+    return addEvent(extension, descriptor.stage, 'geometry_updated', decisionAt, latest);
+  return extension;
 };
 
 export const describeFailedContinuation = (pattern) => {

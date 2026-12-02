@@ -68,14 +68,14 @@ The [home route](../../src/app/page.jsx) renders a [client dashboard](../../src/
 that shares the clock and market observations across four domains.
 
 - [MarketData](../../src/features/MarketData) selects the current and requested contracts, subscribes
-  to feeds, and displays prices and diagnostics. Its PriceChart feature owns the chart controls,
+  to feeds, and displays observed prices and source availability. Its PriceChart feature owns the chart controls,
   indicators, and drawings. Exchange requests and stream adapters live under `src/services/`.
-- [Forecasting](../../src/features/Forecasting) owns live estimates, checkpoint recording,
-  scheduling, settlement, and the saved forecast journal. The application store registers its
-  reducer at `state.tracker`. Forecast controls and history render on the main dashboard; recording
-  and settlement stay mounted while the paper-trading research dialog opens and closes.
+- [Forecasting](../../src/features/Forecasting) owns the independent chart price forecast and
+  its Kalshi settlement estimate. The dashboard observes a new issue at each live cutoff.
+  The planned opening prediction and thesis monitoring workflows are described in the
+  [round forecasting architecture](../bitcoin-forecast-v2/ARCHITECTURE.md#proposed-owners-and-handoffs-for-rounds).
 - [ForecastResearch](../../src/features/ForecastResearch) owns evidence collection, replay, model
-  evaluation, and pattern studies. Its ResearchData feature presents research reports and exports.
+  evaluation, and pattern studies. Its ResearchData feature presents collection health and exports.
 - [SimulatedTrading](../../src/features/SimulatedTrading) owns the PaperTrading and TradingAdvisor
   workflows and their Research dialog. Advisor experiment rules live with TradingAdvisor.
   Account persistence and provider calls live under `src/services/research/`.

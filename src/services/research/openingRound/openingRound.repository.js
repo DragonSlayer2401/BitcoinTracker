@@ -1,0 +1,348 @@
+import 'server-only';
+import { createHash } from 'node:crypto';
+import {
+  createOpeningDecision,
+  createOpeningReference,
+  getOpeningRound,
+  openingGraceMs,
+} from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
+import { createNextRoundDecision } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
+import { getResearchWriteTransaction } from '../research.connection';
+import { openingWarmupMs, selectOpeningInputs } from './openingRoundInputs.service';
+import {
+  getCanonicalResearchJson,
+  isResearchTimestamp,
+  MAXIMUM_RESEARCH_INPUT_BYTES,
+  ResearchDataError,
+} from '../research.validation';
+
+const validateRound = (round) => {
+  const canonical = getOpeningRound(round?.startsAt);
+  if (
+    !canonical ||
+    canonical.startsAt !== round.startsAt ||
+    canonical.expiresAt !== round.expiresAt ||
+    canonical.key !== round.key
+  )
+    throw new ResearchDataError('Invalid scheduled opening round.');
+  return canonical;
+};
+
+const hash = (text) => createHash('sha256').update(text).digest('hex');
+const encode = (value) => getCanonicalResearchJson(value, MAXIMUM_RESEARCH_INPUT_BYTES);
+
+const readRecord = async (connection, key, asOf, hasReferences = true) => {
+  const { rows } = await connection.execute({
+    sql: `SELECT o.technical, o.content_hash, o.issued_at, o.observed_at, d.decision, g.recorded_at
+      ${hasReferences ? ', ref.reference, ref.recorded_at AS reference_recorded_at' : ''}
+      FROM (SELECT ? AS round_key) r
+      LEFT JOIN round_openings o ON o.round_key=r.round_key AND o.issued_at<=?
+      LEFT JOIN round_opening_decisions d ON d.round_key=o.round_key AND d.issued_at<=?
+      LEFT JOIN round_opening_gaps g ON g.round_key=r.round_key AND g.recorded_at<=?
+      ${hasReferences ? 'LEFT JOIN round_opening_references ref ON ref.round_key=d.round_key AND ref.recorded_at<=?' : ''}`,
+    args: hasReferences ? [key, asOf, asOf, asOf, asOf] : [key, asOf, asOf, asOf],
+  });
+  return rows[0];
+};
+
+const getView = (round, record, asOf) => {
+  const technical = record.technical ? JSON.parse(record.technical) : null;
+  const decision = record.decision ? JSON.parse(record.decision) : null;
+  if (decision?.schemaVersion === 'round-opening-decision-v2' && record.reference)
+    decision.reference = {
+      ...JSON.parse(record.reference),
+      recordedAt: record.reference_recorded_at,
+    };
+  let status = 'awaiting-opening';
+  if (decision) status = 'issued';
+  else if (technical) status = asOf >= round.expiresAt ? 'missing-reference' : 'awaiting-reference';
+  else if (record.recorded_at != null) status = 'missed-opening';
+  return {
+    round,
+    status,
+    technical,
+    decision,
+    technicalObservedAt: record.observed_at ?? null,
+    technicalIssuedAt: record.issued_at ?? null,
+    missedAt: record.recorded_at ?? null,
+  };
+};
+
+const recordConflict = (transaction, key, kind, contentHash, issuedAt, payload) =>
+  transaction.execute({
+    sql: `INSERT INTO round_opening_conflicts(round_key,kind,content_hash,observed_at,payload)
+      VALUES(?,?,?,?,?) ON CONFLICT(round_key,kind,content_hash) DO NOTHING`,
+    args: [key, kind, contentHash, issuedAt, payload],
+  });
+
+// A refreshed receipt for the same reference is a retry. A changed target, rule or
+// exchange identity is evidence worth retaining independently of the original decision.
+const referenceIdentity = (reference) => {
+  const {
+    ticker,
+    eventTicker,
+    seriesTicker,
+    targetValue,
+    comparison,
+    roundDigits,
+    roundingHalfway,
+    version,
+  } = reference;
+  return JSON.stringify([
+    ticker,
+    eventTicker,
+    seriesTicker,
+    targetValue,
+    comparison,
+    roundDigits,
+    roundingHalfway,
+    version,
+  ]);
+};
+
+const recordChangedReference = async (transaction, view, reference, recordedAt, payload) => {
+  const identity = referenceIdentity(reference);
+  if (identity !== referenceIdentity(view.decision.reference))
+    await recordConflict(
+      transaction,
+      view.round.key,
+      'reference',
+      hash(identity),
+      recordedAt,
+      encode(payload),
+    );
+};
+
+const bindPreRoundReference = async (transaction, view, reference, recordedAt) => {
+  if (!reference) return;
+  if (view.decision.reference) {
+    await recordChangedReference(transaction, view, reference, recordedAt, reference);
+    return;
+  }
+  await transaction.execute({
+    sql: 'INSERT INTO round_opening_references(round_key,starts_at,recorded_at,reference) VALUES(?,?,?,?)',
+    args: [view.round.key, view.round.startsAt, recordedAt, encode(reference)],
+  });
+  view.decision.reference = { ...reference, recordedAt };
+};
+
+// Legacy callers issued their original decision only after official terms arrived.
+const saveLegacyDecision = async (transaction, view, decision, recordedAt) => {
+  if (!decision) return;
+  if (view.decision) {
+    await recordChangedReference(transaction, view, decision.reference, recordedAt, decision);
+    return;
+  }
+  const payload = encode(decision);
+  await transaction.execute({
+    sql: 'INSERT INTO round_opening_decisions(round_key,issued_at,decision) VALUES(?,?,?)',
+    args: [view.round.key, recordedAt, payload],
+  });
+  view.decision = JSON.parse(payload);
+  view.status = 'issued';
+};
+
+export const createRoundOpeningStore = ({
+  client,
+  initialize,
+  hasTable,
+  runWriteOperation,
+  now,
+}) => {
+  const readOpeningRound = async (round, asOf = now()) => {
+    const schedule = validateRound(round);
+    if (!isResearchTimestamp(asOf)) throw new ResearchDataError('Invalid round read time.');
+    // Reads, including a selection of a past round, never create tables or opening records.
+    if (!(await hasTable('round_openings'))) return null;
+    const record = await readRecord(
+      client,
+      schedule.key,
+      asOf,
+      await hasTable('round_opening_references'),
+    );
+    return record.technical || record.recorded_at != null ? getView(schedule, record, asOf) : null;
+  };
+
+  const observeOpeningRound = async ({
+    round,
+    technical = null,
+    market = null,
+    marketAvailableAt = null,
+    observedAt,
+    preRoundOnly = false,
+  }) => {
+    const schedule = validateRound(round);
+    const isPreRound = technical?.schemaVersion === 'round-opening-technical-v2';
+    if (!isResearchTimestamp(observedAt) || (observedAt < schedule.startsAt && !isPreRound))
+      throw new ResearchDataError('Invalid round observation time.');
+    const inGrace = observedAt < schedule.startsAt + openingGraceMs;
+    let proposedTechnical = null;
+    if (isPreRound) {
+      if (
+        technical.roundKey !== schedule.key ||
+        !isResearchTimestamp(technical.decisionAt) ||
+        technical.decisionAt > observedAt ||
+        !createNextRoundDecision(schedule, technical, observedAt)
+      )
+        throw new ResearchDataError('Invalid pre-round forecast or price cutoff.');
+      proposedTechnical = encode(technical);
+    } else if (inGrace && technical && !preRoundOnly) {
+      if (
+        technical.schemaVersion !== 'round-opening-technical-v1' ||
+        technical.roundKey !== schedule.key ||
+        technical.decisionAt !== schedule.startsAt
+      )
+        throw new ResearchDataError('The opening snapshot does not match its scheduled round.');
+      proposedTechnical = encode(technical);
+    }
+    await initialize();
+    return runWriteOperation(async () => {
+      const transaction = await getResearchWriteTransaction(client);
+      try {
+        // A delayed database lock may outlive a round. Preserve on-time input, but a
+        // decision has to qualify at the clock of the authoritative write transaction.
+        const issuedAt = now();
+        if (!isResearchTimestamp(issuedAt) || issuedAt < observedAt)
+          throw new ResearchDataError('The issuing clock precedes the round observation.');
+        const key = schedule.key;
+        let insertedPreRound = false;
+        // The immutable call and its price evidence become visible in the same transaction.
+        const preRoundDecision =
+          isPreRound && createNextRoundDecision(schedule, technical, issuedAt);
+        if (proposedTechnical && (!isPreRound || preRoundDecision)) {
+          const digest = hash(proposedTechnical);
+          const insert = await transaction.execute({
+            sql: `INSERT INTO round_openings(round_key,issued_at,observed_at,content_hash,technical)
+              VALUES(?,?,?,?,?) ON CONFLICT(round_key) DO NOTHING`,
+            args: [key, issuedAt, observedAt, digest, proposedTechnical],
+          });
+          if (insert.rowsAffected && preRoundDecision) {
+            await transaction.execute({
+              sql: 'INSERT INTO round_opening_decisions(round_key,issued_at,decision) VALUES(?,?,?)',
+              args: [key, issuedAt, encode(preRoundDecision)],
+            });
+            insertedPreRound = true;
+          } else if (!insert.rowsAffected) {
+            const previous = await transaction.execute({
+              sql: 'SELECT content_hash FROM round_openings WHERE round_key=?',
+              args: [key],
+            });
+            if (previous.rows[0].content_hash !== digest)
+              await recordConflict(
+                transaction,
+                key,
+                'technical',
+                digest,
+                issuedAt,
+                proposedTechnical,
+              );
+          }
+        } else if (!isPreRound && (!inGrace || (preRoundOnly && observedAt >= schedule.startsAt))) {
+          // A gap describes what was known then. An already observed in-grace opening
+          // may arrive later. Its insertion preserves the gap and its own commit time.
+          await transaction.execute({
+            sql: `INSERT INTO round_opening_gaps(round_key,recorded_at)
+              SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM round_openings WHERE round_key=?)
+              ON CONFLICT(round_key) DO NOTHING`,
+            args: [key, issuedAt, key],
+          });
+        }
+        const record = await readRecord(transaction, key, Number.MAX_SAFE_INTEGER);
+        const decisionAt = Math.max(issuedAt, now());
+        const view = getView(schedule, record, decisionAt);
+        if (
+          view.technical &&
+          market &&
+          marketAvailableAt <= observedAt &&
+          view.technicalIssuedAt <= decisionAt &&
+          decisionAt < schedule.expiresAt
+        ) {
+          if (view.decision?.schemaVersion === 'round-opening-decision-v2') {
+            const reference = createOpeningReference(
+              schedule,
+              market,
+              marketAvailableAt,
+              decisionAt,
+            );
+            await bindPreRoundReference(transaction, view, reference, decisionAt);
+          } else if (!preRoundOnly && !isPreRound) {
+            const decision = createOpeningDecision(
+              schedule,
+              view.technical,
+              market,
+              marketAvailableAt,
+              decisionAt,
+            );
+            await saveLegacyDecision(transaction, view, decision, decisionAt);
+          }
+        }
+        if (insertedPreRound && now() >= schedule.startsAt) {
+          // Writing a large snapshot can itself cross the cutoff. Neither half of
+          // a new forecast may first become visible with a backdated issue time.
+          await transaction.rollback();
+          return getView(schedule, await readRecord(client, key, now()), now());
+        }
+        await transaction.commit();
+        return view;
+      } finally {
+        transaction.close();
+      }
+    });
+  };
+
+  const saveOpeningWarmup = async ({ round, observedAt, evidence }) => {
+    const schedule = validateRound(round);
+    if (
+      !isResearchTimestamp(observedAt) ||
+      observedAt < schedule.startsAt - openingWarmupMs ||
+      observedAt >= schedule.startsAt ||
+      observedAt > now() ||
+      !evidence
+    )
+      throw new ResearchDataError('Invalid pre-opening warmup observation.');
+    const incoming = selectOpeningInputs([evidence], observedAt);
+    await initialize();
+    return runWriteOperation(async () => {
+      const transaction = await getResearchWriteTransaction(client);
+      try {
+        const { rows } = await transaction.execute(
+          'SELECT round_key, observed_at, evidence FROM round_opening_warmup WHERE slot=1',
+        );
+        const current = rows[0];
+        const sameRound = current?.round_key === schedule.key;
+        if (!sameRound && current?.observed_at >= observedAt) return { written: false };
+        const latestAt = sameRound ? Math.max(current.observed_at, observedAt) : observedAt;
+        const inputs = sameRound
+          ? selectOpeningInputs([JSON.parse(current.evidence), incoming], latestAt)
+          : incoming;
+        const payload = encode(inputs);
+        if (sameRound && latestAt === current.observed_at && payload === current.evidence)
+          return { written: false };
+        await transaction.execute({
+          sql: `INSERT INTO round_opening_warmup(slot,round_key,observed_at,evidence) VALUES(1,?,?,?)
+            ON CONFLICT(slot) DO UPDATE SET round_key=excluded.round_key,
+            observed_at=excluded.observed_at,evidence=excluded.evidence`,
+          args: [schedule.key, latestAt, payload],
+        });
+        await transaction.commit();
+        return { written: true };
+      } finally {
+        transaction.close();
+      }
+    });
+  };
+
+  const readOpeningWarmup = async (round) => {
+    const { key } = validateRound(round);
+    if (!(await hasTable('round_opening_warmup'))) return null;
+    const { rows } = await client.execute({
+      sql: 'SELECT observed_at,evidence FROM round_opening_warmup WHERE slot=1 AND round_key=?',
+      args: [key],
+    });
+    return rows.length
+      ? { observedAt: rows[0].observed_at, evidence: JSON.parse(rows[0].evidence) }
+      : null;
+  };
+
+  return { readOpeningRound, observeOpeningRound, saveOpeningWarmup, readOpeningWarmup };
+};

@@ -7,7 +7,7 @@ const atrWindowBars = 14;
 const minimumAtrBars = 3;
 const zoneHalfWidthInAtr = 0.25;
 
-const getZoneScale = (bars, index) => {
+export const getZoneScale = (bars, index) => {
   const firstIndex = Math.max(0, index - atrWindowBars + 1);
   const count = index - firstIndex + 1;
   if (count < minimumAtrBars) return null;
@@ -17,27 +17,29 @@ const getZoneScale = (bars, index) => {
   return atr > 0 ? { atr, atrBarCount: count, atrWindowStartAt: bars[firstIndex].startAt } : null;
 };
 
-const registerPivot = (states, pivot, scale, bar, index) => {
+export const registerZonePivot = (states, pivot, scale, bar, index) => {
   const side = pivot.kind === 'high' ? 'resistance' : 'support';
   // The band uses the trailing scale and the active cluster history as well as
   // the five pivot bars. All three inputs must be available in this vintage.
   const observedAt = Math.max(pivot.confirmedAt, bar.availableAt);
   // A clustered pivot reinforces the closest active band. Ties go to the oldest seed.
   let closest = null;
-  for (const { zone } of states) {
+  for (const candidate of states) {
+    const { zone } = candidate;
     if (
       zone.side === side &&
       zone.status === 'active' &&
       pivot.price >= zone.lower &&
       pivot.price <= zone.upper &&
-      (!closest || Math.abs(zone.center - pivot.price) < Math.abs(closest.center - pivot.price))
+      (!closest ||
+        Math.abs(zone.center - pivot.price) < Math.abs(closest.zone.center - pivot.price))
     )
-      closest = zone;
+      closest = candidate;
   }
   if (closest) {
-    closest.pivotIds.push(pivot.id);
-    closest.lastReinforcedAt = observedAt;
-    return;
+    closest.zone.pivotIds.push(pivot.id);
+    closest.zone.lastReinforcedAt = observedAt;
+    return closest;
   }
   if (!scale) return;
   const halfWidth = zoneHalfWidthInAtr * scale.atr;
@@ -70,6 +72,7 @@ const registerPivot = (states, pivot, scale, bar, index) => {
     retested: false,
     breakId: null,
   });
+  return states.at(-1);
 };
 
 const getZoneContact = (zone, bar, previousClose) => {
@@ -209,6 +212,31 @@ const recordUnknownOrder = (contacts, bar) => {
   }
 };
 
+/** Advance one vetted closed bar. The persistent session supplies an absolute bar position
+ * when the rolling input evicts its oldest bar. */
+export const advanceStructureZoneBar = (
+  states,
+  bars,
+  index,
+  confirmations,
+  zoneEvents,
+  position = index,
+  previousClose = bars[index - 1]?.close,
+  onPivot = null,
+) => {
+  const bar = bars[index];
+  const contacts = [];
+  for (const state of states)
+    observeZone(state, bar, position, previousClose, zoneEvents, contacts);
+  recordUnknownOrder(contacts, bar);
+  if (!confirmations?.length) return;
+  const scale = getZoneScale(bars, index);
+  for (const pivot of confirmations) {
+    const state = registerZonePivot(states, pivot, scale, bar, position);
+    if (state && onPivot) onPivot(state, pivot, bar);
+  }
+};
+
 /** Analyze one complete, chronological and contiguous run of market bars. */
 export const analyzeStructureZones = (bars, pivots) => {
   const confirmedByBar = new Map();
@@ -221,15 +249,7 @@ export const analyzeStructureZones = (bars, pivots) => {
   const states = [];
   const zoneEvents = [];
   for (let index = 0; index < bars.length; index += 1) {
-    const bar = bars[index];
-    const contacts = [];
-    for (const state of states)
-      observeZone(state, bar, index, bars[index - 1].close, zoneEvents, contacts);
-    recordUnknownOrder(contacts, bar);
-    const confirmations = confirmedByBar.get(index);
-    if (!confirmations) continue;
-    const scale = getZoneScale(bars, index);
-    for (const pivot of confirmations) registerPivot(states, pivot, scale, bar, index);
+    advanceStructureZoneBar(states, bars, index, confirmedByBar.get(index), zoneEvents);
   }
   return { zones: states.map(({ zone }) => zone), zoneEvents };
 };

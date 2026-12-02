@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Button, ButtonGroup, Modal } from 'react-bootstrap';
 import ReactEChartsCore from 'echarts-for-react/lib/core';
 import * as echarts from 'echarts/core';
-import { BarChart, CandlestickChart, LineChart } from 'echarts/charts';
+import { BarChart, CandlestickChart, CustomChart, LineChart } from 'echarts/charts';
 import {
   AxisPointerComponent,
   DataZoomInsideComponent,
@@ -14,7 +14,7 @@ import {
   TooltipComponent,
 } from 'echarts/components';
 import { SVGRenderer } from 'echarts/renderers';
-import { formatCountdown, formatDateTime, formatPrice, formatTime } from '@/utils/format.utils';
+import { formatDateTime, formatPrice, formatTime } from '@/utils/format.utils';
 import { getBenchmarkSettlement } from '../../utils/benchmarkChart.utils';
 import { getCandleDescription, getPriceChartOption } from './utils/priceChart.utils';
 import { aggregateChartCandles, getChartIndicators } from './utils/chartIndicators.utils';
@@ -26,6 +26,12 @@ import ChartDrawingControls from './components/ChartDrawingControls';
 import ChartReadout from './components/ChartReadout';
 import ChartIndicatorPanels from './components/ChartIndicatorPanels';
 import ChartToolbar from './components/ChartToolbar';
+import ChartOverlayControls from './components/ChartOverlayControls';
+import {
+  defaultOverlayPreferences,
+  getChartOverlayIntervals,
+  getVisibleChartOverlays,
+} from './utils/chartOverlaySelection.utils';
 import './assets/priceChart.scss';
 
 echarts.use([
@@ -33,6 +39,7 @@ echarts.use([
   DataZoomInsideComponent,
   LineChart,
   CandlestickChart,
+  CustomChart,
   BarChart,
   GridComponent,
   MarkAreaComponent,
@@ -41,7 +48,7 @@ echarts.use([
   SVGRenderer,
 ]);
 const MINUTE = 60_000;
-const CHART_OPTIONS = { renderer: 'svg' };
+const CHART_OPTIONS = Object.freeze({ renderer: 'svg' });
 const REPLACED_CHART_OPTIONS = ['series', 'grid', 'xAxis', 'yAxis'];
 const EMPTY_READINGS = [];
 const COINBASE_HISTORY_MINUTES = [15, 30, 60, 120, 180];
@@ -60,13 +67,29 @@ const nearestObservationIndex = (points, time, maximumDistance) => {
   return best;
 };
 
-const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadline }) => {
+const ChartViewport = ({
+  benchmarkData,
+  chartData,
+  target,
+  now = 0,
+  deadline,
+  reviewing = false,
+  marketRows = EMPTY_READINGS,
+  roundRows = EMPTY_READINGS,
+  roundAsOf,
+  emptyMessage,
+  contextControls,
+  preferences,
+  setPreferences,
+  isExpanded,
+  setIsExpanded,
+}) => {
   const isCoinbase = chartData?.source === 'coinbase';
   const source = isCoinbase ? 'coinbase' : 'brti';
   const sourceLabel = isCoinbase ? 'Coinbase BTC/USD' : 'BRTI';
-  const displayedForecast = isCoinbase ? null : forecast;
   const displayedDeadline = isCoinbase ? null : deadline;
-  const [windowMinutes, setWindowMinutes] = useState(60);
+  const [windowMinutes, setWindowMinutes] = useState(reviewing ? 30 : 60);
+  const [selectedId, setSelectedId] = useState(null);
   const [view, setView] = useState('candles');
   const [candleMinutes, setCandleMinutes] = useState(1);
   const [enabledIndicators, setEnabledIndicators] = useState({ macd: true, rsi: true, ema: false });
@@ -74,7 +97,6 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
   const [comparison, setComparison] = useState(null);
   const [zoomRange, setZoomRange] = useState(null);
   const [activeTool, setActiveTool] = useState('select');
-  const [isExpanded, setIsExpanded] = useState(false);
   const [isToolsOpen, setIsToolsOpen] = useState(false);
   const [chart, setChart] = useState(null);
   const [chartHeight, setChartHeight] = useState(240);
@@ -98,7 +120,7 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
     isCoinbase ? chartData : benchmarkData,
     windowMinutes,
     endTime,
-    !isCoinbase,
+    !isCoinbase && !reviewing,
   );
   const allReadings = history.chartData?.readings || EMPTY_READINGS;
   const allCandles = history.chartData?.candles || EMPTY_READINGS;
@@ -130,10 +152,41 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
     () => (draftDrawing ? [...drawingState.drawings, draftDrawing] : drawingState.drawings),
     [drawingState.drawings, draftDrawing],
   );
+  const intervals = useMemo(
+    () => getChartOverlayIntervals(marketRows, roundRows),
+    [marketRows, roundRows],
+  );
+  const engineAnnotations = useMemo(
+    () =>
+      getVisibleChartOverlays({
+        marketRows,
+        roundRows,
+        preferences,
+        startTime,
+        endTime,
+        asOf: reviewing ? roundAsOf : endTime,
+        showRsi: enabledIndicators.rsi,
+        showMacd: enabledIndicators.macd,
+        candleMinutes,
+        selectedId,
+      }),
+    [
+      marketRows,
+      roundRows,
+      preferences,
+      startTime,
+      endTime,
+      reviewing,
+      roundAsOf,
+      enabledIndicators,
+      candleMinutes,
+      selectedId,
+    ],
+  );
   const {
     option,
     axisEndTime,
-    hasModelInterval,
+    visibleEngineIds,
     hasTarget,
     inspectionIndexes,
     visibleRange,
@@ -146,7 +199,6 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
         candles,
         source,
         view,
-        forecast: displayedForecast,
         target,
         startTime,
         endTime,
@@ -158,6 +210,8 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
         showRsi: enabledIndicators.rsi,
         showEma: enabledIndicators.ema,
         annotations,
+        engineAnnotations,
+        selectedEngineId: selectedId,
         isDrawing: activeTool !== 'select',
         candleMinutes,
         comparisonTime: comparison?.time ?? null,
@@ -170,7 +224,6 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
       candles,
       source,
       view,
-      displayedForecast,
       target,
       startTime,
       endTime,
@@ -180,6 +233,8 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
       indicators,
       enabledIndicators,
       annotations,
+      engineAnnotations,
+      selectedId,
       activeTool,
       candleMinutes,
       comparison,
@@ -189,6 +244,10 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
     ],
   );
   const allObservations = view === 'candles' ? candles : readings;
+  const visibleEngineRows = useMemo(
+    () => engineAnnotations.filter((row) => visibleEngineIds.has(row.id)),
+    [engineAnnotations, visibleEngineIds],
+  );
   const visibleIndexes = allObservations.reduce((indexes, point, index) => {
     if (point.time >= visibleRange.startTime && point.time <= visibleRange.endTime)
       indexes.push(index);
@@ -196,6 +255,7 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
   }, []);
   const observations = visibleIndexes.map((index) => allObservations[index]);
   const hasData = allObservations.length > 0;
+  const hasPlot = hasData || engineAnnotations.length > 0;
   const inspectedIndex =
     inspectedTime === null
       ? observations.length - 1
@@ -226,9 +286,11 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
   const lastPoint = readings.at(-1);
   const isPriceRising = !lastPoint || lastPoint.price >= readings[0].price;
   const status = history.chartData?.status || 'unavailable';
-  const description = isCoinbase
-    ? `Coinbase spot candles and minute closes. ${status === 'live' ? 'The current-price line shows the latest Coinbase quote.' : 'The last-price line is stale; displayed history is not a live quote.'} Kalshi target ${formatPrice(target)} is a reference level. Kalshi settles using CF Benchmarks BRTI, not Coinbase prices.`
-    : `Latest displayed BRTI ${formatPrice(lastPoint?.price)} at ${formatDateTime(lastPoint?.time)}. Kalshi target ${formatPrice(target)}. ${status === 'live' ? 'Live BRTI readings.' : 'BRTI is unavailable or stale; displayed history is not a live quote.'} ${hasModelInterval ? `The vertical interval at the actual deadline is the live model's 80% settlement-average range (${formatCountdown(deadline - endTime)} remaining), ${formatPrice(forecast.kalshi.settlementLowerBound)} to ${formatPrice(forecast.kalshi.settlementUpperBound)}. It is not the recorded prediction or an observed future price.` : 'The live model range is currently unavailable.'}`;
+  const description = reviewing
+    ? 'Recorded round. Price history ends at the round close.'
+    : isCoinbase
+      ? `Coinbase spot candles and minute closes. ${status === 'live' ? 'The current-price line shows the latest Coinbase quote.' : 'The last-price line is stale; displayed history is not a live quote.'} Kalshi target ${formatPrice(target)} is a reference level. Kalshi settles using CF Benchmarks BRTI, not Coinbase prices.`
+      : `Latest displayed BRTI ${formatPrice(lastPoint?.price)} at ${formatDateTime(lastPoint?.time)}. Kalshi target ${formatPrice(target)}. ${status === 'live' ? 'Live BRTI readings.' : 'BRTI is unavailable or stale; displayed history is not a live quote.'}`;
 
   useEffect(() => {
     if (wasExpanded.current && !isExpanded) expandButtonRef.current?.focus();
@@ -248,10 +310,15 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [chart, hasData, isExpanded]);
+  }, [chart, hasPlot, isExpanded]);
 
   const chartEvents = useMemo(
     () => ({
+      click: (event) => {
+        if (activeTool === 'select' && event.seriesId?.startsWith('engine:')) {
+          setSelectedId(event.seriesId.slice('engine:'.length));
+        }
+      },
       datazoom: (_event, instance) => {
         const range = instance.getOption().dataZoom?.find((item) => item.id === 'time-zoom');
         if (
@@ -271,7 +338,7 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
         if (Number.isFinite(axis?.value)) setInspectedTime(axis.value);
       },
     }),
-    [],
+    [activeTool],
   );
 
   const showHistoricalPoint = (index) => {
@@ -453,11 +520,13 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
               ? isCoinbase
                 ? 'Live quote'
                 : 'Live'
-              : status === 'stale'
-                ? isCoinbase
-                  ? 'Delayed'
-                  : 'Stale history'
-                : 'Unavailable'}
+              : reviewing
+                ? 'Recorded round'
+                : status === 'stale'
+                  ? isCoinbase
+                    ? 'Delayed'
+                    : 'Stale history'
+                  : 'Unavailable'}
           </span>
         </div>
         <div className="d-flex align-items-center gap-1">
@@ -489,6 +558,7 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
           </Button>
         </div>
       </div>
+      {contextControls}
       {activeTool !== 'select' && (
         <p className="chart-tool-notice mb-0" role="status">
           {activeTool === 'trend'
@@ -521,19 +591,27 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
           )}
         </div>
       )}
-      {hasData ? (
+      {hasPlot ? (
         <figure className="m-0">
-          <ChartReadout
-            point={inspectedPoint}
-            view={view}
-            indicators={inspectedIndicators}
-            indicatorCloseTime={view === 'line' ? inspectedCandle?.endTime : null}
-            comparison={comparison}
-            showMacd={enabledIndicators.macd}
-            showRsi={enabledIndicators.rsi}
-            showEma={enabledIndicators.ema}
-            source={source}
-          />
+          {!hasData && (
+            <p className="small text-secondary mb-1">
+              Price observations are unavailable for this window. The chart shows the recorded
+              markings.
+            </p>
+          )}
+          {hasData && (
+            <ChartReadout
+              point={inspectedPoint}
+              view={view}
+              indicators={inspectedIndicators}
+              indicatorCloseTime={view === 'line' ? inspectedCandle?.endTime : null}
+              comparison={comparison}
+              showMacd={enabledIndicators.macd}
+              showRsi={enabledIndicators.rsi}
+              showEma={enabledIndicators.ema}
+              source={source}
+            />
+          )}
           <div
             className={`price-chart-frame position-relative ${activeTool !== 'select' ? 'drawing-active' : ''}`}
           >
@@ -611,14 +689,14 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
                 {formatPrice(target)}
               </span>
             )}
+            {visibleEngineRows.some((row) => row.basis === 'projected') && (
+              <span>
+                <i className="legend-line projected" /> Projected price
+              </span>
+            )}
             {!isCoinbase && Number.isFinite(deadline) && deadline > startTime && (
               <span title={formatDateTime(deadline)}>
                 <i className="legend-area settlement" /> Final minute · {formatTime(deadline)}
-              </span>
-            )}
-            {hasModelInterval && (
-              <span title="Live model 80% settlement-average range">
-                <i className="legend-line target" /> 80% range
               </span>
             )}
           </figcaption>
@@ -645,21 +723,33 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
             Drawing tools place horizontal and vertical lines with one click, or a trend line with
             two clicks. Tools contains drawing placement, indicators, and comparison controls.
             Drawings lists saved lines with exact editing, individual deletion, and Clear all
-            drawings. Zoom and pan controls are directly below the plot. Missing readings are not
-            filled. Indicators use complete observed candles, with no values during warmup or
-            missing data, and do not change the prediction model.
+            drawings. Zoom and pan controls are directly below the plot. Indicators use complete
+            observed candles. Gaps and warmup periods are left blank.
           </span>
         </figure>
       ) : (
         <>
           <div className="chart-empty d-flex align-items-center justify-content-center text-secondary">
-            {isCoinbase
-              ? 'Waiting for Coinbase BTC/USD candles…'
-              : 'Waiting for CF Benchmarks BRTI history…'}
+            {reviewing
+              ? 'No price observations are available for this round.'
+              : isCoinbase
+                ? 'Waiting for Coinbase BTC/USD candles…'
+                : 'Waiting for CF Benchmarks BRTI history…'}
           </div>
           <div className="chart-inspection d-flex justify-content-end">{zoomControls}</div>
         </>
       )}
+      <ChartOverlayControls
+        preferences={preferences}
+        onPreferencesChange={setPreferences}
+        visibleRows={visibleEngineRows}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        intervals={intervals}
+        emptyMessage={emptyMessage}
+        marketRows={marketRows}
+        roundRows={roundRows}
+      />
     </>
   );
   return (
@@ -717,4 +807,20 @@ const PriceChart = ({ benchmarkData, chartData, forecast, target, now = 0, deadl
   );
 };
 
-export default PriceChart;
+export default function PriceChart(props) {
+  const [preferences, setPreferences] = useState(defaultOverlayPreferences);
+  const [isExpanded, setIsExpanded] = useState(false);
+  // A source or archive switch resets coordinates, drawings in progress and inspected evidence.
+  const context =
+    (props.chartData?.source ?? 'brti') + '/' + (props.reviewing ? props.now : 'live');
+  return (
+    <ChartViewport
+      key={context}
+      {...props}
+      preferences={preferences}
+      setPreferences={setPreferences}
+      isExpanded={isExpanded}
+      setIsExpanded={setIsExpanded}
+    />
+  );
+}

@@ -1,7 +1,10 @@
 import { useMemo } from 'react';
-import { useGetKalshiBenchmarkQuery, useGetKalshiMarketsQuery } from '@/services/kalshi/kalshi.api';
+import {
+  useGetKalshiChartBenchmarkQuery,
+  useGetKalshiMarketsQuery,
+} from '@/services/kalshi/kalshi.api';
 import useCoinbaseMarketData from '../features/MarketFeeds/hooks/useCoinbaseMarketData';
-import useDerivativesMarketData from '../features/MarketFeeds/hooks/useDerivativesMarketData';
+import { useStructureHistory } from '@/services/marketStructureHistory/marketStructureHistory.api';
 import { getBenchmarkChartData } from '../utils/benchmarkChart.utils';
 
 const EMPTY_MARKETS = [];
@@ -20,26 +23,48 @@ const useMarketData = ({ now, preferredTicker }) => {
     currentMarket ??
     kalshiMarkets.find((market) => market.expiresAt > now) ??
     null;
-  const benchmarkQuery = useGetKalshiBenchmarkQuery(selectedMarket?.expiresAt, {
-    skip: !selectedMarket,
+  const benchmarkQuery = useGetKalshiChartBenchmarkQuery(undefined, {
     pollingInterval: 2000,
     refetchOnFocus: true,
     refetchOnReconnect: true,
   });
-  const benchmark = benchmarkQuery.data;
+  const benchmark = benchmarkQuery.data?.benchmark;
   const benchmarkData = useMemo(() => getBenchmarkChartData(benchmark, now), [benchmark, now]);
   const coinbase = useCoinbaseMarketData(now);
-  const derivatives = useDerivativesMarketData();
+  const spotHistory = useStructureHistory('coinbase-btc-usd');
+  const indexHistory = useStructureHistory(
+    'cf-brti',
+    ['live', 'stale'].includes(benchmark?.status),
+  );
+  const structureHistory = useMemo(
+    () => ({
+      'coinbase-btc-usd': spotHistory.currentData && {
+        ...spotHistory.currentData,
+        availableAt: spotHistory.fulfilledTimeStamp,
+      },
+      'cf-brti': indexHistory.currentData && {
+        ...indexHistory.currentData,
+        availableAt: indexHistory.fulfilledTimeStamp,
+      },
+    }),
+    [
+      spotHistory.currentData,
+      spotHistory.fulfilledTimeStamp,
+      indexHistory.currentData,
+      indexHistory.fulfilledTimeStamp,
+    ],
+  );
 
   return {
     ...coinbase,
-    derivatives,
+    structureHistory,
     kalshiMarkets,
     currentMarket,
     selectedMarket,
     hasContractError: marketsQuery.isError,
     marketAvailableAt: marketsQuery.fulfilledTimeStamp,
-    presentationBenchmark: benchmarkQuery.currentData,
+    presentationBenchmark: benchmarkQuery.currentData?.benchmark,
+    chartReferenceBatch: benchmarkQuery.currentData?.chartReferenceBatch,
     benchmarkAvailableAt: benchmarkQuery.fulfilledTimeStamp,
     hasBenchmarkError: benchmarkQuery.isError,
     benchmark,

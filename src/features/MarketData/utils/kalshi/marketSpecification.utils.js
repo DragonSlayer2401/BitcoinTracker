@@ -55,7 +55,7 @@ const ruleTimeMatches = (value, timestamp) => {
   );
 };
 
-/** Legacy forecast support and new trading readiness are deliberately separate. */
+/** Verify the settlement rules independently of order and fee requirements. */
 export const hasSupportedKalshiOutcomeRules = (market, series) => {
   const startsAt = parseKalshiUtcTimestamp(market?.open_time);
   const closesAt = parseKalshiUtcTimestamp(market?.close_time);
@@ -384,9 +384,12 @@ export const createKalshiMarketSpecification = ({
   };
 };
 
-/** Compare a 60-reading sum in 10^-18 USD/BTC units using the verified contract precision. */
-export const compareKalshiSettlementTotal = (total, targetValue, halfway) => {
-  const divisor = 60n * 10n ** 16n;
+/** Compare a 60-reading sum in 10^-18 USD/BTC units. Modeled interpolations
+ * can supply a rational sum, retaining fractions until contract rounding. */
+export const compareKalshiSettlementTotal = (total, targetValue, halfway, denominator = 1n) => {
+  if (typeof denominator !== 'bigint' || denominator <= 0n)
+    return { reason: 'invalid_settlement_denominator' };
+  const divisor = 60n * 10n ** 16n * denominator;
   if ((total % divisor) * 2n === divisor && halfway === 'unspecified')
     return { reason: 'undocumented_halfway_rounding' };
   const rounded = roundRationalUnits(
@@ -402,6 +405,13 @@ export const compareKalshiSettlementTotal = (total, targetValue, halfway) => {
     roundedAverage: formatDecimalUnits(rounded, 2),
     localResult: rounded >= target ? 'YES' : 'NO',
   };
+};
+
+/** Remaining valid BRTI samples are strictly positive. A partial sum reaching
+ * the half-cent threshold already secures YES if the recorded readings stand. */
+export const isKalshiYesLockedByKnownTotal = (total, targetValue) => {
+  const targetCents = parseDecimalUnits(targetValue, 2);
+  return targetCents !== null && total >= (2n * targetCents - 1n) * 5n * 10n ** 15n * 60n;
 };
 
 /** Local arithmetic is diagnostic only: neither missing readings nor this result settles an account. */

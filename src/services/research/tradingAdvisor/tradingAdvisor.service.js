@@ -25,7 +25,10 @@ import {
   isTradingAdvisorPolicy,
 } from '@/features/SimulatedTrading/features/TradingAdvisor/utils/tradingAdvisor.utils';
 import { createAdvisorResearchPolicy } from '@/features/SimulatedTrading/features/TradingAdvisor/utils/advisorPolicy.utils';
-import { getAdvisorForecastReconciliation } from '@/features/SimulatedTrading/features/TradingAdvisor/utils/advisorForecast.utils';
+import {
+  isChartTradingForecast,
+  chartTradingModelVersion,
+} from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 
@@ -37,6 +40,7 @@ export function createTradingAdvisorService({
   now = Date.now,
   policy = TRADING_ADVISOR_POLICY,
   researchPolicy = policy,
+  drainResearch = false,
   trials = null,
   historyTrials = null,
   owner = randomUUID(),
@@ -88,16 +92,15 @@ export function createTradingAdvisorService({
     }
   }
 
-  function captureForecast(getForecast, options) {
+  function captureForecast(getForecast, { contract, now: cutoff }) {
     try {
-      return copy(getForecast(options) ?? null);
+      const forecast = getForecast?.({ contract, now: cutoff });
+      if (forecast?.capturedAt === cutoff && isChartTradingForecast(forecast, contract, cutoff))
+        return copy(forecast);
     } catch {
-      return {
-        available: false,
-        capturedAt: options?.now ?? now(),
-        reason: 'Forecast capture failed.',
-      };
+      // A missing or failed observation is recorded as an abstention.
     }
+    return { available: false, capturedAt: cutoff, reason: 'chart_settlement_unavailable' };
   }
 
   async function executePending(state, lease, getForecast) {
@@ -137,6 +140,7 @@ export function createTradingAdvisorService({
         if (attempt && attempt.leaseExpiresAt > observedAt && withinWindow(advice)) continue;
         const canRead =
           !attempt &&
+          advice.forecastSource?.version === chartTradingModelVersion &&
           withinWindow(advice) &&
           (await repository.claimExecutionAttempt({
             adviceId: advice.id,
@@ -181,9 +185,8 @@ export function createTradingAdvisorService({
       // This is shadow evidence: a delayed fill still obeys its immutable saved intention.
       const capturedForecast =
         book && executions.some(({ canRead }) => canRead)
-          ? captureForecast(getForecast, { contract, book, now: recordedAt })
+          ? captureForecast(getForecast, { contract, now: recordedAt })
           : null;
-      const { researchInputSnapshot = null, ...executionForecast } = capturedForecast ?? {};
       const sourceId = trialAttempt?.sourceId ?? `execution:${randomUUID()}`;
       if (trials) await trials.observe({ contract, book, observedAt: recordedAt, sourceId });
       if (historyTrials)
@@ -202,8 +205,7 @@ export function createTradingAdvisorService({
             adviceId: advice.id,
             book: canRead ? book : null,
             recordedAt,
-            forecast: canRead && capturedForecast ? executionForecast : null,
-            researchInputSnapshot: canRead ? researchInputSnapshot : null,
+            forecast: capturedForecast,
             observationAttemptToken: canRead ? lease.token : null,
           },
           lease,
@@ -362,37 +364,23 @@ export function createTradingAdvisorService({
         return;
       }
 
-      // Full model replay inputs are retained only for entries/exits; every observation keeps
-      // the exact probability/model identity and book needed to replay the adviser decision.
-      const originalForecast = captureForecast(getForecast);
       const book = await readBook(contract.ticker);
       const evaluatedAt = now();
-      const captured = captureForecast(getForecast, { contract, book, now: evaluatedAt });
-      const { researchInputSnapshot = null, ...forecast } = captured ?? {};
-      forecast.available = Boolean(forecast.available && researchInputSnapshot?.timing?.replayable);
-      const forecastReconciliation = getAdvisorForecastReconciliation({
-        contract,
-        originalForecast,
-        currentForecast: captured,
-        book,
-        now: evaluatedAt,
-      });
-      if (trials) await trials.observe({ contract, forecast, book, observedAt: evaluatedAt });
-      // The original account keeps its own saved selection. Research transitions use a
-      // different policy ID, so their simulated success cannot change this account's rules.
-      const selectedPolicy = trials ? await trials.getActivePolicy(policy, evaluatedAt) : policy;
+      const forecast = captureForecast(getForecast, { contract, now: evaluatedAt });
+      if (trials && !drainResearch)
+        await trials.observe({ contract, forecast, book, observedAt: evaluatedAt });
       const portfolio = getAdvisorDecisionPortfolio({
         account: state.account,
         book,
         now: evaluatedAt,
-        policy: selectedPolicy,
+        policy,
         riskHistory: state.risk?.history ?? null,
       });
       const output = getTradingAdvice({
         contract,
         forecast,
         book,
-        policy: selectedPolicy,
+        policy,
         now: evaluatedAt,
         portfolio,
       });
@@ -402,12 +390,11 @@ export function createTradingAdvisorService({
         forecast,
         book,
         portfolio,
-        forecastReconciliation,
         accountVersion: state.account.version,
         validUntil: Math.min(evaluatedAt + policy.cadenceMs, contract.expiresAt),
       };
-      await writeFrozen('saveAdvice', { advice, researchInputSnapshot }, lease);
-      if (historyTrials)
+      await writeFrozen('saveAdvice', { advice }, lease);
+      if (historyTrials && !drainResearch)
         historyInputs.push({
           kind: 'observation',
           contract,
@@ -591,54 +578,68 @@ export const createConfiguredTradingAdvisorService = ({
     let researchPolicy =
       isSupported && policy.version === 2 ? createAdvisorResearchPolicy(policy) : policy;
     let drainingTrials = false;
+    let drainProfit = false;
+    let drainHistory = false;
     if (researchPolicy.id !== policy.id) {
-      const researchTrial = trialRepository
-        ? await trialRepository.readState(researchPolicy.id)
-        : null;
-      const researchHistory = historyTrialRepository
-        ? await historyTrialRepository.getReport(researchPolicy.id)
-        : null;
-      if (!researchTrial && !researchHistory?.id) {
-        const previousTrial = trialRepository ? await trialRepository.readState(policy.id) : null;
-        const previousHistory = historyTrialRepository
-          ? await historyTrialRepository.getReport(policy.id)
-          : null;
-        // Finish already recorded orders and settlements before freezing the old experiment.
-        // This does not register a new account or change an existing policy during a report read.
-        drainingTrials =
-          Object.values(previousTrial?.strategies ?? {}).some(
+      for (const prior of [createAdvisorResearchPolicy(policy, { archived: true }), policy]) {
+        const priorTrial = await trialRepository?.readState(prior.id);
+        const priorHistory = await historyTrialRepository?.getReport(prior.id);
+        const hasOpenAccounts =
+          Object.values(priorTrial?.strategies ?? {}).some(
             ({ account }) =>
               account.positions.length ||
               account.pendingIntents.length ||
               account.pendingComparisons.length,
           ) ||
-          (previousHistory?.strategies ?? []).some(
+          priorHistory?.strategies?.some(
             (strategy) =>
               strategy.openPositionCount ||
               strategy.pendingOrderCount ||
               strategy.pendingComparisonCount,
           );
-        if (drainingTrials) researchPolicy = policy;
+        if (hasOpenAccounts) {
+          drainProfit = Boolean(priorTrial);
+          drainHistory = Boolean(priorHistory?.id);
+          researchPolicy = prior;
+          drainingTrials = true;
+          break;
+        }
       }
     }
-    return { configuration, researchPolicy, drainingTrials, policyCompatibility };
+    return {
+      configuration,
+      researchPolicy,
+      drainingTrials,
+      drainProfit,
+      drainHistory,
+      policyCompatibility,
+    };
   };
-  const createService = ({ configuration, researchPolicy }) =>
+  const createService = ({
+    configuration,
+    researchPolicy,
+    drainingTrials,
+    drainProfit,
+    drainHistory,
+  }) =>
     createTradingAdvisorService({
       repository,
       now,
       ...options,
       policy: configuration.policy,
       researchPolicy,
-      historyTrials: historyTrialRepository
-        ? createAdvisorHistoryTrialService({
-            repository: historyTrialRepository,
-            policy: researchPolicy,
-            now,
-          })
-        : null,
+      drainResearch: drainingTrials,
+      historyTrials:
+        historyTrialRepository && (!drainingTrials || drainHistory)
+          ? createAdvisorHistoryTrialService({
+              repository: historyTrialRepository,
+              allowInference: !drainingTrials,
+              policy: researchPolicy,
+              now,
+            })
+          : null,
       trials:
-        configuration.policy.version === 2 && trialRepository
+        configuration.policy.version === 2 && trialRepository && (!drainingTrials || drainProfit)
           ? createTradingPolicyTrialService({ repository: trialRepository, now })
           : null,
     });
@@ -668,14 +669,12 @@ export const createConfiguredTradingAdvisorService = ({
   return {
     advance: (input) =>
       serial(async () => {
-        const { service, configuration, drainingTrials } = await select({
+        const { service, configuration } = await select({
           removeDailyLossLimit: true,
         });
-        // Drain old intentions before rolling over, without replacing them with another
-        // old-policy order that would keep the migration waiting indefinitely.
         return service.advance({
           ...input,
-          allowNewAdvice: configuration.policy.dailyLossLimitEnabled === false && !drainingTrials,
+          allowNewAdvice: configuration.policy.dailyLossLimitEnabled === false,
         });
       }),
     observeOutcome: (market) => serial(async () => (await select()).service.observeOutcome(market)),

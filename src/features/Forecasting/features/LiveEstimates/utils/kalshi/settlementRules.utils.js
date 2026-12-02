@@ -1,5 +1,8 @@
 // @ts-check
-import { isKalshiContract } from '@/features/MarketData/utils/kalshi/contract.utils';
+import {
+  getKalshiOutcome,
+  isKalshiContract,
+} from '@/features/MarketData/utils/kalshi/contract.utils';
 import {
   hasSupportedKalshiSpecificationRuleText,
   hasSupportedKalshiSpecificationTimestamps,
@@ -94,7 +97,7 @@ const hasContingencies = (rule) =>
   rule.settlementAuthority === 'official_finalized_kalshi_result';
 
 /** Verify the closing calculation separately from order grids and trading readiness. */
-export const verifySettlementRules = ({ contract, asOf }) => {
+export const verifySettlementRules = ({ contract, asOf }, { allowVerifiedFinal = false } = {}) => {
   const specification = contract?.specification;
   if (!isKalshiContract(contract) || !specification)
     return unavailable('unverified_market_specification');
@@ -111,7 +114,10 @@ export const verifySettlementRules = ({ contract, asOf }) => {
     return unavailable('market_specification_not_available_at_cutoff');
   if (['disputed', 'amended'].includes(contract.status))
     return unavailable('awaiting_exchange_review');
-  if (['determined', 'finalized', 'settled'].includes(contract.status))
+  if (
+    ['determined', 'finalized', 'settled'].includes(contract.status) &&
+    !(allowVerifiedFinal && getKalshiOutcome(contract, asOf))
+  )
     return unavailable('awaiting_verified_official_result');
   const timestamps = specification.timestamps;
   const target = parseDecimalUnits(specification.target?.value, 2);

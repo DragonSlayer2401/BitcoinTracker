@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -44,6 +45,104 @@ test('reports empty and remote coverage without creating or connecting archives'
     expect.objectContaining({ kind: 'openInterest', count: 0, reason: 'archive_absent' }),
   );
   expect(JSON.stringify(report)).not.toContain('unused.invalid');
+});
+
+test('builds a raw price panel next to a chart-only database without modifying its schema or evidence', async () => {
+  const filename = path.join(directory, 'bitcoin-research.db');
+  // Give the archive reader a closed, offline copy after the SQLite writer exits.
+  execFileSync(process.execPath, [
+    '--conditions=react-server',
+    '--import',
+    'tsx',
+    '--input-type=module',
+    '--eval',
+    `
+    import { createClient } from '@libsql/client';
+    import { pathToFileURL } from 'node:url';
+    import { initializeResearchSchema } from './src/services/research/research.schema.js';
+    const client = createClient({ url: pathToFileURL(process.argv[1]).href });
+    try { await initializeResearchSchema(client); } finally { client.close(); }
+  `,
+    filename,
+  ]);
+  const original = await readFile(filename);
+  const store = await marketRecordingRepository.createStore({
+    directory: path.join(directory, 'market-raw'),
+    now: () => at,
+  });
+  for (const [index, fields] of [
+    { kind: 'started', receivedAt: at - 10 },
+    {
+      kind: 'candles',
+      requestAt: at,
+      receivedAt: at + 10,
+      payload: JSON.stringify([[(at - 60_000) / 1000, 99, 103, 100, 102, 3]]),
+    },
+    { kind: 'stopped', receivedAt: at + 20 },
+  ].entries()) {
+    await store.append({
+      ...fields,
+      schemaVersion: 'bitcoin-market-raw-v1',
+      sourceId: 'coinbase-btc-usd',
+      ordinal: index + 1,
+    });
+  }
+  await store.close();
+  const output = path.join(directory, 'panel');
+  const decision = new Date(at + 60_000).toISOString();
+  const run = (extra) =>
+    spawnSync(
+      process.execPath,
+      [
+        '--conditions=react-server',
+        'scripts/research/market-foundation.mjs',
+        '--synthetic',
+        '--data-directory',
+        directory,
+        '--start',
+        decision,
+        '--end',
+        decision,
+        '--as-of',
+        new Date(at + 31 * 60_000).toISOString(),
+        ...extra,
+      ],
+      { encoding: 'utf8' },
+    );
+  const result = run(['--output', output]);
+  if (result.status !== 0) throw result.error ?? new Error(result.stderr);
+  const quality = JSON.parse(await readFile(path.join(output, 'quality.json'), 'utf8'));
+  expect(quality.sources).toContainEqual(
+    expect.objectContaining({
+      sourceId: 'sqlite-selected',
+      status: 'missing',
+      reason: 'historical_snapshot_tables_absent',
+    }),
+  );
+  expect(quality.inventory).toContainEqual(
+    expect.objectContaining({
+      origin: 'sqlite-selected',
+      count: 0,
+      status: 'missing',
+      reason: 'historical_snapshot_tables_absent',
+    }),
+  );
+  expect(quality.issues).not.toContainEqual(
+    expect.objectContaining({ sourceId: 'sqlite-selected' }),
+  );
+  const snapshot = JSON.parse(await readFile(path.join(output, 'market-snapshots.jsonl'), 'utf8'));
+  expect(snapshot.observations).toContainEqual(
+    expect.objectContaining({
+      kind: 'candle',
+      sourceId: 'coinbase-btc-usd',
+      close: 102,
+      receivedAt: at + 10,
+    }),
+  );
+  expect(run(['--max-sequence', '1']).stderr).toContain(
+    '--max-sequence exceeds the available archive',
+  );
+  expect(await readFile(filename)).toEqual(original);
 });
 
 const createSnapshotArchive = () => {

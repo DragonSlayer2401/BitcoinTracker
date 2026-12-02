@@ -4,6 +4,7 @@ export const BENCHMARK_HISTORY_HOUR_MS = 60 * 60_000;
 const MAXIMUM_HISTORY_ROWS = 20_000;
 const POSITIVE_DECIMAL = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
+/** @param {{hours?: number, endingAt?: number}} [options] */
 export function validateBenchmarkHistoryRange({ hours, endingAt } = {}, now = Date.now()) {
   const currentHour = Math.floor(now / BENCHMARK_HISTORY_HOUR_MS) * BENCHMARK_HISTORY_HOUR_MS;
   const endsAt = endingAt === undefined ? currentHour : endingAt;
@@ -43,7 +44,7 @@ export function readBenchmarkHistoryQuery(request, now = Date.now()) {
   return { hours: range.hours, endingAt: range.endsAt };
 }
 
-export function parseBenchmarkHistoryHour(response, startsAt) {
+export function parseBenchmarkHistoryHour(response, startsAt, structureReceipt = null) {
   const rows = response?.data?.payload;
   if (
     response?.data?.error ||
@@ -57,6 +58,18 @@ export function parseBenchmarkHistoryHour(response, startsAt) {
   }
   const byTime = new Map();
   for (const row of rows) {
+    if (structureReceipt !== null) {
+      if (
+        (row?.id != null && row.id !== 'BRTI') ||
+        (row?.repeatOfPreviousValue != null && typeof row.repeatOfPreviousValue !== 'boolean') ||
+        (row?.amendTime != null &&
+          (!Number.isSafeInteger(row.amendTime) ||
+            row.amendTime < row.time ||
+            row.amendTime > structureReceipt))
+      ) {
+        throw new KalshiDataError('Kalshi returned invalid historical observation metadata.');
+      }
+    }
     const time = row?.time;
     const price =
       typeof row?.value === 'string' && POSITIVE_DECIMAL.test(row.value) ? Number(row.value) : NaN;
@@ -65,9 +78,12 @@ export function parseBenchmarkHistoryHour(response, startsAt) {
       time < startsAt ||
       time >= startsAt + BENCHMARK_HISTORY_HOUR_MS ||
       !Number.isFinite(price) ||
-      price <= 0 ||
-      (byTime.has(time) && byTime.get(time) !== price)
+      price <= 0
     ) {
+      throw new KalshiDataError('Kalshi returned invalid historical BRTI samples.');
+    }
+    if (structureReceipt !== null && row.repeatOfPreviousValue === true) continue;
+    if (byTime.has(time) && byTime.get(time) !== price) {
       throw new KalshiDataError('Kalshi returned invalid historical BRTI samples.');
     }
     // Validate every publication, including subsecond values, before selecting

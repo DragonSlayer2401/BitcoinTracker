@@ -46,6 +46,7 @@ const reasons = {
   partial_delayed_snapshot_simulation:
     'Available contracts filled; the unfilled remainder was canceled.',
   outside_active_contract: 'Wait for an open Kalshi event before considering a trade.',
+  forecast_source_retired: 'The unfilled order predates chart settlement forecasts.',
   forecast_unavailable_or_stale: 'A fresh, matching probability estimate is unavailable.',
   book_unavailable_or_noncausal: 'A fresh order book is needed before estimating a fill.',
   book_unavailable_or_stale: 'The order book is missing or stale.',

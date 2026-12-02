@@ -397,6 +397,7 @@ export const loadMarketFoundationSources = async ({
         synthetic,
       });
       sources.push(archive.source);
+      if (archive.source.status === 'missing') missing(origin, 'sqlite', archive.source.reason);
       archiveInventory.push(...dbInventory.getRows());
       for (const event of archive.events) events.push(event);
     } catch {

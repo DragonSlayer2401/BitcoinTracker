@@ -26,9 +26,7 @@
     min-height: 30px;
   }
 
-  .spot-chip,
-  .time-chip,
-  .count-chip {
+  .spot-chip {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -101,13 +99,12 @@
 
   .tracker-workspace {
     display: grid;
-    grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
     gap: 12px;
     align-items: stretch;
   }
 
   .dashboard-panel,
-  .journal-section,
   .methodology-section {
     min-width: 0;
     padding: 16px;
@@ -125,47 +122,16 @@
   }
 
   .forecast-panel {
-    grid-column: 2 / 4;
+    grid-column: 2;
     grid-row: 1;
     min-width: 0;
   }
 
-  .market-data {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
-  .journal-section {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
   .methodology-section {
-    grid-column: 3;
+    grid-column: 1 / -1;
     grid-row: 2;
   }
 
-  .market-data-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px 12px;
-
-    dt {
-      margin-bottom: 3px;
-      color: var(--tracker-muted);
-      font-size: 11px;
-      font-weight: 400;
-    }
-    dd {
-      margin: 0;
-      font-size: 16px;
-      line-height: 1.35;
-      font-variant-numeric: tabular-nums;
-      overflow-wrap: anywhere;
-    }
-  }
-
-  .journal-section,
   .methodology-section {
     scroll-margin-top: 16px;
   }
@@ -210,12 +176,8 @@
       gap: 8px;
     }
     .dashboard-panel,
-    .journal-section,
     .methodology-section {
       padding: 10px;
-    }
-    .market-data-grid {
-      row-gap: 8px;
     }
   }
 
@@ -234,17 +196,9 @@
       grid-column: 1 / -1;
       grid-row: 2;
     }
-    .market-data {
-      grid-column: 1;
-      grid-row: 3;
-    }
-    .journal-section {
-      grid-column: 2;
-      grid-row: 3;
-    }
     .methodology-section {
       grid-column: 1 / -1;
-      grid-row: 4;
+      grid-row: 3;
     }
   }
 
@@ -267,14 +221,11 @@
     }
     .market-panel,
     .forecast-panel,
-    .market-data,
-    .journal-section,
     .methodology-section {
       grid-column: 1;
       grid-row: auto;
     }
     .dashboard-panel,
-    .journal-section,
     .methodology-section {
       padding: 16px;
     }
@@ -282,21 +233,9 @@
       margin-top: 4px;
     }
   }
-
-  @media (max-width: 359.98px) {
-    .market-data-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
 }
 
-@include meta.load-css(
-  '../../features/Forecasting/features/ForecastJournal/assets/forecastJournal'
-);
 @include meta.load-css('../../features/Forecasting/features/LiveEstimates/assets/liveEstimates');
-@include meta.load-css(
-  '../../features/Forecasting/features/CheckpointForecasts/assets/checkpointForecasts'
-);
 
 .tracker-modal {
   .modal-content {

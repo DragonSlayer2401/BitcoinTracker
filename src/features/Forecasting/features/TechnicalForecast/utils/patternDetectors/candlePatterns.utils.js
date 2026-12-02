@@ -87,7 +87,7 @@ const getSingleCandleShapes = (candle, priorSign, events) => {
 const getPairShapes = ([previous, latest], priorSign) => {
   const shapes = [];
   const previousBodyFraction = previous.bodyFraction;
-  // Preserve the legacy opposite-body enclosure rule while adding V2 trend and size context.
+  // An engulfing candle must enclose the previous opposite body and extend past one edge.
   if (
     latest.sign === -priorSign &&
     latest.sign !== 0 &&

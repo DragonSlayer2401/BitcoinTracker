@@ -2,7 +2,7 @@ import 'server-only';
 import { isDeepStrictEqual } from 'node:util';
 import { fetchKalshiResource } from '../kalshi.transport';
 import { hasKalshiCredentials } from '../kalshi.auth';
-import { parseKalshiSeries } from '../kalshi.validation';
+import { isKalshiTicker, parseKalshiSeries } from '../kalshi.validation';
 import { createKalshiBenchmarkStream } from '../benchmarkStream/benchmarkStream.service';
 import { createKalshiBookStream } from './kalshiBookStream.service';
 import { createKalshiIngestionState } from './kalshiIngestionState.utils';
@@ -53,6 +53,7 @@ export const inspectKalshiArchive = async (directory, { now = Date.now } = {}) =
 export const createKalshiRecorder = async ({
   directory,
   referenceOnly = false,
+  resumeTickers = [],
   freshnessMs = 5000,
   horizonMs = 3 * 60 * 60_000,
   maxBytes = 256 * 1024 * 1024,
@@ -65,12 +66,15 @@ export const createKalshiRecorder = async ({
   createBookStream = createKalshiBookStream,
   createReferenceStream = createKalshiBenchmarkStream,
 } = {}) => {
+  if (!Array.isArray(resumeTickers) || !resumeTickers.every((ticker) => isKalshiTicker(ticker)))
+    throw new Error('Resume only verified Kalshi market ticker IDs.');
   if (
     typeof referenceOnly !== 'boolean' ||
     ![freshnessMs, horizonMs, maxBytes, maxPendingRecords, maxPendingBytes].every(positiveInteger)
   )
     throw new Error('Capture limits must be positive safe integers.');
   const configuration = { freshnessMs };
+  const pendingTickers = new Set(resumeTickers);
   const store = await createStore({ directory, maxBytes, now });
   const state = createKalshiIngestionState(configuration);
   try {
@@ -198,10 +202,15 @@ export const createKalshiRecorder = async ({
     const seriesPayload = await read('/series/KXBTC15M', 'series');
     if (!seriesPayload || !accepting || stopped) return;
     const series = parseKalshiSeries(seriesPayload);
-    const tracked = state
-      .getMarkets()
-      .filter((market) => !market.finalOutcome)
-      .map((market) => market.ticker);
+    // Resumed IDs only select market requests. The response receives its actual
+    // receipt time and passes the usual rule and outcome verification.
+    const tracked = new Set(pendingTickers);
+    for (const market of state.getMarkets()) {
+      if (market.finalOutcome) {
+        pendingTickers.delete(market.ticker);
+        tracked.delete(market.ticker);
+      } else tracked.add(market.ticker);
+    }
     for (const status of ['open', 'unopened']) {
       if (!accepting || stopped) return;
       let cursor = '';

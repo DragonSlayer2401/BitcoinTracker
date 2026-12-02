@@ -42,12 +42,7 @@ export function createTradingPolicyTrialService({ repository, now = Date.now }) 
       if (!policyId) return Promise.resolve(null);
       const input = { kind: 'observation', contract, book, observedAt };
       if (sourceId !== undefined) input.sourceId = sourceId;
-      if (forecast !== undefined) {
-        // Keep replayable prediction identity/probability, without copying the large raw
-        // research snapshot again into each strategy's prospective trading journal.
-        const { researchInputSnapshot, ...capturedForecast } = forecast ?? {};
-        input.forecast = capturedForecast;
-      }
+      if (forecast !== undefined) input.forecast = forecast;
       return repository.record(policyId, input);
     },
     settle({ market, observedAt = now() }) {
@@ -57,9 +52,6 @@ export function createTradingPolicyTrialService({ repository, now = Date.now }) 
     async getReport(selectedPolicyId = policyId) {
       const state = selectedPolicyId ? await repository.readState(selectedPolicyId) : null;
       return getTradingPolicyTrialReport(state, now());
-    },
-    async getActivePolicy(basePolicy, at = now()) {
-      return (await repository.getSelection(basePolicy.id, at)) ?? basePolicy;
     },
   };
 }

@@ -1,6 +1,7 @@
-import { KALSHI_RESEARCH_CHECKPOINTS } from '../../EvidenceCollection/utils/kalshi/researchRecorder.utils';
 import { createEventReplay } from './eventReplay.utils';
 
+// Recorded event datasets use fixed offsets from each contract close.
+const eventHorizonsMinutes = [12, 9, 6, 3, 1];
 const isTime = (value) => Number.isSafeInteger(value) && value > 0;
 const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 const metadataRows = (record) =>
@@ -143,7 +144,7 @@ export const buildEventDataset = ({
         }
       : null;
     if (event.schedule)
-      for (const horizonMinutes of KALSHI_RESEARCH_CHECKPOINTS)
+      for (const horizonMinutes of eventHorizonsMinutes)
         requests.push({
           ticker: event.ticker,
           horizonMinutes,
@@ -247,14 +248,14 @@ export const buildEventDataset = ({
     provenanceCounts[record.provenance] = (provenanceCounts[record.provenance] ?? 0) + 1;
   return {
     schemaVersion: 'event-dataset-v1',
-    configuration: { horizonsMinutes: [...KALSHI_RESEARCH_CHECKPOINTS], freshnessMs, lookbackMs },
+    configuration: { horizonsMinutes: [...eventHorizonsMinutes], freshnessMs, lookbackMs },
     events,
     snapshots,
     labels,
     quality: {
       schemaVersion: 'event-data-quality-v1',
       eventCount: events.length,
-      expectedHorizonSlots: events.length * KALSHI_RESEARCH_CHECKPOINTS.length,
+      expectedHorizonSlots: events.length * eventHorizonsMinutes.length,
       eventsWithoutKnownSchedule: events
         .filter((event) => event.schedule === null)
         .map((event) => event.ticker),

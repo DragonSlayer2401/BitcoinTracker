@@ -1,453 +1,543 @@
 /** @jest-environment node */
-import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { setImmediate as yieldToTasks } from 'node:timers/promises';
+import { createClient } from '@libsql/client';
+import { gunzipSync } from 'node:zlib';
+import { setTimeout as delay } from 'node:timers/promises';
+import { writeCollectorState } from '@/services/research/collectorStorage.service';
+import { createTechnicalStructureTracker } from '@/features/Forecasting/features/TechnicalForecast/utils/technicalStructure.utils';
 import {
-  createArchive,
-  createCollectorSession,
-  contract,
-  eventStart,
-  eventEnd,
-} from './helpers/collectorSession';
+  createSpecifiedMarket,
+  marketStart,
+} from '@/features/SimulatedTrading/features/TradingAdvisor/__tests__/helpers/marketRulesFixtures';
+import { createResearchRepository } from '@/services/research/research.repository';
+import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
+import { createCollectorHealthService } from '@/services/research/collectorHealth.service';
+import { runResearchCollector } from '../../runResearchCollector';
 
 jest.mock('server-only', () => ({}));
+const at = marketStart + 880_000;
 
-let directory;
-let statePath;
-
+let dir, client, repository, statePath;
 beforeEach(async () => {
-  directory = await mkdtemp(path.join(tmpdir(), 'bitcoin-evidence-collector-'));
-  statePath = path.join(directory, 'collector.json');
-  jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-    throw new Error('Persistent collector tests must not open the network.');
-  });
+  dir = await mkdtemp(path.join(tmpdir(), 'bitcoin-chart-collector-'));
+  client = createClient({ url: ':memory:' });
+  repository = createResearchRepository({ client, mode: 'local-database' });
+  statePath = path.join(dir, 'collector.json');
 });
-
 afterEach(async () => {
-  expect(globalThis.fetch).not.toHaveBeenCalled();
-  jest.restoreAllMocks();
-  // Only remove this test's mkdtemp directory, after verifying its absolute location.
-  const resolved = path.resolve(directory);
-  expect(path.dirname(resolved)).toBe(path.resolve(tmpdir()));
-  expect(path.basename(resolved)).toMatch(/^bitcoin-evidence-collector-/);
-  await rm(resolved, { recursive: true, force: true });
+  client.close();
+  await rm(dir, { recursive: true, force: true });
 });
 
-const readState = async () => JSON.parse(await readFile(statePath, 'utf8'));
-const decisions = (archive) =>
-  [...archive.evidence.values()].filter((row) => row.event === 'decision');
-
-test('a one-step collector check saves a real checkpoint and reports its limited outcome', async () => {
-  const session = createCollectorSession({ statePath });
-  const report = await session.run();
-  const [decision] = decisions(session.archive);
-  expect(decision).toMatchObject({
-    event: 'decision',
-    cohort: 'kalshi-background',
-    checkpointMinutes: 12,
-    target: 50_000,
-    decision: 'pending',
-    inputStatus: 'captured',
-    inputObservedAt: eventStart + 180_000,
-    referenceSource: 'cf-brti',
+const options = (time = at, price = 50_000) => {
+  const market = createSpecifiedMarket({
+    now: time,
+    quantityRuleEvidence: null,
+    roundingRuleEvidence: null,
   });
-  expect(decision.researchInputSnapshot).toBeTruthy();
-  expect(decision.aboveProbability).toBeGreaterThan(0.5);
-  expect(report.status.evidenceCount).toBe(1);
-  expect(report.analysis.replay).toEqual({
-    checked: 1,
-    matched: 1,
-    failed: 0,
-    skipped: 0,
-    failures: [],
-  });
-  expect(report.analysis.collectorHealth.counts.knownContracts).toBe(1);
-  expect(session.logs.join('\n')).toContain('1 event(s) saved');
-  expect(session.logs.join('\n')).toContain('A complete 15-minute outcome was not implied');
-  expect(session.logs.join('\n')).toContain('replay 1 matched, 0 failed');
-  expect(JSON.parse(await readFile(`${statePath}.comparison.json`, 'utf8'))).toEqual(
-    report.analysis,
-  );
-  expect((await readState()).pendingRows).toEqual([]);
-  expect(session.archive.heartbeats.at(-1)).toMatchObject({
-    status: 'stopped',
-    lastEvidenceAt: session.now(),
-    progress: { lastSuccessfulTickAt: session.now(), failureCode: null },
-  });
-  for (const stream of session.streams) {
-    expect(stream.start).toHaveBeenCalledTimes(1);
-    expect(stream.stop).toHaveBeenCalledTimes(1);
-  }
-  expect(await readdir(directory)).not.toContain('collector.json.lock');
-});
-
-test.each([
-  ['missing snapshot', 'The original input snapshot is missing.'],
-  ['mismatched snapshot hash', 'The decision and input hashes do not match.'],
-])(
-  'a one-step check reports a %s without replacing the saved prediction',
-  async (failure, reason) => {
-    const archive = createArchive();
-    await createCollectorSession({ statePath, archive }).run();
-    const originalDecision = decisions(archive)[0];
-    const storedSnapshot = archive.snapshots.get(originalDecision.eventId);
-    if (failure === 'missing snapshot') archive.snapshots.delete(originalDecision.eventId);
-    else
-      archive.snapshots.set(originalDecision.eventId, {
-        ...storedSnapshot,
-        contentHash: '0'.repeat(64),
-      });
-
-    const session = createCollectorSession({
-      statePath,
-      archive,
-      startTime: eventStart + 181_000,
-      price: 49_900,
-    });
-    await expect(session.run()).rejects.toThrow('Saved prediction replay failed');
-    const report = JSON.parse(await readFile(`${statePath}.comparison.json`, 'utf8'));
-    expect(report.replay).toMatchObject({
-      matched: 0,
-      failed: 1,
-      failures: [{ snapshotId: originalDecision.eventId, reason }],
-    });
-    expect(session.logs.join('\n')).toContain('replay 0 matched, 1 failed');
-    expect(decisions(archive)).toEqual([originalDecision]);
-    expect(archive.heartbeats.at(-1).status).toBe('error');
-    expect(await readdir(directory)).not.toContain('collector.json.lock');
-
-    archive.snapshots.set(originalDecision.eventId, storedSnapshot);
-    const recovered = await createCollectorSession({
-      statePath,
-      archive,
-      startTime: eventStart + 182_000,
-    }).run();
-    expect(recovered.analysis.replay).toMatchObject({ matched: 1, failed: 0, failures: [] });
-    expect(decisions(archive)).toEqual([originalDecision]);
-  },
-);
-
-test('a failed archive analysis read retains the capture and succeeds when the archive recovers', async () => {
-  const archive = createArchive();
-  archive.repository.getLearningEvidenceRows.mockRejectedValueOnce(
-    new Error('Saved evidence is unavailable.'),
-  );
-  await expect(createCollectorSession({ statePath, archive }).run()).rejects.toThrow(
-    'Saved evidence is unavailable.',
-  );
-  const originalDecision = decisions(archive)[0];
-  expect(originalDecision.inputStatus).toBe('captured');
-  expect(await readdir(directory)).not.toContain('collector.json.comparison.json');
-  const recovered = await createCollectorSession({
-    statePath,
-    archive,
-    startTime: eventStart + 181_000,
-    price: 49_900,
-  }).run();
-  expect(recovered.analysis.replay).toMatchObject({ checked: 1, matched: 1, failed: 0 });
-  expect(decisions(archive)).toEqual([originalDecision]);
-});
-
-test('restarting at each checkpoint preserves earlier calls and does not duplicate a repeated check', async () => {
-  const archive = createArchive();
-  const first = createCollectorSession({ statePath, archive });
-  await first.run();
-  const originalDecision = decisions(archive)[0];
-  await createCollectorSession({ statePath, archive, price: 49_900 }).run();
-  expect(decisions(archive)).toEqual([originalDecision]);
-
-  for (const minutes of [9, 6, 3, 1]) {
-    await createCollectorSession({
-      statePath,
-      archive,
-      startTime: eventEnd - minutes * 60_000,
-      price: 49_900,
-    }).run();
-  }
-  expect(decisions(archive).map((row) => row.checkpointMinutes)).toEqual([12, 9, 6, 3, 1]);
-  expect(decisions(archive)[0]).toEqual(originalDecision);
-  expect(
-    decisions(archive)
-      .slice(1)
-      .every((row) => row.aboveProbability < 0.5),
-  ).toBe(true);
-  expect(new Set(decisions(archive).map((row) => row.forecastId)).size).toBe(5);
-  expect(
-    (await readState()).state.markets[0].checkpoints.every((row) => row.status === 'pending'),
-  ).toBe(true);
-});
-
-test('a late restart records missed checkpoints without reconstructing their earlier inputs', async () => {
-  const session = createCollectorSession({ statePath, startTime: eventStart + 360_000 });
-  await session.run();
-  const rows = decisions(session.archive);
-  expect(rows).toHaveLength(2);
-  expect(rows[0]).toMatchObject({
-    checkpointMinutes: 12,
-    decision: 'withheld',
-    inputStatus: 'decision-inputs-unavailable',
-    inputObservedAt: null,
-    aboveProbability: null,
-  });
-  expect(rows[0].researchInputSnapshot).toBeUndefined();
-  expect(rows[1]).toMatchObject({
-    checkpointMinutes: 9,
-    decision: 'pending',
-    inputStatus: 'captured',
-  });
-});
-
-test('an archive outage retains the exact pending capture and replays it after restart', async () => {
-  const archive = createArchive();
-  archive.repository.persistEvidenceRows.mockRejectedValueOnce(
-    Object.assign(new Error('Archive is locked'), { code: 'SQLITE_BUSY' }),
-  );
-  const first = createCollectorSession({ statePath, archive });
-  await expect(first.run()).rejects.toThrow('Archive is locked');
-  const saved = await readState();
-  expect(saved.pendingRows).toHaveLength(1);
-  const pending = saved.pendingRows[0];
-  expect(archive.evidence.size).toBe(0);
-  expect(archive.heartbeats.at(-1)).toMatchObject({
-    status: 'error',
-    progress: { failureCode: 'storage-locked' },
-  });
-
-  await createCollectorSession({
-    statePath,
-    archive,
-    startTime: eventStart + 181_000,
-    price: 49_900,
-  }).run();
-  expect(decisions(archive)).toEqual([pending]);
-  expect((await readState()).pendingRows).toEqual([]);
-  expect(decisions(archive)[0].aboveProbability).toBeGreaterThan(0.5);
-  expect(await readdir(directory)).not.toContain('collector.json.lock');
-});
-
-test('a continuous collector retries storage within the capture grace and reports recovery', async () => {
-  const session = createCollectorSession({ statePath });
-  session.archive.repository.persistEvidenceRows.mockRejectedValueOnce(
-    Object.assign(new Error('private database path must not reach logs'), { code: 'SQLITE_BUSY' }),
-  );
-  let ticks = 0;
-  await session.run({
-    once: false,
-    sleep: async () => {
-      await yieldToTasks();
-      ticks += 1;
-      if (ticks === 2) session.controller.abort();
-      else session.setTime(session.now() + 1000);
-    },
-  });
-  expect(decisions(session.archive)).toHaveLength(1);
-  expect(decisions(session.archive)[0].inputObservedAt).toBe(eventStart + 180_000);
-  expect(session.logs.join('\n')).toContain('Research recording failed (storage-locked)');
-  expect(session.logs.join('\n')).not.toContain('private database path');
-  expect(session.archive.heartbeats.at(-1)).toMatchObject({
-    status: 'stopped',
-    progress: { failureCode: null },
-  });
-});
-
-test('an expired contract waits for its official outcome and records all checkpoint outcomes once', async () => {
-  const archive = createArchive();
-  await createCollectorSession({ statePath, archive }).run();
-  const session = createCollectorSession({
-    statePath,
-    archive,
-    startTime: eventEnd,
-    price: 49_000,
-  });
-  let ticks = 0;
-  const loadMarket = jest.fn(async () => ({
-    ...contract,
-    status: 'finalized',
-    result: 'yes',
-    settlementPrice: 50_010,
-    receivedAt: session.now(),
+  const values = Array.from({ length: 360 }, (_, i) => ({
+    time: time - (359 - i) * 1000,
+    value: (price - (359 - i) * 0.02).toFixed(2),
   }));
-  await session.run({
-    once: false,
-    loadMarket,
-    sleep: async () => {
-      await yieldToTasks();
-      ticks += 1;
-      if (ticks === 1) {
-        expect([...archive.evidence.values()].filter((row) => row.event === 'outcome')).toEqual([]);
-        session.setTime(eventEnd + 1000);
-      } else session.controller.abort();
+  const samples = values.map((row) => ({ time: row.time, price: Number(row.value) }));
+  return {
+    once: true,
+    statePath,
+    repository,
+    now: () => time,
+    log: jest.fn(),
+    loadModel: async () => ({ model: null }),
+    loadMarkets: async () => ({ markets: [market] }),
+    loadBenchmark: async () => ({
+      source: 'CF Benchmarks BRTI',
+      status: 'live',
+      available: true,
+      receivedAt: time,
+      samples,
+      current: samples.at(-1),
+    }),
+    readReferenceBatch: () => ({ receivedAt: time, rows: values.slice(-91) }),
+    loadCandles: async () => [],
+    loadSpotHistory: () => ({ minutes: [] }),
+    loadIndexHistory: () => ({ minutes: [] }),
+    loadMarket: async () => null,
+  };
+};
+
+it('predicts the next round before open and preserves that call across reference binding and a collector restart', async () => {
+  let time = marketStart - 60_000;
+  const store = createResearchRepository({ client, now: () => time });
+  const run = (price) => runResearchCollector({ ...options(time, price), repository: store });
+  await run(50_090);
+  const round = getOpeningRound(marketStart);
+  const original = await store.readOpeningRound(round, time);
+  expect(original).toMatchObject({
+    status: 'issued',
+    decision: { side: 'UP', issuedAt: time, reference: null },
+    technical: { decisionAt: time, trend: { side: 'UP' } },
+  });
+  time = marketStart;
+  await run(45_000);
+  const linked = await store.readOpeningRound(round, time);
+  expect(linked.technical).toEqual(original.technical);
+  expect(linked.decision).toMatchObject({
+    side: 'UP',
+    issuedAt: original.decision.issuedAt,
+    reference: { ticker: expect.any(String) },
+  });
+  time += 180_000;
+  await run(45_000);
+  expect(await store.readOpeningRound(round, time)).toEqual(linked);
+  expect(await store.readRoundAssessment(round, time)).toMatchObject({ round, observedAt: time });
+});
+
+it('persists the first usable startup price while contract discovery is still pending', async () => {
+  const time = marketStart - 60_000;
+  const store = createResearchRepository({ client, now: () => time });
+  let finishMarkets, confirm;
+  const markets = new Promise((resolve) => {
+    finishMarkets = resolve;
+  });
+  const saved = new Promise((resolve) => {
+    confirm = resolve;
+  });
+  const run = runResearchCollector({
+    ...options(time),
+    loadMarkets: () => markets,
+    repository: {
+      ...store,
+      observeOpeningRound: async (input) => {
+        const record = await store.observeOpeningRound(input);
+        if (input.technical) confirm(record);
+        return record;
+      },
     },
   });
-  const outcomes = [...archive.evidence.values()].filter((row) => row.event === 'outcome');
-  expect(loadMarket).toHaveBeenCalledWith(contract.ticker);
-  expect(outcomes).toHaveLength(5);
-  expect(
-    outcomes.every((row) => row.outcome === 'above' && row.kalshiOutcome.result === 'yes'),
-  ).toBe(true);
-  expect(outcomes[0]).toMatchObject({ observedPrice: 50_010, observedAt: eventEnd });
-  expect((await readState()).state.markets).toEqual([]);
-  expect((await readState()).state.completed).toEqual([
-    { ticker: contract.ticker, expiresAt: eventEnd },
-  ]);
-});
-
-test('forward labels use exact future benchmark observations without altering the saved prediction', async () => {
-  const archive = createArchive();
-  await createCollectorSession({ statePath, archive }).run();
-  const originalDecision = decisions(archive)[0];
-  const report = await createCollectorSession({
-    statePath,
-    archive,
-    startTime: eventStart + 195_000,
-    price: 50_200,
-  }).run();
-  const labels = [...archive.labels.values()];
-  expect(labels).toHaveLength(1);
-  expect(labels[0]).toMatchObject({
-    snapshotId: originalDecision.eventId,
-    capturedAt: eventStart + 180_000,
-    dueAt: eventStart + 195_000,
-    horizonSeconds: 15,
-    status: 'observed',
-    reference: { price: 50_100 },
-    reading: { price: 50_200, time: eventStart + 195_000 },
-  });
-  expect(decisions(archive)).toEqual([originalDecision]);
-  expect(report.analysis.forwardLabels).toEqual({ total: 1, observed: 1, missing: 0 });
-  expect(report.analysis.replay).toMatchObject({ checked: 1, matched: 1, failed: 0 });
-  expect(report.analysis.collectorHealth.counts.capturedCheckpoints).toBe(1);
-});
-
-test('a failed forward-label upload replays the original reading after a collector restart', async () => {
-  const archive = createArchive();
-  await createCollectorSession({ statePath, archive }).run();
-  archive.repository.persistForwardLabels.mockRejectedValueOnce(
-    new Error('Label archive is offline'),
-  );
-  await expect(
-    createCollectorSession({
-      statePath,
-      archive,
-      startTime: eventStart + 195_000,
-      price: 50_200,
-    }).run(),
-  ).rejects.toThrow('Label archive is offline');
-  const saved = JSON.parse(await readFile(`${statePath}.forward-labels.json`, 'utf8'));
-  expect(saved.pending).toHaveLength(1);
-  expect(saved.pending[0].reading.price).toBe(50_200);
-  await createCollectorSession({
-    statePath,
-    archive,
-    startTime: eventStart + 196_000,
-    price: 49_800,
-  }).run();
-  expect([...archive.labels.values()]).toEqual(saved.pending);
-  expect(JSON.parse(await readFile(`${statePath}.forward-labels.json`, 'utf8')).pending).toEqual(
-    [],
-  );
-});
-
-test('a gap at the exact forward second stays pending instead of borrowing a nearby price', async () => {
-  const archive = createArchive();
-  await createCollectorSession({ statePath, archive }).run();
-  const session = createCollectorSession({ statePath, archive, startTime: eventStart + 195_000 });
-  const snapshot = session.streams[2].getSnapshot;
-  session.streams[2].getSnapshot = () => {
-    const benchmark = snapshot();
-    const samples = benchmark.samples.filter((sample) => sample.time !== eventStart + 195_000);
-    return { ...benchmark, samples, current: samples.at(-1) };
-  };
-  await session.run();
-  expect(archive.labels.size).toBe(0);
-  expect(decisions(archive)).toHaveLength(1);
-});
-
-test('a lost state lock stops continuous collection without deleting the new owner lock', async () => {
-  const session = createCollectorSession({ statePath });
-  const replacement = JSON.stringify({ token: 'replacement-owner' });
-  await expect(
-    session.run({
-      once: false,
-      sleep: async () => {
-        await yieldToTasks();
-        await writeFile(`${statePath}.lock`, replacement);
-        session.setTime(session.now() + 1000);
-      },
-    }),
-  ).rejects.toThrow('Collector state ownership changed');
-  expect(decisions(session.archive)).toHaveLength(1);
-  expect(await readFile(`${statePath}.lock`, 'utf8')).toBe(replacement);
-  expect(session.archive.heartbeats.at(-1)).toMatchObject({
-    status: 'error',
-    progress: { failureCode: 'ownership-lost' },
-  });
-  for (const stream of session.streams) expect(stream.stop).toHaveBeenCalledTimes(1);
-});
-
-test('an unfinished archive write retains ownership after shutdown rather than permitting a competing collector', async () => {
-  const session = createCollectorSession({ statePath });
-  const saveRows = session.archive.repository.persistEvidenceRows.getMockImplementation();
-  let finishWrite;
-  session.archive.repository.persistEvidenceRows.mockImplementationOnce(
-    (rows) =>
-      new Promise((resolve) => {
-        finishWrite = async () => resolve(await saveRows(rows));
-      }),
-  );
-  await expect(session.run({ operationTimeoutMs: 20, shutdownTimeoutMs: 20 })).rejects.toThrow(
-    'Collector operation timed out',
-  );
-  expect(session.logs.join('\n')).toContain('Its state lock was retained');
-  expect(await readdir(directory)).toContain('collector.json.lock');
-  await expect(createCollectorSession({ statePath }).run()).rejects.toThrow(
-    'Another collector lock exists',
-  );
-  for (const stream of session.streams) expect(stream.stop).toHaveBeenCalledTimes(1);
-
-  // Let the original write finish before deleting its isolated directory.
-  await finishWrite();
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    if ((await readState()).pendingRows.length === 0) break;
-    await yieldToTasks();
+  try {
+    const early = await saved;
+    expect(early).toMatchObject({
+      technicalObservedAt: time,
+      decision: { issuedAt: time, side: 'UP', reference: null },
+    });
+  } finally {
+    finishMarkets({ markets: [] });
+    await run;
   }
-  expect((await readState()).pendingRows).toEqual([]);
-  expect(decisions(session.archive)).toHaveLength(1);
 });
 
-test('a damaged state file stops collection without replacing the saved contents', async () => {
-  const damaged = '{ interrupted state';
-  await writeFile(statePath, damaged);
-  const session = createCollectorSession({ statePath });
-  await expect(session.run()).rejects.toThrow('Collector state is unreadable');
-  expect(await readFile(statePath, 'utf8')).toBe(damaged);
-  expect(session.archive.evidence.size).toBe(0);
-  expect(session.streams[0].start).not.toHaveBeenCalled();
-  expect(session.archive.heartbeats.at(-1).status).toBe('error');
-  expect(await readdir(directory)).not.toContain('collector.json.lock');
+it('continues recording and releases the collector lock while optional historical pages are pending', async () => {
+  const load = jest.fn(() => new Promise(() => {}));
+  const report = await runResearchCollector({
+    ...options(),
+    loadSpotHistory: load,
+    loadIndexHistory: load,
+    shutdownTimeoutMs: 1000,
+  });
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(report.sourceId).toBe('cf-brti');
+  expect(report.issuedHorizons).toBeGreaterThan(0);
+  await expect(runResearchCollector(options())).resolves.toMatchObject({ sourceId: 'cf-brti' });
 });
 
-test('another collector lock prevents starting feeds or changing its state', async () => {
-  const lock = JSON.stringify({ token: 'another-owner' });
-  await writeFile(`${statePath}.lock`, lock);
-  const session = createCollectorSession({ statePath });
-  await expect(session.run()).rejects.toThrow('Another collector lock exists');
-  expect(session.streams[0].start).not.toHaveBeenCalled();
-  expect(session.archive.evidence.size).toBe(0);
-  expect(await readFile(`${statePath}.lock`, 'utf8')).toBe(lock);
-});
-
-test('an unsuccessful smoke check closes feeds and releases ownership for a later retry', async () => {
-  const session = createCollectorSession({ statePath });
-  await expect(session.run({ loadMarkets: async () => ({ markets: [] }) })).rejects.toThrow(
-    'Collector smoke check could not obtain fresh, valid price and candle inputs',
+it('archives the regular forecast, stops paper services and releases its lock while opening writes are stalled', async () => {
+  const input = options();
+  const blocked = new Promise(() => {});
+  const observeOpeningRound = jest.fn(() => blocked);
+  const paper = { advance: jest.fn(), stop: jest.fn() };
+  const advisor = { advance: jest.fn(), stop: jest.fn() };
+  const report = await runResearchCollector({
+    ...input,
+    repository: { ...repository, observeOpeningRound },
+    paperTradingService: paper,
+    tradingAdvisorService: advisor,
+    operationTimeoutMs: 1000,
+    shutdownTimeoutMs: 150,
+  });
+  expect(report.issuedHorizons).toBeGreaterThan(0);
+  expect(observeOpeningRound).toHaveBeenCalled();
+  expect(observeOpeningRound).toHaveBeenCalledWith(
+    expect.objectContaining({
+      technical: expect.objectContaining({ schemaVersion: 'round-opening-technical-v2' }),
+    }),
   );
-  expect(session.archive.evidence.size).toBe(0);
-  expect(session.archive.heartbeats.at(-1).status).toBe('error');
-  for (const stream of session.streams) expect(stream.stop).toHaveBeenCalledTimes(1);
-  expect(await readdir(directory)).not.toContain('collector.json.lock');
-  await expect(createCollectorSession({ statePath }).run()).resolves.toMatchObject({
-    status: { evidenceCount: 1 },
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toHaveLength(1);
+  expect(
+    [paper, advisor].every(
+      (service) =>
+        service.advance.mock.calls.length === 1 && service.stop.mock.calls[0]?.[0] === 'stopped',
+    ),
+  ).toBe(true);
+  expect(input.log).toHaveBeenCalledWith('Round opening storage shutdown timed out.');
+  await expect(readFile(statePath + '.lock')).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(runResearchCollector(options())).resolves.toMatchObject({ sourceId: 'cf-brti' });
+});
+
+it('preserves source-specific structural history while saving the upcoming chart trend', async () => {
+  const input = options();
+  const store = createResearchRepository({ client, now: () => at });
+  await runResearchCollector({ ...input, repository: store });
+  const saved = await store.readOpeningRound(getOpeningRound(at + 20_000), at);
+  const checkpoint = JSON.parse(
+    gunzipSync(await readFile(statePath + '.structure.cf-brti.json.gz')).toString('utf8'),
+  );
+  expect(saved).toMatchObject({
+    technicalObservedAt: at,
+    technical: { decisionAt: at, trend: { side: 'UP' } },
+  });
+  expect(checkpoint).toMatchObject({
+    sourceId: 'cf-brti',
+    provenance: 'original-recording',
+    decisionAt: at,
+  });
+});
+
+it('reports the same-cutoff paths after structural restore when requested and preserves the ordinary chart archive', async () => {
+  const input = options();
+  const report = await runResearchCollector({ ...input, paths: true });
+  const records = input.log.mock.calls
+    .map(([message]) => String(message))
+    .filter((message) => message.startsWith('{'))
+    .map((message) => JSON.parse(message));
+  const diagnostic = records.find((record) => record.type === 'price-path-assessment');
+  expect(diagnostic).toMatchObject({
+    decisionAt: at,
+    pricePaths: { status: 'available', decisionAt: at },
+    boundaryEvents: { status: 'available' },
+    remainingEvents: { horizonMs: 20_000 },
+    pathSettlement: { status: 'available', remainingMs: 20_000, probabilityYes: null },
+  });
+  expect(diagnostic.pathSettlement.pathIssueId).toBe(diagnostic.pricePaths.id);
+  expect(report.settlementStatus).toBe('available');
+  expect(records.filter((record) => record.type === 'price-path-assessment')).toHaveLength(1);
+});
+
+it('bounds a stalled structural restore and prevents a late read from starting a write after shutdown', async () => {
+  let finishRead;
+  const pending = new Promise((resolve) => {
+    finishRead = resolve;
+  });
+  const write = jest.fn();
+  const input = options();
+  const report = await runResearchCollector({
+    ...input,
+    shutdownTimeoutMs: 150,
+    structureStorage: { read: () => pending, write },
+  });
+  expect(report.issuedHorizons).toBeGreaterThan(0);
+  expect(input.log).toHaveBeenCalledWith(
+    expect.stringContaining('structure checkpoint shutdown timed out'),
+  );
+  await expect(readFile(statePath + '.lock')).rejects.toMatchObject({ code: 'ENOENT' });
+  finishRead(null);
+  await delay(0);
+  expect(write).not.toHaveBeenCalled();
+  await expect(runResearchCollector(options())).resolves.toMatchObject({ sourceId: 'cf-brti' });
+});
+
+it('continues ticks and stops services while an active structural write retains exclusive ownership until it finishes', async () => {
+  const input = options();
+  let finishWrite, startWrite;
+  const waiting = new Promise((resolve) => {
+    finishWrite = resolve;
+  });
+  const started = new Promise((resolve) => {
+    startWrite = resolve;
+  });
+  let ticks = 0;
+  const controller = new AbortController();
+  const paper = { advance: jest.fn(), stop: jest.fn() };
+  const write = jest.fn(async (...args) => {
+    startWrite();
+    await waiting;
+    return writeCollectorState(...args);
+  });
+  const first = runResearchCollector({
+    ...input,
+    once: false,
+    signal: controller.signal,
+    paperTradingService: paper,
+    now: () => at + ticks * 1000,
+    shutdownTimeoutMs: 150,
+    structureStorage: { read: () => null, write },
+    sleep: async () => {
+      await started;
+      if (++ticks === 3) controller.abort();
+    },
+  });
+  try {
+    await first;
+    expect(ticks).toBe(3);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(paper.advance).toHaveBeenCalledTimes(3);
+    expect(paper.stop).toHaveBeenCalled();
+    await expect(runResearchCollector(options())).rejects.toThrow('Another collector lock exists');
+  } finally {
+    finishWrite();
+  }
+  // The old writer must finish its atomic rename before the lock is released.
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const lock = await readFile(statePath + '.lock').catch((e) => {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    });
+    if (!lock) break;
+    await delay(20);
+  }
+  expect(write).toHaveBeenCalledTimes(1);
+  const file = statePath + '.structure.cf-brti.json.gz';
+  expect(JSON.parse(gunzipSync(await readFile(file)).toString('utf8')).decisionAt).toBe(at);
+  await expect(runResearchCollector(options(at + 5000))).resolves.toMatchObject({
+    sourceId: 'cf-brti',
+  });
+});
+
+it('keeps the chart issue, simulation callback and durable forecast when structure analysis throws', async () => {
+  const input = options();
+  const write = jest.fn();
+  const paper = { advance: jest.fn(), stop: jest.fn() };
+  const report = await runResearchCollector({
+    ...input,
+    paperTradingService: paper,
+    structureStorage: {
+      read: () => null,
+      write,
+      createTracker: () => ({
+        observe: () => {
+          throw new Error('Invalid structural state');
+        },
+      }),
+    },
+  });
+  expect(input.log).toHaveBeenCalledWith(
+    expect.stringContaining('Could not analyze cf-brti structure'),
+  );
+  expect(report.settlementStatus).toBe('available');
+  expect(paper.advance).toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toHaveLength(1);
+});
+
+it('archives real chart issues once per observed minute, serves matching simulation odds, and resolves only from an official result', async () => {
+  const old = '{"recorderId":"old","pendingRows":[{"event":"decision"}]}\n';
+  await writeFile(statePath, old);
+  const captures = [];
+  const refused = [];
+  const paperTradingService = {
+    advance: async ({ market, getForecast }) => {
+      captures.push(getForecast({ contract: market, now: at }));
+      refused.push(getForecast({ contract: { ...market, target: market.target + 1 }, now: at }));
+      refused.push(getForecast({ contract: market, now: at + 1 }));
+    },
+    stop: jest.fn(),
+  };
+  const report = await runResearchCollector({ ...options(), paperTradingService });
+  const {
+    rows: [issued],
+  } = await repository.readChartEvidence({ limit: 50 });
+  expect(issued).toMatchObject({
+    event: 'forecast',
+    recordedAt: at,
+    chartIssue: {
+      schemaVersion: 'chart-price-forecast-v2',
+      decisionAt: at,
+      series: { sourceId: 'cf-brti' },
+      provenance: 'original-recording',
+    },
+    settlement: { status: 'available', cutoff: at, quality: 'chart-path-assumption' },
+  });
+  expect(report.issuedHorizons).toBeGreaterThan(0);
+  expect(captures).toHaveLength(1);
+  expect(refused).toEqual([null, null]);
+  expect(captures[0]).toMatchObject({
+    available: true,
+    aboveProbability: issued.settlement.probabilityYes,
+    belowProbability: issued.settlement.probabilityNo,
+    provenance: issued.chartIssue.provenance,
+    modelVersion: 'chart-settlement-v1',
+    capturedAt: at,
+  });
+  await runResearchCollector(options(at + 1000, 70_000));
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toEqual([issued]);
+  const expired = at + 25_000;
+  const market = createSpecifiedMarket({ now: expired });
+  const after = { ...options(expired), loadMarkets: async () => ({ markets: [] }) };
+  await runResearchCollector({
+    ...after,
+    loadMarket: async () => ({ ...market, status: 'closed', settlementPrice: market.target + 10 }),
+  });
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toEqual([issued]);
+  await runResearchCollector({
+    ...after,
+    loadMarket: async () => ({
+      ...market,
+      status: 'settled',
+      result: 'yes',
+      settlementPrice: market.target + 10,
+    }),
+  });
+  const archive = await repository.readChartEvidence({ limit: 50 });
+  expect(archive.rows).toHaveLength(2);
+  expect(archive.rows[1]).toMatchObject({
+    event: 'outcome',
+    contractTicker: issued.contractTicker,
+    outcome: { result: 'yes' },
+  });
+  expect(
+    (await createCollectorHealthService(repository).getCollectorHealth({ now: expired })).counts,
+  ).toMatchObject({ forecasts: 1, projected: 1, outcomes: 1 });
+  expect(await readFile(statePath, 'utf8')).toBe(old);
+});
+
+it('drains the exact original outbox after a failed archive write even when a later price changes', async () => {
+  const original = options();
+  const failing = {
+    ...repository,
+    persistChartEvidence: async () => {
+      throw new Error('storage interrupted');
+    },
+  };
+  await expect(runResearchCollector({ ...original, repository: failing })).rejects.toThrow(
+    'storage interrupted',
+  );
+  const pending = JSON.parse(await readFile(statePath + '.chart.json', 'utf8'));
+  expect(pending.pendingRows).toHaveLength(1);
+  const incompatible = {
+    ...pending,
+    pendingRows: [{ ...pending.pendingRows[0], version: 'earlier-event' }],
+  };
+  const originalQueue = JSON.stringify(incompatible);
+  await writeFile(statePath + '.chart.json', originalQueue);
+  await expect(runResearchCollector(options(at + 1000))).rejects.toMatchObject({
+    code: 'COLLECTOR_STATE_INVALID',
+  });
+  expect(await readFile(statePath + '.chart.json', 'utf8')).toBe(originalQueue);
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toHaveLength(0);
+  await writeFile(statePath + '.chart.json', JSON.stringify(pending));
+  await runResearchCollector(options(at + 1000, 70_000));
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toEqual(pending.pendingRows);
+  expect(JSON.parse(await readFile(statePath + '.chart.json', 'utf8')).pendingRows).toEqual([]);
+});
+
+it('records a withheld estimate when original BRTI receipts are missing', async () => {
+  const report = await runResearchCollector({ ...options(), readReferenceBatch: () => null });
+  expect(report.settlementStatus).toBe('unavailable');
+  const {
+    rows: [saved],
+  } = await repository.readChartEvidence({ limit: 50 });
+  expect(saved.chartIssue.series.sourceId).toBe('cf-brti');
+  expect(saved.settlement).toMatchObject({
+    probabilityYes: null,
+    probabilityNo: null,
+    reason: expect.any(String),
+  });
+});
+
+it('resumes technical structure separately from archived forecasts and retains an unreadable checkpoint', async () => {
+  const file = statePath + '.structure.cf-brti.json.gz';
+  const read = async () => JSON.parse(gunzipSync(await readFile(file)).toString('utf8'));
+  await runResearchCollector(options());
+  const first = await read();
+  expect(first).toMatchObject({
+    sourceId: 'cf-brti',
+    decisionAt: at,
+    provenance: 'original-recording',
+  });
+  expect(() => createTechnicalStructureTracker([first])).not.toThrow();
+  await runResearchCollector(options(at + 1000));
+  expect((await read()).decisionAt).toBe(at + 1000);
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toHaveLength(1);
+  await writeFile(file, 'damaged structural checkpoint');
+  const retry = options(at + 2000);
+  await runResearchCollector(retry);
+  expect(retry.log).toHaveBeenCalledWith(expect.stringContaining('Existing file retained'));
+  expect(await readFile(file, 'utf8')).toBe('damaged structural checkpoint');
+});
+it('keeps independent collectors’ original vintages when they observe the same minute in one archive', async () => {
+  await runResearchCollector(options());
+  await runResearchCollector({
+    ...options(at + 1000, 70_000),
+    statePath: path.join(dir, 'other.json'),
+  });
+  const { rows } = await repository.readChartEvidence({ limit: 50 });
+  expect(rows.map((row) => row.recordedAt)).toEqual([at, at + 1000]);
+  expect(new Set(rows.map((row) => row.recorderId)).size).toBe(2);
+  expect(new Set(rows.map((row) => row.eventId)).size).toBe(2);
+});
+
+it('prevents a second process from writing to the same recording state', async () => {
+  let open, release;
+  const writing = new Promise((resolve) => {
+    open = resolve;
+  });
+  const hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = runResearchCollector({
+    ...options(),
+    repository: {
+      ...repository,
+      persistChartEvidence: async (rows) => {
+        open();
+        await hold;
+        return repository.persistChartEvidence(rows);
+      },
+    },
+  });
+  try {
+    await writing;
+    await expect(runResearchCollector(options())).rejects.toThrow('Another collector lock exists');
+  } finally {
+    release();
+    await first;
+  }
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toHaveLength(1);
+});
+
+it('retains an invalid sidecar for recovery and does not substitute a new recorder', async () => {
+  const bytes = JSON.stringify({ recorderId: 'invalid', state: { version: 2 }, pendingRows: [] });
+  await writeFile(statePath + '.chart.json', bytes);
+  await expect(runResearchCollector(options())).rejects.toMatchObject({
+    code: 'COLLECTOR_STATE_INVALID',
+  });
+  expect(await readFile(statePath + '.chart.json', 'utf8')).toBe(bytes);
+  expect((await repository.readChartEvidence({ limit: 50 })).rows).toEqual([]);
+});
+it('recaptures a delayed execution cutoff and withholds when its newly elapsed BRTI second was never observed', async () => {
+  let executionTime = at;
+  const captures = [];
+  const service = {
+    advance: async ({ market, getForecast }) => {
+      captures.push(getForecast({ contract: market, now: at }));
+      executionTime += 1000;
+      captures.push(getForecast({ contract: market, now: executionTime }));
+    },
+    stop: jest.fn(),
+  };
+  await runResearchCollector({
+    ...options(),
+    now: () => executionTime,
+    tradingAdvisorService: service,
+  });
+  expect(captures).toHaveLength(2);
+  expect(captures[0]).toMatchObject({
+    available: true,
+    capturedAt: at,
+    provenance: 'original-recording',
+  });
+  expect(captures[1]).toMatchObject({
+    available: false,
+    capturedAt: at + 1000,
+    aboveProbability: null,
+    belowProbability: null,
+  });
+  const {
+    rows: [issued],
+  } = await repository.readChartEvidence({ limit: 50 });
+  expect(issued.settlement).toMatchObject({
+    cutoff: at,
+    status: 'available',
+    probabilityYes: captures[0].aboveProbability,
   });
 });

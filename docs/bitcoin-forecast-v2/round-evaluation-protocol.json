@@ -1,0 +1,40 @@
+{
+  "version": "round-evaluation-v1",
+  "development": {
+    "start": "2026-12-02T00:00:00Z",
+    "endExclusive": "2026-12-02T08:30:00Z",
+    "asOf": "2026-12-02T08:40:00Z",
+    "folds": [
+      { "name": "early", "start": "2026-12-02T00:00:00Z", "endExclusive": "2026-12-02T04:00:00Z" },
+      { "name": "middle", "start": "2026-12-02T04:15:00Z", "endExclusive": "2026-12-02T06:00:00Z" },
+      { "name": "late", "start": "2026-12-02T06:15:00Z", "endExclusive": "2026-12-02T08:30:00Z" }
+    ],
+    "unit": "Every scheduled KXBTC15M round starting in the UTC window, including missed and unrecorded openings. The overall denominator includes the two 15-minute embargo intervals between chronological folds.",
+    "opening": "Score the first immutable v2 UP or DOWN call issued in the final minute before the round. Count late, legacy, missed, abstained and unresolved rounds separately. Link verified official outcomes by contract identity, or a unique verified contract for the exact schedule when the opening predates reference attachment. Keep rejected alternate proposals distinct from conflicting settlement evidence.",
+    "comparators": "Always UP, always DOWN, latest earlier official result known by the decision time, and the sign of the original same-source observed price change when available. Compare each baseline with the engine on identical rounds. Report support, ties, issue lead time, thesis and direction. Score settlement-price error, interval coverage and probabilities only when genuinely issued for the settlement target.",
+    "monitoring": "Use the first adverse assessment and first warning per original round. Evaluate later witnessed crossings and the primary recovery scenario separately from final settlement. Missing continuous observations censor the no-return label. Compare the first SELL with holding and the first elevated-risk exit with holding at the same position quantity. Separate hypothetical quotes, held-position quotes and recorded net sales. Require identity, time, depth and cost evidence. No implied probability from unweighted paths.",
+    "modelSelection": "Descriptive frozen-incumbent evaluation. The folds advance in time with one full round purged between them. No model fitting, threshold selection or promotion from this development sample."
+  },
+  "priceReplays": {
+    "panels": [
+      {
+        "datasetId": "9723782996ded60b915fc67633e202c8edc58faa2b331721bcc3b24c45b92d7e",
+        "manifestSha256": "d7319fb32890e76cd6cd5b18c9869a40c9a704ac734b16c1a38691edbf051a76"
+      },
+      {
+        "datasetId": "89f1a33a84e8f24c7700b3e4743e0b5f74cd641a9e98c70e0c6ce4417d35c585",
+        "manifestSha256": "682f0df9626d29fba3a6453bf1c45d3e0da0f4d094ee50e72ca3110914dcb5aa"
+      }
+    ],
+    "direction": "Use the existing movement and price-path replays on both previously inspected BRTI panels. Compare the same eligible anchors with zero change and original momentum. Keep deadlines, outcome vintages, unresolved cases and concurrent horizons explicit.",
+    "boundaries": "At three-minute horizons and four-minute issue stride, take the first primary scenario per distinct boundary ID per recording. Freeze inclusion before reading the label, even if its first outcome is censored. Compare with the flat path on identical labels. Measure first touch and its time bounds, support bounce or resistance rejection by eligible close, closing break and false break followed by reclaim. Stratify by issued timeframe and recorded level strength when available.",
+    "geometryAndLatency": "Replay the existing causal geometry verifier. Time issuing, selection and chart option preparation on sequential archived cutoffs; report p50, p95 and worst latency and machine/runtime scope. Browser performance measurements use an isolated market replay."
+  },
+  "untouched": {
+    "start": "2026-12-03T00:00:00Z",
+    "endExclusive": "2026-12-04T00:00:00Z",
+    "outcomeCutoff": "2026-12-05T00:00:00Z",
+    "status": "reserved",
+    "policy": "Separate 96-round forward window. The development command cannot extract or score it. Lock the candidate implementation, baselines and evidence rules before enrollment to support a prospective comparison. Any later tuning needs fresh evidence. Keep the separate Phase 8A.2 journal sealed."
+  }
+}

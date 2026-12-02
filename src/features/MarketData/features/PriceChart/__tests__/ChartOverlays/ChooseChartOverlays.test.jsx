@@ -1,0 +1,242 @@
+import { useState } from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import ChartOverlayControls from '../../components/ChartOverlayControls';
+import {
+  defaultOverlayPreferences,
+  getChartOverlayIntervals,
+  getVisibleChartOverlays,
+} from '../../utils/chartOverlaySelection.utils';
+
+const startTime = Date.UTC(2026, 11, 1, 12);
+const minute = 60_000;
+const endTime = startTime + minute * 15;
+const makeRow = (id, kind, fields = {}) => ({
+  id,
+  kind,
+  entityId: id,
+  groupId: id,
+  family: 'structure',
+  label: id,
+  basis: 'observed',
+  state: 'confirmed',
+  relevance: 'context',
+  detectedAt: startTime,
+  availableAt: startTime,
+  intervalSeconds: 60,
+  geometry: { type: 'point', points: [{ time: startTime + minute, price: 80_000 }] },
+  explanation: 'The detector recorded two equal highs.',
+  ...fields,
+});
+const select = (fields) =>
+  getVisibleChartOverlays({ startTime, endTime, candleMinutes: 1, ...fields });
+const chosenIds = (fields) => select(fields).map((row) => row.id);
+
+it('keeps recent swings bounded while reserving both level roles, priority evidence, and a selected swing', () => {
+  const swings = Array.from({ length: 3000 }, (_, index) =>
+    makeRow('swing' + index, 'swing-marker', {
+      geometry: { type: 'point', points: [{ time: startTime + index * 250, price: 80_000 }] },
+    }),
+  );
+  const marketRows = [
+    ...swings,
+    makeRow('upper', 'price-zone', { evidence: { currentRole: 'resistance' } }),
+    makeRow('lower', 'price-zone', { evidence: { currentRole: 'support' } }),
+    makeRow('primary lower', 'price-zone', {
+      intervalSeconds: 300,
+      relevance: 'supporting',
+      evidence: { currentRole: 'support' },
+    }),
+  ];
+  const ids = chosenIds({ marketRows });
+  expect(ids).toHaveLength(5);
+  expect(ids).toEqual(
+    expect.arrayContaining(['swing2999', 'swing2998', 'swing2997', 'upper', 'primary lower']),
+  );
+  expect(chosenIds({ marketRows, selectedId: 'swing0' })).toContain('swing0');
+  expect(chosenIds({ marketRows, preferences: { timeframe: '60' } })).toContain('lower');
+  expect(getChartOverlayIntervals(marketRows, [])).toEqual([60, 300]);
+});
+
+it('preserves an original call and actual fill, checks issue clocks, and bounds future horizon marks', () => {
+  const path = (id, at, availableAt) =>
+    makeRow(id, 'forecast-endpoint', {
+      family: 'forecast',
+      basis: 'projected',
+      availableAt,
+      geometry: { type: 'point', points: [{ time: at, price: 83_000 }] },
+    });
+  const marketRows = [
+    path('issued', endTime + minute, endTime),
+    path('future evidence', endTime + minute, endTime + minute),
+    path('weekly horizon', endTime + 7 * 86400_000, endTime),
+  ];
+  const event = (id, kind, at) =>
+    makeRow(id, kind, {
+      family: 'round',
+      intervalSeconds: null,
+      detectedAt: at,
+      availableAt: at,
+      geometry: { type: 'time-marker', points: [{ time: at }] },
+    });
+  const roundRows = [
+    event('call', 'round-opening', startTime - minute),
+    event('fill', 'entry-fill', startTime),
+    event('official result', 'official-settlement', endTime + minute),
+  ];
+  expect(chosenIds({ marketRows, roundRows }).sort()).toEqual(['call', 'fill', 'issued']);
+  expect(
+    chosenIds({ roundRows, asOf: endTime + minute, preferences: { timeframe: '300' } }).sort(),
+  ).toEqual(['call', 'fill', 'official result']);
+});
+
+it('matches the indicator panel to its exact bar duration and keeps price evidence when the pane is hidden', () => {
+  const divergence = (id, panel, intervalSeconds) =>
+    makeRow(id, 'divergence-line', {
+      family: 'pattern',
+      intervalSeconds,
+      geometry: {
+        panel,
+        type: 'line',
+        points: [
+          { time: startTime, value: 10 },
+          { time: endTime, value: 20 },
+        ],
+      },
+    });
+  const marketRows = [
+    divergence('price', 'price', 60),
+    divergence('matching RSI', 'rsi', 60),
+    divergence('other RSI', 'rsi', 300),
+  ];
+  expect(chosenIds({ marketRows })).toEqual(['price']);
+  expect(chosenIds({ marketRows, showRsi: true }).sort()).toEqual(['matching RSI', 'price']);
+  expect(chosenIds({ marketRows, showRsi: true, candleMinutes: 5 }).sort()).toEqual([
+    'other RSI',
+    'price',
+  ]);
+});
+
+const formation = makeRow('Double top pivots', 'pattern-anchors', {
+  family: 'pattern',
+  direction: 'bearish',
+  relevance: 'primary',
+  state: 'formed',
+  evidence: {
+    supporting: ['equal-highs'],
+    contradicting: ['rising-volume'],
+    reliability: 'unvalidated',
+    anchors: [{ id: 'high', time: startTime, kind: 'high', price: 80_010 }],
+    pivots: [{ id: 'high', role: 'first extreme', status: 'confirmed' }],
+  },
+  invalidation: 'A close above the upper edge opposes the formation.',
+});
+const marketRows = [
+  formation,
+  makeRow('neckline', 'pattern-boundary', {
+    ...formation,
+    id: 'neckline',
+    kind: 'pattern-boundary',
+    part: 'lower',
+    label: 'Double top neckline',
+    evidence: { breakoutDirection: 'bearish', confirmsOnEligibleCross: true },
+  }),
+  makeRow('objective', 'price-objective', {
+    ...formation,
+    id: 'objective',
+    kind: 'price-objective',
+    label: 'Double top bearish objective',
+    evidence: {},
+    geometry: { type: 'point', points: [{ time: startTime, price: 79_000 }] },
+  }),
+  makeRow('older formation', 'pattern-event', {
+    family: 'pattern',
+    state: 'expired',
+    intervalSeconds: 300,
+  }),
+];
+
+const Controls = () => {
+  const [preferences, setPreferences] = useState(defaultOverlayPreferences);
+  const [selectedId, onSelect] = useState(null);
+  return (
+    <ChartOverlayControls
+      marketRows={marketRows}
+      visibleRows={select({ marketRows, preferences, selectedId })}
+      intervals={getChartOverlayIntervals(marketRows)}
+      preferences={preferences}
+      onPreferencesChange={setPreferences}
+      selectedId={selectedId}
+      onSelect={onSelect}
+    />
+  );
+};
+
+it('inspects formation evidence, conditions, objectives and pivots from the keyboard-accessible picker', () => {
+  render(<Controls />);
+  const inspect = screen.getByRole('combobox', { name: 'Inspect a chart marking' });
+  fireEvent.change(inspect, { target: { value: formation.id } });
+  const details = within(screen.getByRole('region', { name: 'Selected chart marking' }));
+  expect(details.getByRole('heading', { name: 'Double top pivots' })).toBeVisible();
+  for (const text of [
+    'equal highs',
+    'rising volume',
+    'unvalidated',
+    'bearish $79,000.00',
+    'A close above the upper edge opposes the formation.',
+    'An eligible close below the fitted boundary would confirm the formation. Its last measured level was $80,000.00.',
+  ]) {
+    expect(details.getByText(text)).toBeVisible();
+  }
+  fireEvent.click(details.getByText('Detector anchors (1)'));
+  expect(details.getByText(/first extreme · confirmed · \$80,010/)).toBeVisible();
+  fireEvent.click(details.getByRole('button', { name: 'Close marking details' }));
+  expect(inspect).toHaveFocus();
+  expect(screen.queryByRole('region', { name: 'Selected chart marking' })).toBeNull();
+});
+
+it('offers all ten overlay toggles and lets a user show only completed formations on a selected timeframe', () => {
+  render(<Controls />);
+  fireEvent.click(screen.getByText('Overlay settings'));
+  expect(screen.getAllByRole('checkbox')).toHaveLength(10);
+  fireEvent.click(screen.getByLabelText('Chart patterns'));
+  expect(
+    screen.getByText('No markings match this timeframe and the enabled overlays.'),
+  ).toBeVisible();
+  fireEvent.click(screen.getByLabelText('Historical or completed patterns'));
+  expect(screen.getByText('1 chart marking')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Evidence timeframe'), { target: { value: '60' } });
+  expect(screen.queryByRole('combobox', { name: 'Inspect a chart marking' })).toBeNull();
+  fireEvent.change(screen.getByLabelText('Evidence timeframe'), { target: { value: '300' } });
+  expect(screen.getByRole('option', { name: /older formation/ })).toBeInTheDocument();
+});
+
+it('holds a selected forecast across live issue replacement and clears it when its layer is hidden', () => {
+  const issue = makeRow('original price estimate', 'forecast-endpoint', {
+    family: 'forecast',
+    basis: 'projected',
+    explanation: 'Original forecast evidence.',
+  });
+  const next = {
+    ...issue,
+    id: 'latest price estimate',
+    label: 'New estimate',
+    detectedAt: startTime + minute,
+  };
+  const selectIssue = jest.fn();
+  const props = {
+    preferences: defaultOverlayPreferences,
+    onPreferencesChange: jest.fn(),
+    onSelect: selectIssue,
+    selectedId: issue.id,
+  };
+  const { rerender } = render(<ChartOverlayControls {...props} visibleRows={[issue]} />);
+  rerender(<ChartOverlayControls {...props} visibleRows={[next]} />);
+  expect(screen.getByText(/Inspecting a previous forecast issued/)).toBeVisible();
+  expect(screen.getByText('Original forecast evidence.')).toBeVisible();
+  expect(screen.getByRole('combobox', { name: 'Inspect a chart marking' })).toHaveValue(issue.id);
+  fireEvent.click(screen.getByText('Overlay settings'));
+  fireEvent.click(screen.getByLabelText('Forecast paths'));
+  expect(selectIssue).toHaveBeenCalledWith(null);
+  rerender(<ChartOverlayControls {...props} selectedId={null} visibleRows={[next]} />);
+  expect(screen.queryByRole('region', { name: 'Selected chart marking' })).toBeNull();
+});

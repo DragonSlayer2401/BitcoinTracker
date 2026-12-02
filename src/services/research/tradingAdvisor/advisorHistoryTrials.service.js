@@ -1,3 +1,4 @@
+import { chartTradingModelVersion } from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
 import 'server-only';
 import { createHash } from 'node:crypto';
 import {
@@ -13,6 +14,7 @@ export function createAdvisorHistoryTrialService({
   policy,
   now = Date.now,
   provider,
+  allowInference = true,
   configuration = getAdvisorLanguageModelConfiguration(),
 }) {
   const model =
@@ -39,7 +41,9 @@ export function createAdvisorHistoryTrialService({
     return registration;
   }
   function launch(state) {
+    if (!allowInference) return;
     const request = state.strategies['language-model'].pendingRequest;
+    if (request?.evidence?.forecastVersion !== chartTradingModelVersion) return;
     if (stopped || running || !model.configuration.enabled || !request || request.result) return;
     running = (async () => {
       // Budget reservation is durable and global. A restart never retries the same paid

@@ -1,4 +1,10 @@
 import { formatDateTime, formatPrice } from '@/utils/format.utils';
+import {
+  getDrawableEngineAnnotations,
+  getEngineAnnotationSeries,
+  getEngineAxisEnd,
+  getVisibleEngineAnnotations,
+} from './engineAnnotationSeries.utils';
 
 const MINUTE = 60_000;
 const GREEN = '#4de6a2';
@@ -197,12 +203,6 @@ export function formatChartTooltip(parameters) {
       `${formatDateTime(average.data.value[0])}<br/>Observed final-minute average<br/><strong>${formatPrice(average.data.value[1])} USD</strong><br/>${average.data.sampleCount}/60 samples${average.data.sampleCount < 60 ? ' · Incomplete' : ''}<br/>Not the official settlement result`,
     );
   }
-  const interval = entries.find((entry) => entry.seriesId === 'model-range');
-  if (interval) {
-    sections.push(
-      `${formatDateTime(interval.data.value[0])}<br/>Live model 80% settlement-average range<br/><strong>${formatPrice(interval.data.lower)}–${formatPrice(interval.data.upper)} USD</strong><br/>Model estimate · no observed future price`,
-    );
-  }
   return sections.join('<br/><br/>');
 }
 
@@ -210,7 +210,6 @@ export function getPriceChartOption({
   readings,
   candles,
   view,
-  forecast,
   target,
   startTime,
   endTime,
@@ -222,6 +221,8 @@ export function getPriceChartOption({
   showRsi = false,
   showEma = false,
   annotations = [],
+  engineAnnotations = [],
+  selectedEngineId = null,
   isDrawing = false,
   candleMinutes = 1,
   comparisonTime = null,
@@ -234,24 +235,17 @@ export function getPriceChartOption({
   const sourceName = isCoinbase ? 'Coinbase BTC/USD' : 'BRTI';
   const settlementPoints = isCoinbase ? [] : (settlement?.points ?? []);
   const hasDeadline = Number.isFinite(deadline) && deadline > startTime;
-  const axisEndTime = hasDeadline ? Math.max(endTime, deadline) : endTime;
+  const indicatorPanes = [...(showMacd ? ['macd'] : []), ...(showRsi ? ['rsi'] : [])];
+  const panes = ['price', ...indicatorPanes];
+  const drawable = getDrawableEngineAnnotations(engineAnnotations, source, panes);
+  const axisEndTime = getEngineAxisEnd(
+    drawable,
+    hasDeadline ? Math.max(endTime, deadline) : endTime,
+  );
   const visibleRange = getChartZoomRange(zoomRange, startTime, axisEndTime);
+  const engine = getVisibleEngineAnnotations(drawable, visibleRange);
   const isZoomed = visibleRange.startTime > startTime || visibleRange.endTime < axisEndTime;
   const isVisibleTime = (time) => time >= visibleRange.startTime && time <= visibleRange.endTime;
-  const lowerBound = forecast?.kalshi?.settlementLowerBound;
-  const upperBound = forecast?.kalshi?.settlementUpperBound;
-  const hasModelInterval = Boolean(
-    !isCoinbase &&
-    forecast?.available &&
-    !forecast.learning?.applied &&
-    forecast.expiresAt === deadline &&
-    Number.isFinite(lowerBound) &&
-    Number.isFinite(upperBound) &&
-    lowerBound > 0 &&
-    upperBound >= lowerBound &&
-    hasDeadline &&
-    deadline > endTime,
-  );
   const hasTarget = Number.isFinite(target) && target > 0;
   const hasCurrentPrice =
     hasPricePoint(currentReading) &&
@@ -266,12 +260,12 @@ export function getPriceChartOption({
   const prices = readings
     .filter((reading) => isVisibleTime(reading.time))
     .map((reading) => reading.price);
+  for (const price of engine.price) prices.push(price);
   if (view === 'candles') {
     candles
       .filter((candle) => isVisibleTime(candle.time))
       .forEach((candle) => prices.push(candle.low, candle.high));
   }
-  if (hasModelInterval && isVisibleTime(deadline)) prices.push(lowerBound, upperBound);
   settlementPoints
     .filter((point) => isVisibleTime(point.time))
     .forEach((point) => prices.push(point.price));
@@ -294,7 +288,6 @@ export function getPriceChartOption({
     .filter((point) => Number.isFinite(point.time) && point.time <= endTime);
   const chartAnnotations = Array.isArray(annotations) ? annotations : [];
   const verticalMarks = getVerticalMarks(chartAnnotations, comparisonTime, hasDeadline, deadline);
-  const indicatorPanes = [...(showMacd ? ['macd'] : []), ...(showRsi ? ['rsi'] : [])];
   const { grid, indicatorPanels } = getChartLayout(chartHeight, indicatorPanes);
   const priceRange = maximum - minimum + padding * 2;
   const haveNearbyPriceLabels =
@@ -497,6 +490,7 @@ export function getPriceChartOption({
     .filter((point) => isVisibleTime(point.time))
     .flatMap((point) => [point.macd, point.signal, point.histogram])
     .filter(Number.isFinite);
+  for (const value of engine.macd) macdValues.push(value);
   const macdMinimum = Math.min(0, ...macdValues);
   const macdMaximum = Math.max(0, ...macdValues);
   const macdPadding = Math.max((macdMaximum - macdMinimum) * 0.12, 0.01);
@@ -639,8 +633,8 @@ export function getPriceChartOption({
       emphasis: { disabled: true },
     }));
   return {
-    hasModelInterval,
     hasTarget,
+    visibleEngineIds: new Set(engine.annotations.map((row) => row.id)),
     visibleRange,
     isZoomed,
     axisEndTime,
@@ -713,28 +707,9 @@ export function getPriceChartOption({
               },
             ]
           : []),
-        ...(hasModelInterval
-          ? [
-              {
-                id: 'model-range',
-                name: '80% settlement-average range',
-                type: 'line',
-                // The model predicts one settlement average; it does not supply a future price path.
-                data: [lowerBound, upperBound].map((bound) => ({
-                  value: [deadline, bound],
-                  lower: lowerBound,
-                  upper: upperBound,
-                })),
-                showSymbol: true,
-                symbol: 'rect',
-                symbolSize: [10, 2],
-                lineStyle: { color: '#f0c577', width: 4 },
-                itemStyle: { color: '#f0c577' },
-              },
-            ]
-          : []),
         ...indicatorSeries,
         ...annotationSeries,
+        ...getEngineAnnotationSeries(engine.annotations, panes, selectedEngineId, isDrawing),
       ],
     },
   };

@@ -1,7 +1,8 @@
 const money = (value) => Math.round(value * 1e6) / 1e6;
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 const timestamp = (value) => Number.isSafeInteger(value) && value > 0;
-const researchPolicySuffix = '-research-one-contract-v1';
+const archivedResearchSuffix = '-research-one-contract-v1';
+const researchPolicySuffix = '-chart-settlement-one-contract-v1';
 
 export const ADVISOR_STRATEGIES = Object.freeze([
   'standard',
@@ -86,21 +87,20 @@ export function createTradingAdvisorPolicy({
 /** Recognize only the published risk profiles and one-change experiment variants. */
 export function isAdvisorV2Policy(policy) {
   const hasResearchSizing = policy?.maxEntryContracts !== undefined;
+  const suffix = [researchPolicySuffix, archivedResearchSuffix].find((item) =>
+    policy?.id?.endsWith(item),
+  );
   if (
     hasResearchSizing &&
-    (policy.maxEntryContracts !== 1 ||
-      typeof policy.id !== 'string' ||
-      !policy.id.endsWith(researchPolicySuffix))
+    (policy.maxEntryContracts !== 1 || typeof policy.id !== 'string' || !suffix)
   )
     return false;
-  const originalId = hasResearchSizing
-    ? policy.id.slice(0, -researchPolicySuffix.length)
-    : policy?.id;
+  const originalId = hasResearchSizing ? policy.id.slice(0, -suffix.length) : policy?.id;
   if (
     policy?.version !== 2 ||
     typeof originalId !== 'string' ||
     !/^kalshi-advisor-v2(?:-[a-z0-9][a-z0-9-]{0,79})?$/.test(originalId) ||
-    (!hasResearchSizing && originalId.endsWith(researchPolicySuffix))
+    (!hasResearchSizing && suffix)
   )
     return false;
   try {
@@ -128,12 +128,12 @@ export function isAdvisorV2Policy(policy) {
 }
 
 /** A new prospective trial identity changes entry size without resetting the original account. */
-export function createAdvisorResearchPolicy(policy) {
+export function createAdvisorResearchPolicy(policy, { archived = false } = {}) {
   if (!isAdvisorV2Policy(policy)) throw new Error('Research requires a valid V2 adviser policy.');
   if (policy.maxEntryContracts === 1) return policy;
   return Object.freeze({
     ...policy,
-    id: `${policy.id}${researchPolicySuffix}`,
+    id: `${policy.id}${archived ? archivedResearchSuffix : researchPolicySuffix}`,
     maxEntryContracts: 1,
   });
 }

@@ -1,106 +1,71 @@
 import 'server-only';
-import { runResearchSchemaStatements } from './research.connection';
-import { KALSHI_RESEARCH_MIGRATION, migrateResearchToKalshi } from './research.migration';
-import { ResearchDataError } from './research.validation';
+import { getResearchWriteTransaction } from './research.connection';
+import { ResearchDataError } from './researchDataError';
 
+// The chart recorder keeps its evidence separate from the historical forecast archive.
 const schemaStatements = [
-  `CREATE TABLE IF NOT EXISTS research_migrations (
-    migration_id TEXT PRIMARY KEY,
-    applied_at INTEGER NOT NULL,
-    details TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS evidence_events (
+  `CREATE TABLE IF NOT EXISTS chart_evidence_events (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id TEXT NOT NULL UNIQUE,
-    forecast_id TEXT NOT NULL,
+    event TEXT NOT NULL CHECK(event IN ('forecast','outcome')),
     recorded_at INTEGER NOT NULL,
     content_hash TEXT NOT NULL,
     payload TEXT NOT NULL
   )`,
-  'CREATE INDEX IF NOT EXISTS evidence_forecast ON evidence_events(forecast_id)',
-  'CREATE INDEX IF NOT EXISTS evidence_recorded_at ON evidence_events(recorded_at)',
-  `CREATE TABLE IF NOT EXISTS research_input_snapshots (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    snapshot_id TEXT NOT NULL UNIQUE,
-    forecast_id TEXT NOT NULL,
-    captured_at INTEGER NOT NULL,
-    content_hash TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    FOREIGN KEY(snapshot_id) REFERENCES evidence_events(event_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS research_forward_labels (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    label_id TEXT NOT NULL UNIQUE,
-    snapshot_id TEXT NOT NULL,
-    recorded_at INTEGER NOT NULL,
-    content_hash TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    FOREIGN KEY(snapshot_id) REFERENCES research_input_snapshots(snapshot_id)
-  )`,
-  'CREATE INDEX IF NOT EXISTS research_labels_snapshot ON research_forward_labels(snapshot_id)',
-  'CREATE INDEX IF NOT EXISTS research_labels_recorded_at ON research_forward_labels(recorded_at)',
-  "CREATE INDEX IF NOT EXISTS evidence_event_kind ON evidence_events(json_extract(payload, '$.event'), sequence)",
-  `CREATE TABLE IF NOT EXISTS forecast_snapshots (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    snapshot_id TEXT NOT NULL UNIQUE,
-    forecast_id TEXT NOT NULL,
-    state TEXT NOT NULL,
-    state_rank INTEGER NOT NULL,
-    created_at INTEGER NOT NULL,
-    content_hash TEXT NOT NULL,
-    payload TEXT NOT NULL
-  )`,
-  'CREATE INDEX IF NOT EXISTS forecast_identity ON forecast_snapshots(forecast_id)',
-  `CREATE TABLE IF NOT EXISTS model_artifacts (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    model_id TEXT NOT NULL UNIQUE,
-    saved_at INTEGER NOT NULL,
-    content_hash TEXT NOT NULL,
-    payload TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS model_activations (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    model_id TEXT NOT NULL,
-    activated_at INTEGER NOT NULL,
-    evaluation TEXT NOT NULL,
-    FOREIGN KEY(model_id) REFERENCES model_artifacts(model_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS model_retirements (
-    model_id TEXT PRIMARY KEY,
-    retired_at INTEGER NOT NULL,
-    reason TEXT NOT NULL,
-    FOREIGN KEY(model_id) REFERENCES model_artifacts(model_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS research_leases (
-    lease_key TEXT PRIMARY KEY,
-    owner_id TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS challenger_trials (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    model_id TEXT NOT NULL UNIQUE,
-    started_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    FOREIGN KEY(model_id) REFERENCES model_artifacts(model_id)
-  )`,
+  'CREATE INDEX IF NOT EXISTS chart_evidence_recorded_at ON chart_evidence_events(recorded_at)',
   `CREATE TABLE IF NOT EXISTS collector_heartbeats (
     collector_id TEXT PRIMARY KEY,
     heartbeat_at INTEGER NOT NULL,
     payload TEXT NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS challenger_developments (
-    model_id TEXT PRIMARY KEY,
-    started_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    FOREIGN KEY(model_id) REFERENCES model_artifacts(model_id)
+  `CREATE TABLE IF NOT EXISTS round_openings (
+    round_key TEXT PRIMARY KEY,
+    issued_at INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL,
+    content_hash TEXT NOT NULL,
+    technical TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS round_opening_gaps (
+    round_key TEXT PRIMARY KEY,
+    recorded_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS round_opening_decisions (
+    round_key TEXT PRIMARY KEY REFERENCES round_openings(round_key),
+    issued_at INTEGER NOT NULL,
+    decision TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS round_opening_references (
+    round_key TEXT PRIMARY KEY REFERENCES round_opening_decisions(round_key),
+    starts_at INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    reference TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS round_opening_conflicts (
+    round_key TEXT NOT NULL REFERENCES round_openings(round_key),
+    kind TEXT NOT NULL CHECK (kind IN ('technical','reference')),
+    content_hash TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (round_key, kind, content_hash)
+  )`,
+  `CREATE TABLE IF NOT EXISTS round_opening_warmup (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    round_key TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    evidence TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS round_monitoring_assessments (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    round_key TEXT NOT NULL REFERENCES round_openings(round_key),
+    observed_at INTEGER NOT NULL,
+    issued_at INTEGER NOT NULL,
+    reconciled INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL,
+    UNIQUE (round_key, observed_at)
+  )`,
+  'CREATE INDEX IF NOT EXISTS round_monitoring_reconciled ON round_monitoring_assessments(round_key) WHERE reconciled=1',
 ];
 
-// Derive the readiness checks from the schema so new columns cannot be omitted.
 const requiredSchemaObjects = schemaStatements.map((statement) => {
   const [, type, name] = statement.match(/CREATE (TABLE|INDEX) IF NOT EXISTS ([a-z_]+)/);
   return {
@@ -111,8 +76,6 @@ const requiredSchemaObjects = schemaStatements.map((statement) => {
     ),
   };
 });
-const guardedTables = ['evidence_events', 'forecast_snapshots', 'model_artifacts'];
-
 async function hasInitializedSchema(client) {
   const schema = await client.execute(
     "SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
@@ -121,16 +84,7 @@ async function hasInitializedSchema(client) {
   const hasMissingObjects = requiredSchemaObjects.some(
     (item) => existingObjects.get(item.name) !== item.type,
   );
-  const hasMissingGuards = guardedTables.some(
-    (table) => existingObjects.get(`${table}_kalshi_only`) !== 'trigger',
-  );
-  if (hasMissingObjects || hasMissingGuards) return false;
-
-  const migration = await client.execute({
-    sql: 'SELECT migration_id FROM research_migrations WHERE migration_id = ?',
-    args: [KALSHI_RESEARCH_MIGRATION],
-  });
-  if (!migration.rows.length) return false;
+  if (hasMissingObjects) return false;
 
   for (const table of requiredSchemaObjects.filter((item) => item.type === 'table')) {
     const result = await client.execute(`PRAGMA table_info(${table.name})`);
@@ -140,16 +94,46 @@ async function hasInitializedSchema(client) {
   return true;
 }
 
-export async function initializeResearchSchema(client) {
+const upgradeRoundMonitoring = async (transaction) => {
+  const { rows } = await transaction.execute('PRAGMA table_info(round_monitoring_assessments)');
+  const columns = new Set(rows.map((column) => column.name));
+  if (!columns.has('settled') || columns.has('reconciled')) return;
+
+  await transaction.execute(
+    'ALTER TABLE round_monitoring_assessments ADD COLUMN reconciled INTEGER NOT NULL DEFAULT 0',
+  );
+  // Older assessments marked every exchange outcome as settled, even when a position
+  // or its account evidence was still pending. Keep those rounds in the settlement queue.
+  await transaction.execute(`UPDATE round_monitoring_assessments SET reconciled=1
+    WHERE settled=1 AND CASE WHEN json_valid(payload) THEN
+      json_type(payload, '$.outcome')='object'
+      AND json_type(payload, '$.positions')='array'
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(payload, '$.positions') AS position
+        WHERE json_extract(payload, position.fullkey || '.evidenceStatus') IS NOT 'available'
+          OR COALESCE(json_extract(payload, position.fullkey || '.holdingStatus'), 'pending')
+            IN ('held', 'pending')
+      ) END`);
+};
+
+export const initializeResearchSchema = async (client) => {
   // A current archive remains readable while a database viewer holds a write lock.
   if (await hasInitializedSchema(client)) return;
 
-  await runResearchSchemaStatements(client, schemaStatements);
-  await migrateResearchToKalshi(client);
-  if (!(await hasInitializedSchema(client))) {
-    throw new ResearchDataError(
-      'Research storage has an incomplete schema. Existing data is retained; restore the missing schema objects before recording more evidence.',
-      503,
-    );
+  // An independent web or collector process may have upgraded the same database
+  // since the initial read. Inspect the legacy columns only after acquiring the write lock.
+  const transaction = await getResearchWriteTransaction(client);
+  try {
+    await upgradeRoundMonitoring(transaction);
+    await transaction.batch(schemaStatements);
+    if (!(await hasInitializedSchema(transaction))) {
+      throw new ResearchDataError(
+        'Research storage has an incomplete schema. Existing data is retained; restore the missing schema objects before recording more evidence.',
+        503,
+      );
+    }
+    await transaction.commit();
+  } finally {
+    transaction.close();
   }
-}
+};

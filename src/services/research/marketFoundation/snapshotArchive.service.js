@@ -12,6 +12,22 @@ const clock = (eventAt, receivedAt, capturedAt) =>
   eventAt <= receivedAt &&
   receivedAt <= capturedAt;
 
+/** A current chart database can exist without either historical snapshot table. */
+export const getSnapshotArchiveSequence = (database, asOf = Number.MAX_SAFE_INTEGER) => {
+  if (!database) return null;
+  const { count } = database
+    .prepare(
+      "SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name IN ('research_input_snapshots', 'evidence_events')",
+    )
+    .get();
+  if (count !== 2) return null;
+  return (
+    database
+      .prepare('SELECT MAX(sequence) AS seq FROM evidence_events WHERE recorded_at <= ?')
+      .get(asOf).seq ?? 0
+  );
+};
+
 /** Project only individually attributable fields; the surrounding contract snapshot never becomes market input. */
 export const readSnapshotArchive = ({
   database,
@@ -91,10 +107,19 @@ export const readSnapshotArchive = ({
   };
   try {
     if (!database) db.exec('PRAGMA query_only=ON; BEGIN');
-    const latest =
-      db
-        .prepare('SELECT MAX(sequence) AS seq FROM evidence_events WHERE recorded_at <= ?')
-        .get(asOf).seq ?? 0;
+    const latest = getSnapshotArchiveSequence(db, asOf);
+    if (latest === null) {
+      return {
+        events: [],
+        source: {
+          sourceId: origin,
+          sourceKind: 'sqlite-input-snapshots',
+          status: 'missing',
+          reason: 'historical_snapshot_tables_absent',
+          recordCount: 0,
+        },
+      };
+    }
     const limit = Math.min(maxSequence ?? latest, latest);
     let recordCount = 0,
       rejected = 0;

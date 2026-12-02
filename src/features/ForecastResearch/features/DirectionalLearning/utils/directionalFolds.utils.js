@@ -34,6 +34,7 @@ const protectedUntil = (row) =>
       directionalSplitPolicy.maximumHorizonMs +
       directionalSplitPolicy.revisionWaitMs,
     Number.isSafeInteger(row.labelAvailableAt) ? row.labelAvailableAt : 0,
+    row.exposureEndAt ?? 0,
   ) + directionalSplitPolicy.embargoMs;
 
 // Partition scheduled UTC blocks before reading labels or feature completeness.

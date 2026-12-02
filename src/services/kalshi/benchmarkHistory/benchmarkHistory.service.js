@@ -30,8 +30,8 @@ export function createBenchmarkHistoryService({
   const cache = new Map();
   const requests = new Map();
 
-  async function fetchHour(startsAt, credentialFingerprint) {
-    const key = `${credentialFingerprint}:${startsAt}`;
+  async function fetchHour(startsAt, credentialFingerprint, forStructure) {
+    const key = `${credentialFingerprint}:${startsAt}:${forStructure}`;
     const existing = cache.get(key);
     const cacheAge = now() - (existing?.receivedAt ?? 0);
     if (existing && cacheAge >= 0 && cacheAge < existing.ttl) return existing.result;
@@ -46,9 +46,17 @@ export function createBenchmarkHistoryService({
           timestamp: new Date(startsAt).toISOString(),
         });
         const response = await fetchResource(`/cfbenchmarks/history/values?${parameters}`);
-        const samples = parseBenchmarkHistoryHour(response, startsAt);
+        const receivedAt = now();
+        const samples = parseBenchmarkHistoryHour(
+          response,
+          startsAt,
+          forStructure ? receivedAt : null,
+        );
         result = {
           samples,
+          // An empty payload can mean the hour has not been published. It does
+          // not establish a replacement for a previously observed publication.
+          page: forStructure && response.data.payload.length ? { startsAt, receivedAt } : null,
           reason: samples.length ? null : 'Some historical BRTI data has not been published yet.',
           rateLimited: false,
         };
@@ -63,7 +71,12 @@ export function createBenchmarkHistoryService({
         cache.delete(key);
         cache.set(key, {
           receivedAt: now(),
-          ttl: result.samples.length ? SUCCESS_CACHE_MS : FAILURE_CACHE_MS,
+          ttl:
+            forStructure && result.samples.length === 3600
+              ? BENCHMARK_HISTORY_HOUR_MS
+              : result.samples.length
+                ? SUCCESS_CACHE_MS
+                : FAILURE_CACHE_MS,
           result,
         });
         while (cache.size > MAXIMUM_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
@@ -79,7 +92,7 @@ export function createBenchmarkHistoryService({
   }
 
   return {
-    async fetchBenchmarkHistory(options = {}) {
+    async fetchBenchmarkHistory(options = {}, forStructure = false) {
       const range = validateBenchmarkHistoryRange(options, now());
       const hourStarts = Array.from(
         { length: range.hours },
@@ -93,6 +106,7 @@ export function createBenchmarkHistoryService({
         available: false,
         reason,
         missingHours: hourStarts,
+        ...(forStructure && { pages: [] }),
       });
       if (!hasCredentials()) {
         return unavailable(
@@ -102,6 +116,7 @@ export function createBenchmarkHistoryService({
       const credentialFingerprint = getCredentialFingerprint();
       const samples = [];
       const missingHours = [];
+      const pages = [];
       let reason = null;
       let rateLimited = false;
       // Load fixed completed hours sequentially, reusing overlapping ranges.
@@ -116,7 +131,8 @@ export function createBenchmarkHistoryService({
           missingHours.push(startsAt);
           continue;
         }
-        const result = await fetchHour(startsAt, credentialFingerprint);
+        const result = await fetchHour(startsAt, credentialFingerprint, forStructure);
+        if (result.page) pages.push(result.page);
         if (result.samples.length) samples.push(...result.samples);
         else missingHours.push(startsAt);
         reason = result.reason ?? reason;
@@ -135,11 +151,12 @@ export function createBenchmarkHistoryService({
         available: samples.length > 0,
         reason,
         missingHours,
+        ...(forStructure && { pages }),
       };
     },
   };
 }
 
 const benchmarkHistoryService = createBenchmarkHistoryService();
-export const fetchBenchmarkHistory = (options) =>
-  benchmarkHistoryService.fetchBenchmarkHistory(options);
+export const fetchBenchmarkHistory = (options, forStructure = false) =>
+  benchmarkHistoryService.fetchBenchmarkHistory(options, forStructure);

@@ -2,9 +2,9 @@ import '@/theme.scss';
 import StoreProvider from '@/state/StoreProvider';
 
 export const metadata = {
-  title: 'Kalshi Bitcoin Adviser | Paper Trading',
+  title: 'Bitcoin Tracker | Kalshi Forecasts',
   description:
-    'Internal Kalshi Bitcoin adviser with a simulated account, estimated trading decisions, live BRTI charts, and separate forecast research.',
+    'Live Bitcoin price forecasts, technical evidence and Kalshi settlement estimates for 15-minute contracts.',
   robots: { index: false, follow: false },
 };
 

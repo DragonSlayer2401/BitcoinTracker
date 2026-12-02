@@ -241,6 +241,7 @@ function execute(state, strategy, intent, book, at) {
       if (position) {
         position.entryRationale = intent.candidatePlan?.rationale ?? intent.reason;
         position.entryProbability = intent.probability;
+        position.entryForecastVersion = intent.forecastSource?.version ?? null;
         position.entryThesis = intent.candidatePlan?.thesis ?? null;
       }
     }

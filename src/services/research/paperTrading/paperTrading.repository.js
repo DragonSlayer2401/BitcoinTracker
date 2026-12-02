@@ -235,6 +235,8 @@ export function createPaperTradingRepository({ client, now = Date.now }) {
       });
       const duplicate = checkDuplicate(existing.rows[0], entry);
       if (duplicate) return duplicate;
+      if (entry.value.version !== 'paper-decision-v3')
+        reject('New paper decisions require a current chart forecast or an explicit skip.');
       const state = await readStateFrom(transaction, entry.value.policyId);
       const checkedAt = now();
       if (!state.policy)
@@ -319,6 +321,8 @@ export function createPaperTradingRepository({ client, now = Date.now }) {
       });
       const execution = parseStored(executionRows.rows[0]);
       const settlement = entry.value.kind === 'settlement';
+      if (!settlement && entry.value.version !== 'paper-execution-v3')
+        reject('New executions require current chart-source checks.');
       if (
         entry.value.id !== `${decision.id}:${settlement ? 'settlement' : 'execution'}` ||
         (settlement

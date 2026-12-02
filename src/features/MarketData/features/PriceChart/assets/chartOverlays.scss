@@ -1,0 +1,107 @@
+.bitcoin-tracker .chart-overlays {
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border-block-start: 1px solid var(--tracker-border);
+  font-size: 0.875rem;
+
+  select,
+  button {
+    min-height: 2rem;
+    max-width: 100%;
+    color: inherit;
+    background: var(--tracker-panel);
+    border: 1px solid var(--tracker-border);
+    border-radius: 0.25rem;
+    padding: 0.2rem 0.45rem;
+  }
+
+  summary {
+    cursor: pointer;
+    padding-block: 0.25rem;
+    width: fit-content;
+  }
+
+  :is(button, select, summary, input):focus-visible {
+    outline: 2px solid var(--tracker-green);
+    outline-offset: 2px;
+  }
+
+  .chart-overlays-bar,
+  .chart-overlays-timeframe,
+  .chart-mark-details-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem 1rem;
+  }
+
+  .chart-overlays-bar select {
+    flex: 0 1 26rem;
+    min-width: 0;
+  }
+
+  .chart-overlays-settings {
+    margin-block-start: 0.15rem;
+  }
+
+  .chart-overlays-empty {
+    color: var(--tracker-muted);
+    margin: 0.25rem 0 0;
+  }
+
+  .chart-overlays-timeframe {
+    margin-block: 0.35rem;
+  }
+
+  fieldset {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: 0.25rem 0.7rem;
+    border: 0;
+    padding: 0;
+    margin: 0;
+
+    label {
+      min-height: 1.75rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      cursor: pointer;
+    }
+
+    input {
+      accent-color: var(--tracker-green);
+    }
+  }
+
+  .chart-mark-details {
+    margin-block-start: 0.5rem;
+    border-block-start: 1px solid var(--tracker-border);
+    padding-block-start: 0.5rem;
+    overflow-wrap: anywhere;
+
+    h4 {
+      margin: 0;
+      font-size: 1rem;
+    }
+
+    p {
+      margin-block: 0.35rem;
+    }
+
+    dl {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+      gap: 0.5rem 1rem;
+      margin: 0;
+    }
+
+    dt {
+      color: var(--tracker-muted);
+    }
+
+    dd {
+      margin: 0;
+    }
+  }
+}

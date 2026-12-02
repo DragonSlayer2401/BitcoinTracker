@@ -1,6 +1,6 @@
 import { Alert, Button } from 'react-bootstrap';
 import AdvisorSellLimit from './AdvisorSellLimit';
-import { formatPercent, formatTime } from '@/utils/format.utils';
+import { formatTime } from '@/utils/format.utils';
 import {
   formatAdvisorMoney,
   formatAdvisorQuantity,
@@ -77,6 +77,12 @@ export default function AdvisorAction({
                 : 'Awaiting data'}
         </span>
       </div>
+      {advice?.forecastSource?.chartMode && (
+        <p className="small text-secondary mb-2">
+          Chart settlement ({advice.forecastSource.chartMode},{' '}
+          {advice.forecastSource.calibrationStatus})
+        </p>
+      )}
       {source && (
         <div className="small mb-2" aria-label="Assessment source">
           <strong>
@@ -257,10 +263,6 @@ export default function AdvisorAction({
             {action !== 'hold' && (
               <ActionMetric label="Estimated fees" value={formatAdvisorMoney(advice.quotedFee)} />
             )}
-            <ActionMetric
-              label="Model estimate of a win"
-              value={formatPercent(advice.probability)}
-            />
           </dl>
           {action === 'sell' && (
             <p className="small text-secondary mb-2">
@@ -296,9 +298,9 @@ export default function AdvisorAction({
           </p>
         )}
         <p className="text-secondary mb-0">
-          Probabilities and expected profit are estimates. Simulated liquidity, fees and slippage
-          can differ from real fills. Realized P&amp;L excludes changes in open positions. No
-          profitable live strategy has been validated.
+          Expected profit is an estimate. Simulated liquidity, fees and slippage can differ from
+          real fills. Realized P&amp;L excludes changes in open positions. No profitable live
+          strategy has been validated.
         </p>
       </details>
       <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 small text-secondary mt-auto pt-3">

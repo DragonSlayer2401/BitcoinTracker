@@ -1,6 +1,37 @@
 .bitcoin-tracker .market-chart.trading-chart {
   min-height: 0;
 
+  .chart-context-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 14px;
+    margin: 4px 0;
+    color: var(--tracker-muted);
+    font-size: 12px;
+
+    label {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      max-width: 100%;
+    }
+
+    select {
+      max-width: 100%;
+      width: auto;
+      background-color: var(--tracker-panel);
+      color: inherit;
+      border: 1px solid var(--tracker-border);
+      border-radius: 4px;
+      font: inherit;
+      padding: 3px 6px;
+      appearance: auto;
+      background-image: none;
+    }
+  }
+
   .chart-header .chart-expand-button {
     font-size: 19px;
     line-height: 1;
@@ -193,6 +224,9 @@
   .legend-area.settlement {
     background: rgba(128, 199, 255, 0.2);
   }
+  .legend-line.projected {
+    border-top: 2px dashed #83d5ff;
+  }
   .settlement-average-label {
     color: #80c7ff;
   }
@@ -201,8 +235,13 @@
   }
 
   &.expanded-chart {
-    height: 100%;
+    flex: 1 0 auto;
+    min-height: 100%;
     padding-top: 0;
+    // The modal scrolls when an explanation or settings need more room.
+    figure {
+      min-height: min-content;
+    }
     .price-chart-frame {
       flex: 1;
       min-height: 340px;
@@ -269,8 +308,8 @@
   padding: 0 !important;
 }
 
-// The Coinbase chart owns the main workstation panel, including at shorter desktop heights.
-.bitcoin-tracker .market-chart.trading-chart.coinbase-price-chart:not(.expanded-chart) {
+// Both price sources use the full workstation plot, including on shorter desktops.
+.bitcoin-tracker .market-panel > .market-chart.trading-chart:not(.expanded-chart) {
   flex: 1 1 auto;
   height: auto;
   min-height: 0;

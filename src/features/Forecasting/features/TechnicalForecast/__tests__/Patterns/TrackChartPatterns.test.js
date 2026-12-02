@@ -279,3 +279,148 @@ it('isolates contract fields, missing bars and stream identities and rejects out
   expect(seen.formations.find(({ id }) => id === closed.id).state).toBe('formed');
   expect(JSON.stringify(missing)).not.toContain('unrelated');
 });
+
+it.each([false, true])(
+  'distinguishes an issued breakout from objective completion (mirror %s)',
+  (reflected) => {
+    const path = [...rectangle, [118, 135, 115, 123], point(125), [125, 132, 123, 127], point(118)];
+    const source = candles(reflected ? path.map(mirror) : path);
+    const replay = createMarketReplay({ observations: source, provenance });
+    const tracker = createChartPatternTracker(series, { persistent: true });
+    const outputs = source.map(({ endAt }) => tracker.observe(replay.asOf(endAt)));
+    const get = (index) => seedOf(outputs[index], 'rectangle-continuation', source[4].startAt);
+    expect(get(21).state).toBe('formed');
+    // The first wick could have reached the objective before the breakout close.
+    expect(get(22).state).toBe('confirmed');
+    expect(get(23).state).toBe('confirmed');
+    expect(get(24)).toMatchObject({
+      state: 'completed',
+      id: get(21).id,
+      original: get(15).original,
+      updatedAt: source[24].endAt,
+    });
+    expect(get(24).transitions.at(-1)).toMatchObject({
+      reason: 'confirmed_objective_reached',
+      objectives: get(22).objectives,
+    });
+    expect(get(25)).toBeUndefined();
+    expect(tracker.records().find((item) => item.id === get(21).id).state).toBe('completed');
+  },
+);
+
+it('retains overlapping rectangle pivots and causal versions across a moving window and restart', () => {
+  const path = Array.from({ length: 29 }, (_, i) =>
+    i < rectangle.length ? rectangle[i] : point(110 + (10 * Math.abs(((i - 4) % 6) - 3)) / 3),
+  );
+  const source = candles(path);
+  const replay = createMarketReplay({ observations: source, provenance, lookbackMs: 22 * minute });
+  const tracker = createChartPatternTracker(series, { persistent: true });
+  let restored;
+  let formed;
+  for (const [index, { endAt }] of source.entries()) {
+    const market = replay.asOf(endAt);
+    const current = tracker.observe(market);
+    if (restored) expect(restored.observe(market)).toEqual(current);
+    if (index === 21) {
+      formed = seedOf(current, 'rectangle', source[4].startAt);
+      expect(formed.original.anchors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ time: source[4].startAt, kind: 'high', price: source[4].high }),
+        ]),
+      );
+      restored = createChartPatternTracker(series, {
+        persistent: true,
+        checkpoint: JSON.parse(JSON.stringify(tracker.checkpoint())),
+      });
+      expect(restored.records()).toEqual(tracker.records());
+    }
+    if (index === 26) {
+      const rectangles = current.formations.filter(
+        (item) => item.type === 'rectangle' && item.intervalSeconds === 60,
+      );
+      expect(rectangles).toHaveLength(1);
+      expect(rectangles[0]).toMatchObject({
+        id: formed.id,
+        anchorAt: formed.anchorAt,
+        state: 'formed',
+        original: formed.original,
+      });
+      expect(rectangles[0].version).toBeGreaterThan(formed.version);
+      expect(rectangles[0].anchors.some((anchor) => anchor.time > source[21].startAt)).toBe(true);
+    }
+  }
+  expect(restored.checkpoint()).toEqual(tracker.checkpoint());
+});
+
+it('rejects incompatible or corrupted checkpoints and prunes resolved candle occurrences', () => {
+  const source = candles(Array(58).fill([100, 104, 96, 100]));
+  const replay = createMarketReplay({ observations: source, provenance, lookbackMs: 20 * minute });
+  const tracker = createChartPatternTracker(series, { persistent: true });
+  let firstId;
+  for (const [index, { endAt }] of source.entries()) {
+    const output = tracker.observe(replay.asOf(endAt));
+    if (index === 5) firstId = seedOf(output, 'doji', source[5].startAt).id;
+  }
+  const checkpoint = tracker.checkpoint();
+  expect(checkpoint.records.some((record) => record.id === firstId)).toBe(false);
+  const minuteRecords = checkpoint.records.filter((record) => record.intervalSeconds === 60);
+  expect(minuteRecords.filter((record) => record.state === 'expired')).toHaveLength(32);
+  const restore = (saved) =>
+    createChartPatternTracker(series, { persistent: true, checkpoint: saved });
+  const broken = JSON.parse(JSON.stringify(checkpoint));
+  broken.records[0].original.anchors = [];
+  expect(() => restore(broken)).toThrow(/checkpoint/);
+  expect(() => restore({ ...checkpoint, cutoff: source[5].endAt })).toThrow(/checkpoint/);
+  const otherSource = createChartPatternTracker(undefined, { persistent: true, checkpoint });
+  expect(() => otherSource.observe(replay.asOf(source.at(-1).endAt + 1))).toThrow(
+    /same provenance, series and lookback/,
+  );
+});
+
+it('admits earlier warmup at its receipt and versions a surviving shape on a later correction', () => {
+  const source = candles(rectangle);
+  const cutoff = source.at(-1).endAt;
+  const rows = source.map((row, index) => (index < 2 ? { ...row, receivedAt: cutoff + 500 } : row));
+  const amended = {
+    ...source.at(-1),
+    id: 'revision',
+    revision: 2,
+    high: source.at(-1).high + 0.02,
+    receivedAt: cutoff + 800,
+    amendedAt: cutoff + 800,
+  };
+  const replay = createMarketReplay({ observations: [...rows, amended], provenance });
+  const tracker = createChartPatternTracker(series, { persistent: true });
+  const first = tracker.observe(replay.asOf(cutoff));
+  const doji = seedOf(first, 'doji', source.at(-1).startAt);
+  expect(doji).toBeDefined();
+  expect(seedOf(first, 'rectangle-continuation', source[4].startAt)).toBeUndefined();
+  const extended = tracker.observe(replay.asOf(cutoff + 500));
+  expect(extended.timeframes.find((frame) => frame.intervalSeconds === 60).revised).toBe(false);
+  expect(extended.formations.filter((pattern) => pattern.id === doji.id)).toHaveLength(1);
+  expect(seedOf(extended, 'rectangle-continuation', source[4].startAt).firstDetectedAt).toBe(
+    cutoff + 500,
+  );
+  const corrected = tracker.observe(replay.asOf(cutoff + 800));
+  const updated = corrected.formations.filter(
+    (pattern) =>
+      pattern.type === 'doji' &&
+      pattern.intervalSeconds === 60 &&
+      pattern.anchorAt === doji.anchorAt,
+  );
+  expect(updated).toHaveLength(1);
+  expect(updated[0]).toMatchObject({ id: doji.id, original: doji.original, state: 'formed' });
+  expect(updated[0].levels.upper).toBe(amended.high);
+  expect(updated[0].transitions.at(-1)).toMatchObject({
+    decisionAt: cutoff + 800,
+    reason: 'geometry_reobserved_after_revision',
+  });
+  expect(doji.levels.upper).toBe(source.at(-1).high);
+  const restored = createChartPatternTracker(series, {
+    persistent: true,
+    checkpoint: JSON.parse(JSON.stringify(tracker.checkpoint())),
+  });
+  expect(restored.observe(replay.asOf(cutoff + 1000))).toEqual(
+    tracker.observe(replay.asOf(cutoff + 1000)),
+  );
+});

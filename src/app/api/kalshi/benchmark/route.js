@@ -1,5 +1,6 @@
 import {
   fetchKalshiBenchmark,
+  getChartReferenceBatch,
   hasKalshiCredentials,
 } from '../../../../services/kalshi/kalshi.service';
 import { kalshiErrorResponse, kalshiResponse } from '../../../../services/kalshi/kalshi.http';
@@ -22,11 +23,17 @@ export async function GET(request) {
     }
   }
   try {
-    const raw = new URL(request.url).searchParams.get('expiresAt');
+    const params = new URL(request.url).searchParams;
+    const raw = params.get('expiresAt');
     if (raw !== null && !/^\d{13}$/.test(raw))
       throw new KalshiDataError('Invalid benchmark deadline.', 400);
+    const benchmark = await fetchKalshiBenchmark({
+      expiresAt: raw === null ? undefined : Number(raw),
+    });
     return kalshiResponse(
-      await fetchKalshiBenchmark({ expiresAt: raw === null ? undefined : Number(raw) }),
+      params.get('chartEvidence') === '1'
+        ? { ...benchmark, chartReferenceBatch: getChartReferenceBatch(benchmark) }
+        : benchmark,
     );
   } catch (error) {
     return kalshiErrorResponse(error);

@@ -1,3 +1,4 @@
+import { chartTradingModelVersion } from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
 import {
   formatAdvisorMoney,
   getAdvisorReason,
@@ -56,6 +57,7 @@ export function createAdvisorPlan(advice, previousPlan = null) {
   if (
     isAdvisorOperationalWait(advice) &&
     isMeaningfulAdvisorPlan(previousPlan) &&
+    previousPlan.advice?.forecastSource?.version === chartTradingModelVersion &&
     previousPlan.assessedAt <= advice.evaluatedAt
   )
     return previousPlan;
@@ -90,6 +92,7 @@ export function createAdvisorPlan(advice, previousPlan = null) {
     'expectedNetValue',
     'conservativeExpectedNetValue',
     'quotedFee',
+    'forecastSource',
     'probability',
     'expectedProceeds',
     'holdExpectedValue',
@@ -171,11 +174,17 @@ export const getAdvisorPlanState = ({
   const policyCompatibility = report?.policyCompatibility;
   const hasUnsupportedPolicy = policyCompatibility?.status === 'unsupported';
   const latest = report?.latestAdvice;
-  const plan =
+  const recordedPlan =
     report?.currentPlan?.version === 'advisor-plan-v1'
       ? report.currentPlan
       : createAdvisorPlan(latest);
-  const advice = plan?.advice ?? latest;
+  const plan =
+    recordedPlan?.advice?.forecastSource?.version === chartTradingModelVersion ||
+    recordedPlan?.action === 'unavailable'
+      ? recordedPlan
+      : null;
+  const advice =
+    plan?.advice ?? (latest?.forecastSource?.version === chartTradingModelVersion ? latest : null);
   const specificationProblem =
     getTradingSpecificationProblem(market) ||
     (advice?.contract ? getTradingSpecificationProblem(advice.contract) : null) ||
@@ -184,7 +193,7 @@ export const getAdvisorPlanState = ({
       !isTradingQuantityValid(advice.quantity, market))
       ? 'invalid_market_price_or_quantity'
       : null);
-  const sourceId = plan?.adviceId ?? latest?.id;
+  const sourceId = plan?.adviceId ?? advice?.id;
   const activity = report?.recentActivity?.find(
     (item) =>
       Boolean(sourceId) &&
@@ -234,7 +243,7 @@ export const getAdvisorPlanState = ({
       market,
       now,
     });
-  const reason = latest?.reason;
+  const reason = advice?.reason;
   const cooldown =
     ['loss_cooldown', 'reentry_cooldown'].includes(reason) ||
     (isTime(report?.cooldownUntil) && now < report.cooldownUntil);
@@ -293,7 +302,11 @@ export const getAdvisorPlanState = ({
   // A quote timeout is an execution boundary, not a change of strategy. Account
   // versions also advance on routine WAIT/HOLD writes, so only changed positions
   // or configuration invalidate the ongoing plan here. Exact versions still gate orders.
-  let lifecycle = hasUnsupportedPolicy ? 'unsupported-policy' : 'awaiting';
+  let lifecycle = hasUnsupportedPolicy
+    ? 'unsupported-policy'
+    : specificationProblem
+      ? 'unverified-market'
+      : 'awaiting';
   if (recorded && !hasUnsupportedPolicy) {
     if (market && !matching) lifecycle = 'changed-event';
     else if (now >= recorded.contract.expiresAt) lifecycle = 'closed';

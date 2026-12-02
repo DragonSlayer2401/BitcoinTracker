@@ -4,7 +4,7 @@ import Icon from '@/components/Icon';
 import ResearchData from '@/features/ForecastResearch/features/ResearchData/ResearchData';
 import KalshiModelRules from '@/features/Forecasting/features/LiveEstimates/components/KalshiModelRules';
 
-const Methodology = ({ evidenceWarning, researchStatus }) => {
+const Methodology = () => {
   const [showRules, setShowRules] = useState(false);
 
   return (
@@ -14,20 +14,16 @@ const Methodology = ({ evidenceWarning, researchStatus }) => {
         <h2 className="section-title mb-0">Model and data rules</h2>
       </div>
       <p className="small text-secondary mb-2">
-        Predicts the selected Kalshi event. Trade pressure and the final-minute average shape the
-        estimate. Accuracy remains unvalidated.
+        Price patterns and market structure drive the live Bitcoin outlook. The Kalshi estimate
+        projects the final-minute BRTI average from that outlook. Its probabilities are
+        uncalibrated.
       </p>
       <div className="d-flex flex-wrap gap-2 mt-auto">
         <Button size="sm" variant="outline-secondary" onClick={() => setShowRules(true)}>
           View model rules
         </Button>
-        <ResearchData warning={evidenceWarning} researchStatus={researchStatus} />
+        <ResearchData />
       </div>
-      {evidenceWarning && (
-        <span className="small text-warning mt-1" role="status">
-          Research needs attention · see Research data
-        </span>
-      )}
       <Modal
         show={showRules}
         onHide={() => setShowRules(false)}

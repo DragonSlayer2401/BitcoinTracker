@@ -1,128 +1,98 @@
 .bitcoin-tracker {
-  .forecast-result {
-    padding: 10px;
-    border: 1px solid #305f46;
-    border-radius: 8px;
-    background: linear-gradient(120deg, #1b3828, #17271f);
+  .chart-live-estimates {
+    display: grid;
+    gap: 0.7rem;
+    margin-top: 0.5rem;
+    min-width: 0;
 
-    &.below {
-      background: linear-gradient(120deg, #3b252b, #291d22);
-      border-color: #78434e;
-
-      .result-heading {
-        color: var(--tracker-red);
-      }
+    section {
+      min-width: 0;
     }
-    &.neutral,
-    &.unavailable {
-      background: linear-gradient(120deg, #1c2821, #17201d);
-      border-color: var(--tracker-border);
 
-      .result-heading {
-        color: #e7f0e9;
-      }
+    h3 {
+      margin: 0;
+      font-size: 0.95rem;
+      font-weight: 600;
+      line-height: 1.4;
     }
   }
 
-  .result-heading {
+  .chart-movement,
+  .chart-settlement {
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--tracker-border);
+  }
+
+  .chart-section-heading,
+  .chart-horizon {
     display: flex;
     align-items: center;
-    gap: 7px;
-    font-size: clamp(21px, 1.8vw, 26px);
-    line-height: 1.25;
-    letter-spacing: -0.7px;
-    font-weight: 500;
-    color: var(--tracker-green);
-
-    svg {
-      flex-shrink: 0;
-    }
-  }
-
-  .probability-labels > div {
-    display: flex;
-    align-items: baseline;
     flex-wrap: wrap;
-    max-width: 49%;
+    gap: 0.3rem 0.5rem;
   }
 
-  .probability-labels strong {
-    font-size: 23px;
-    font-weight: 500;
-    letter-spacing: -0.6px;
+  .chart-section-heading {
+    justify-content: space-between;
+  }
+
+  .chart-horizon {
+    font-size: 0.8rem;
+    select {
+      min-height: 1.75rem;
+      border: 1px solid var(--tracker-border);
+      border-radius: 0.3rem;
+      padding: 0.1rem 0.25rem;
+      background: #14221b;
+      color: inherit;
+    }
+  }
+
+  .chart-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1rem;
+    margin: 0.35rem 0;
     font-variant-numeric: tabular-nums;
-  }
-
-  .probability-track {
-    height: 7px;
-    flex-shrink: 0;
-    background: linear-gradient(90deg, #b94d61, #ff7a88);
-    border-radius: 8px;
-    overflow: hidden;
-
-    &.unavailable {
-      background: #33473b;
+    dt {
+      color: #b3c7b9;
+      font-size: 0.75rem;
+      font-weight: 400;
+    }
+    dd {
+      margin: 0;
+      font-size: 0.875rem;
     }
   }
 
-  .probability-above {
-    height: 100%;
-    background: linear-gradient(90deg, #2bbd7c, #68efb1);
-    border-radius: 8px 0 0 8px;
-    transition: width 350ms ease;
-  }
-
-  .live-estimate {
-    padding-top: 8px;
-    border-top: 1px solid var(--tracker-border);
-
-    .forecast-result {
-      padding: 7px 9px;
+  .chart-call {
+    margin: 0.1rem 0 0;
+    font-size: 1.12rem;
+    font-weight: 600;
+    &.bullish {
+      color: var(--tracker-green);
     }
-    .forecast-result > div {
-      flex-direction: column;
-      font-size: 11px;
-    }
-    .result-heading {
-      font-size: 17px;
-      letter-spacing: -0.3px;
-    }
-    .probability-labels strong {
-      font-size: 17px;
-    }
-    .probability-track {
-      height: 4px;
+    &.bearish {
+      color: var(--tracker-red);
     }
   }
 
-  @media (min-width: 1200px) and (max-height: 850px) {
-    .estimate-panel {
-      .forecast-result {
-        padding: 6px 8px;
-      }
-      .probability-labels {
-        line-height: 1.15;
-      }
-      .live-estimate {
-        padding-top: 4px;
-
-        .forecast-result {
-          padding: 4px 8px;
-          row-gap: 4px !important;
-        }
-      }
-    }
+  .chart-note,
+  .chart-setup,
+  .chart-evidence {
+    margin: 0.22rem 0 0;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
   }
 
-  @media (max-width: 767.98px) {
-    .result-heading {
-      font-size: 25px;
-    }
+  .chart-note {
+    color: #bccdc2;
   }
-
-  @media (max-width: 359.98px) {
-    .result-heading {
-      font-size: 23px;
-    }
+  .chart-evidence ul {
+    padding-left: 1.1rem;
+    margin: 0.3rem 0;
+  }
+  .chart-settlement-odds dd {
+    font-size: 1.1rem;
   }
 }

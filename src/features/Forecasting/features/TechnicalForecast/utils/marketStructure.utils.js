@@ -20,9 +20,15 @@ const publicationGraceMs = 5000;
  * sampleCount: number, expectedSampleCount: number|null, firstEventAt: number|null,
  * lastEventAt: number|null, availableAt: number|null, open: number|null, high: number|null,
  * low: number|null, close: number|null, volume?: number|null, volumeUnit?: string|null}} SnapshotBar */
-/** @typedef {{schemaVersion: string, decisionAt: number, lookbackMs: number, provenance: string, bars: Record<number, SnapshotBar[]>}} StructureSnapshot */
+/** @typedef {{schemaVersion: string, decisionAt: number, lookbackMs: number, provenance: string,
+ * bars: Record<number, SnapshotBar[]>, historyBudgets?: Record<number, number>}} StructureSnapshot */
 /** @param {StructureSeries} selection */
-const getSeries = ({ sourceId, construction, recordingId = null, connectionId = null }) => {
+export const getStructureSeries = ({
+  sourceId,
+  construction,
+  recordingId = null,
+  connectionId = null,
+}) => {
   const isTape = construction === 'executions';
   const supported =
     (sourceId === 'cf-brti' && construction === 'index-seconds') ||
@@ -46,7 +52,7 @@ const matchesSeries = (bar, series) =>
   bar.connectionId === series.connectionId;
 
 /** @param {SnapshotBar|null|undefined} bar
- * @param {ReturnType<typeof getSeries>} series
+ * @param {ReturnType<typeof getStructureSeries>} series
  * @param {number} intervalSeconds
  * @param {number} decisionAt */
 const getBarReason = (bar, series, intervalSeconds, decisionAt) => {
@@ -104,13 +110,17 @@ const getBarReason = (bar, series, intervalSeconds, decisionAt) => {
 };
 
 /** @param {StructureSnapshot} snapshot
- * @param {ReturnType<typeof getSeries>} series
+ * @param {ReturnType<typeof getStructureSeries>} series
  * @param {number} intervalSeconds */
 const analyzeTimeframe = (snapshot, series, intervalSeconds) => {
   const { decisionAt, provenance, lookbackMs } = snapshot;
   const width = intervalSeconds * 1000;
   const expectedEndAt = Math.floor(decisionAt / width) * width;
-  const earliestStartAt = decisionAt - lookbackMs;
+  const budget = snapshot.historyBudgets?.[intervalSeconds];
+  const earliestStartAt =
+    Number.isSafeInteger(budget) && budget > 0
+      ? Math.max(decisionAt - lookbackMs, expectedEndAt - budget * width)
+      : decisionAt - lookbackMs;
   const slots = new Map();
   for (const bar of snapshot.bars[intervalSeconds]) {
     if (
@@ -220,7 +230,7 @@ export const prepareStructureFrames = (snapshot, selection = indexSeries) => {
       'Provide a versioned market snapshot with a cutoff, lookback and interval arrays.',
     );
   }
-  const series = getSeries(selection);
+  const series = getStructureSeries(selection);
   return {
     series,
     frames: marketIntervals.map((interval) => analyzeTimeframe(snapshot, series, interval)),

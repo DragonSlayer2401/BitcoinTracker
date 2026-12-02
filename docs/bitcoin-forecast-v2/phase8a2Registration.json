@@ -1,0 +1,314 @@
+{
+  "version": "phase8a2-registration-v1",
+  "protocolVersion": "bitcoin-forecast-v2-phase8a-v1",
+  "protocolSha256": "ccfd34c099db4f5b55d43fa136437be40747ed3f4dd1f62d8b00dbf606848e3d",
+  "registeredAt": 1796107342280,
+  "schedule": {
+    "registeredAt": 1796107342280,
+    "development": {
+      "startAt": 1786924800000,
+      "endAt": 1791763200000
+    },
+    "validation": [
+      {
+        "trainingStartAt": 1786924800000,
+        "trainingEndAt": 1791763200000,
+        "startAt": 1791763200000,
+        "endAt": 1792972800000
+      },
+      {
+        "trainingStartAt": 1786924800000,
+        "trainingEndAt": 1792972800000,
+        "startAt": 1792972800000,
+        "endAt": 1794182400000
+      },
+      {
+        "trainingStartAt": 1786924800000,
+        "trainingEndAt": 1794182400000,
+        "startAt": 1794182400000,
+        "endAt": 1795392000000
+      }
+    ],
+    "calibration": {
+      "startAt": 1795392000000,
+      "endAt": 1796601600000
+    },
+    "artifactLock": {
+      "startAt": 1796601600000,
+      "endAt": 1797206400000
+    },
+    "final": {
+      "startAt": 1797206400000,
+      "endAt": 1802044800000
+    },
+    "outcomeCloseAt": 1802649600000
+  },
+  "implementation": {
+    "gitCommit": "eb6f66d9edf851b91946b8b4dba961ac2cc81fc7",
+    "sourceSha256": "1cfada1d09eac2435a2bbb98d1eb4d384ab453a67fdd702d86a3eac92c176c35",
+    "node": "24.20.0"
+  },
+  "dependenciesSha256": "03fdc33fb60fe596760e249e973ac54e52ad80096ac13ae9ba8c68d969f4d6b4",
+  "selection": "All 14 existing original-recording market-foundation exports, in UTC order. Only their named cutoff grids supply earlier data. All remaining minutes stay missing. The prior October holdout is development in this registration.",
+  "panels": [
+    {
+      "directory": "test-artifacts/v2-phase1-covered",
+      "datasetId": "26743a81c801c228b6d71f56699a3e0707e022414428eb82ca96cab2caeb453d",
+      "startAt": 1789434000000,
+      "endAt": 1789437540000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/sep15",
+      "datasetId": "d6e292c101377f2bdad6276a5d5015e42daf5f7f164269e918702d52bb162095",
+      "startAt": 1789437600000,
+      "endAt": 1789459140000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5-next-day",
+      "datasetId": "989727f55e78756f1f1a65f929156dfcac0963b2dc082a398f6c568a2cb28ebd",
+      "startAt": 1789520400000,
+      "endAt": 1789523940000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/sep16",
+      "datasetId": "6bf11acc5d5d8eba01b9f5d28c9192cb7246a11f74e152649956bd630cfeeca0",
+      "startAt": 1789527600000,
+      "endAt": 1789549140000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase6-sep17-foundation",
+      "datasetId": "2e6f2037dc9239855bc4822fd317fb95de3adb589ab9e79e1c792e99afc994d4",
+      "startAt": 1789603200000,
+      "endAt": 1789606740000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/sep17",
+      "datasetId": "4fb66dfe0d4f8ff0c354a11135a132e3815155803908ce0bcc04c12a38900e43",
+      "startAt": 1789635600000,
+      "endAt": 1789657140000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/sep18",
+      "datasetId": "c02c91cd57063752c5a85c6529aa4e740c100a691218deb464221723c3bfbdef",
+      "startAt": 1789689600000,
+      "endAt": 1789711140000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/sep19",
+      "datasetId": "167449a28ca531c7e93dd1029c39fda6d9b62a0d8084fe5d2b427aad8bb8d104",
+      "startAt": 1789776000000,
+      "endAt": 1789797540000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/oct03",
+      "datasetId": "ea50fd39820431f521871e827f861b3b25ab6f409be8260ed42c18fcdfb8180a",
+      "startAt": 1791054000000,
+      "endAt": 1791071940000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/oct04",
+      "datasetId": "eb33f4a0213eaa81ab8ee7a2ffaadc2ca98dc884e1807680cc280f376140bffc",
+      "startAt": 1791136800000,
+      "endAt": 1791158340000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/oct05",
+      "datasetId": "6648bedc8d46b2e744e07177e3fa72a98e9387d122656ec7f2173b5b58258476",
+      "startAt": 1791158400000,
+      "endAt": 1791179940000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase5b-historical/oct10",
+      "datasetId": "9723782996ded60b915fc67633e202c8edc58faa2b331721bcc3b24c45b92d7e",
+      "startAt": 1791601200000,
+      "endAt": 1791622740000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase1-empty",
+      "datasetId": "24a2372697e6b217da0a0700b7357a16dc8343549cf2bcec898cc456c479db76",
+      "startAt": 1793750400000,
+      "endAt": 1793753940000,
+      "asOf": 1795996800000,
+      "sources": [
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "4cc77e365fcc04eed51e961e65bd83aaaa61e40a7903ed6730107c2c6719d63b",
+          "maxSequence": 12418
+        }
+      ],
+      "kalshiDirectories": []
+    },
+    {
+      "directory": "test-artifacts/v2-phase6b-dec01-0600/foundation",
+      "datasetId": "89f1a33a84e8f24c7700b3e4743e0b5f74cd641a9e98c70e0c6ce4417d35c585",
+      "startAt": 1796104980000,
+      "endAt": 1796105640000,
+      "asOf": 1796105850000,
+      "sources": [
+        {
+          "sourceId": "kalshi:0099e080-9e85-4526-b967-6ee1d1e0bb67",
+          "sourceKind": "kalshi",
+          "status": "verified",
+          "contentDigest": "c5ebc7a61c3cd4123029aaeff08a0008fc94ba7525ffb34ec1df93e8bef172d7",
+          "maxSequence": null
+        },
+        {
+          "sourceId": "sqlite-selected",
+          "sourceKind": "sqlite-input-snapshots",
+          "status": "verified",
+          "contentDigest": "80a0b45f2dffa69eb6d3f8327d4ec20773689163cc03ef865b580eda8c1b513c",
+          "maxSequence": 10
+        }
+      ],
+      "kalshiDirectories": ["test-artifacts/v2-phase6b-dec01-0600/capture"]
+    }
+  ],
+  "recipes": {
+    "directional": "Phase 5 combined linear stack at 180s, with the registered 12 validation comparisons and later temperature/shrinkage calibration on supported masks.",
+    "settlement": "phase8a2-recorded-settlement-v1: 540s BRTI paths, last 14 training days for independent path validation, three expanding validation folds, final path validation on fold three. Binary temperature on paired nine-minute official outcomes in the calibration block, grid [1,0.5,0.75,1.5,2,4]."
+  },
+  "operational": {
+    "journal": "data/phase8a2/evaluation.sqlite",
+    "incumbent": "data/bitcoin-research.db",
+    "capture": "Dedicated native Kalshi recorder for CF Benchmarks BRTI/USD and Kalshi Trade API v2 series KXBTC15M. Original input, exchange timestamp, local receipt and availability, session and ordinal are bound in the study journal.",
+    "rule": "kalshi-btc15m-brti-average-v1",
+    "issues": "Append only at the original decision with the locked challenger. Direction uses every UTC minute. Settlement uses each UTC quarter-hour contract and the five specified checkpoints, joined to the first as-issued incumbent within grace. Gaps and failed writes remain in the full schedule.",
+    "outcomes": "Direct nonrepeat BRTI/USD at the exact endpoint by its revision cutoff. Verified official KXBTC15M resolutions received by the fixed outcome close. Conflicts and late/missing labels are censored.",
+    "finalLooks": 1
+  },
+  "registrationId": "6fe89fd39e604a200d71cfd078169127a00cd1d805ed2e14ed2eadf88029e6ae"
+}

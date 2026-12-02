@@ -11,6 +11,8 @@ import {
 } from './kalshi.validation';
 
 const BENCHMARK_CACHE_MS = 1_000;
+const chartReferenceBatches = new WeakMap();
+export const getChartReferenceBatch = (benchmark) => chartReferenceBatches.get(benchmark) ?? null;
 let benchmarkCache = null;
 let benchmarkRequest = null;
 
@@ -79,7 +81,24 @@ async function requestKalshiBenchmark() {
   const path = '/cfbenchmarks/values?id=BRTI&maxResolution=PER_SECOND';
   try {
     const response = await fetchResource(path);
-    return parseKalshiBenchmark(response);
+    const benchmark = parseKalshiBenchmark(response);
+    // The ordinary endpoint retains its original numeric readings. The chart display can
+    // also request exact source decimals and amendment metadata for the closing minute.
+    const recent = response.data.payload.filter(
+      (row) => row?.time >= benchmark.receivedAt - 90_000 && row.time <= benchmark.receivedAt,
+    );
+    chartReferenceBatches.set(benchmark, {
+      receivedAt: benchmark.receivedAt,
+      serverTime: response.data.serverTime ?? null,
+      rows: recent.map(({ id, time, value, amendTime, repeatOfPreviousValue }) => ({
+        id,
+        time,
+        value,
+        amendTime,
+        repeatOfPreviousValue,
+      })),
+    });
+    return benchmark;
   } catch (error) {
     if ([401, 403].includes(error.status)) {
       return unavailableBenchmark(
@@ -96,6 +115,7 @@ async function requestKalshiBenchmark() {
   }
 }
 
+/** @param {{expiresAt?:number}} [options] */
 export async function fetchKalshiBenchmark({ expiresAt } = {}) {
   const now = Date.now();
   if (

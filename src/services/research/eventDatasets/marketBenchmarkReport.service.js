@@ -91,10 +91,9 @@ const createReportFiles = (directory) => {
   };
 };
 
-/** Freeze market inputs separately from forward labels and contract-scoped settlement calls. */
+/** Freeze market inputs separately from forward labels. */
 export const buildMarketBenchmarkReport = ({
   sources,
-  settlement,
   startAt,
   endAt,
   asOf,
@@ -114,14 +113,8 @@ export const buildMarketBenchmarkReport = ({
   const files = createReportFiles(directory);
   const directionalRows = [];
   const barCoverage = createBarCoverage();
-  const { rows: settlementRows, ...settlementQuality } = settlement;
   try {
-    for (const name of [
-      'market-snapshots.jsonl',
-      'movement-calls.jsonl',
-      'movement-labels.jsonl',
-      'settlement-panel.jsonl',
-    ])
+    for (const name of ['market-snapshots.jsonl', 'movement-calls.jsonl', 'movement-labels.jsonl'])
       files.append(name, '');
     for (
       let decisionAt = startAt;
@@ -148,14 +141,12 @@ export const buildMarketBenchmarkReport = ({
       }
       directionalRows.push(...rows);
     }
-    for (const row of settlementRows) files.append('settlement-panel.jsonl', canonical(row) + '\n');
     const quality = {
       sources: sources.sources,
       inventory: sources.inventory,
       issues: sources.issues,
       barCoverage,
       movement: summarizeDirectionalBenchmarks(directionalRows),
-      settlement: settlementQuality,
     };
     files.append('quality.json', canonical(quality) + '\n');
     const identity = {

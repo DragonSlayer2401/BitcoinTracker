@@ -1,4 +1,4 @@
-import { readStoredForecasts } from '../../../../services/research/research.repository';
+import { readChartForecasts } from '../../../../services/research/research.repository';
 import {
   assertResearchRequest,
   getResearchRequestPage,
@@ -12,7 +12,7 @@ export const runtime = 'nodejs';
 export async function GET(request) {
   try {
     assertResearchRequest(request);
-    return researchResponse(await readStoredForecasts(getResearchRequestPage(request)));
+    return researchResponse(await readChartForecasts(getResearchRequestPage(request)));
   } catch (error) {
     return researchErrorResponse(error);
   }

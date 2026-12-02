@@ -1,9 +1,8 @@
-import { MAXIMUM_EVIDENCE_ROWS } from '../../EvidenceCollection/utils/evidenceStorage.utils';
 import { formatTime } from '@/utils/format.utils';
 import useClock from '@/hooks/useClock';
 import { COLLECTOR_HEALTH_POLICY } from '../../EvidenceCollection/utils/collectorHealth.utils';
 
-export default function ResearchCollectionStatus({ researchStatus, collectorHealth }) {
+export default function ResearchCollectionStatus({ collectorHealth }) {
   const clock = useClock();
   const now = clock ?? collectorHealth?.generatedAt;
   const collectors = (collectorHealth?.collectors ?? []).map((collector) => ({
@@ -46,10 +45,7 @@ export default function ResearchCollectionStatus({ researchStatus, collectorHeal
             : 'not received'}
         </p>
         {status === 'unknown' && (
-          <p className="text-secondary mb-2">
-            Archive activity alone cannot confirm a running collector. Older collectors do not send
-            heartbeats.
-          </p>
+          <p className="text-secondary mb-2">No collector heartbeat has reached this archive.</p>
         )}
         {status === 'stale' && (
           <p className="text-secondary mb-2">
@@ -59,8 +55,8 @@ export default function ResearchCollectionStatus({ researchStatus, collectorHeal
         )}
         {collectorHealth?.needsRestart && (
           <p className="text-warning mb-2">
-            Older collector code or research generation detected. Restart any collector that has not
-            loaded the current code.
+            A running collector is using an earlier version. Restart it to load the current chart
+            recorder.
           </p>
         )}
         {collectors.length > 0 && (
@@ -99,27 +95,10 @@ export default function ResearchCollectionStatus({ researchStatus, collectorHeal
                           running heartbeat does not confirm successful recording.
                         </p>
                       )}
-                      BRTI: {collector.feeds.benchmarkAt.status} · Spot:{' '}
+                      BRTI: {collector.feeds.benchmarkAt.status} · Spot candles:{' '}
                       {collector.feeds.spotAt.status}
                       <br />
-                      Futures: {collector.feeds.futuresAt.status} · Contracts:{' '}
-                      {collector.feeds.marketAt.status}
-                      {collector.recording && (
-                        <>
-                          <br />
-                          New models saved this session: {
-                            collector.recording.savedCandidates
-                          } / {collector.recording.loadedCandidates} loaded
-                          {collector.recording.loadedCandidates >
-                            collector.recording.savedCandidates &&
-                            ' · waiting for a matching checkpoint capture'}
-                          <br />
-                          Kalshi prices used in research:{' '}
-                          {collector.recording.lastMarketQuoteAt
-                            ? formatTime(collector.recording.lastMarketQuoteAt)
-                            : 'not yet recorded this session'}
-                        </>
-                      )}
+                      Contracts: {collector.feeds.marketAt.status}
                     </td>
                   </tr>
                 ))}
@@ -129,40 +108,11 @@ export default function ResearchCollectionStatus({ researchStatus, collectorHeal
         )}
         {counts && (
           <p className="mb-2">
-            Last 24 hours, known contracts: {counts.capturedCheckpoints} / {counts.dueCheckpoints}{' '}
-            checkpoints captured
-            {' · '}
-            {counts.missedCheckpoints} missed or withheld.
-            <br />
-            Forward labels: {counts.forwardObserved} observed · {counts.forwardMissing} missing ·{' '}
-            {counts.forwardPending} due and pending.
-          </p>
-        )}
-        {collectorHealth?.evidence?.latestDecisionAt && (
-          <p className="text-secondary mb-0">
-            Latest automatic archive decision:{' '}
-            {formatTime(collectorHealth.evidence.latestDecisionAt)}
-            {' · '}
-            {collectorHealth.evidence.researchVersion ?? 'generation unrecorded'}.
+            Last 24 hours: {counts.forecasts} chart forecasts, {counts.projected} available
+            settlement projections, and {counts.outcomes} verified official outcomes.
           </p>
         )}
       </section>
-      <p className="small">
-        Automatic research follows real Kalshi targets and close times, with captures at 12, 9, 6, 3
-        and 1 minute remaining. Each event is one independent outcome. Missed checkpoints stay
-        missing.
-      </p>
-      <p className="small">
-        The server archive keeps Kalshi forecasts and captured inputs. Candidates learn from past
-        automatic events, then must pass their model’s checks on recorded future outcomes before
-        activation. Early and full models use the separate requirements shown above.
-      </p>
-      <p className="small text-secondary mb-0">
-        Collection needs this page running or the optional persistent collector. Last archive sync:{' '}
-        {researchStatus?.lastSyncedAt ? formatTime(researchStatus.lastSyncedAt) : 'waiting'}. Upload
-        failures retain up to {MAXIMUM_EVIDENCE_ROWS.toLocaleString()} pending evidence rows on this
-        device. Clearing the visible journal does not erase the server archive.
-      </p>
     </>
   );
 }

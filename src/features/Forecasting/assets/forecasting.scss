@@ -1,0 +1,57 @@
+.bitcoin-tracker .forecast-panel {
+  .contract-controls {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+    margin: 0.55rem 0 0.35rem;
+  }
+  .contract-picker,
+  .contract-countdown {
+    display: grid;
+    min-width: 0;
+    gap: 0.2rem;
+  }
+  .contract-picker label,
+  .contract-countdown span {
+    color: var(--tracker-muted);
+    font-size: 0.8rem;
+  }
+  .contract-picker select {
+    max-width: 100%;
+    min-height: 2.25rem;
+    color: inherit;
+    background-color: #14221b;
+    color-scheme: dark;
+    border: 1px solid var(--tracker-border);
+    border-radius: 0.35rem;
+    padding: 0.25rem 0.5rem;
+  }
+  .contract-countdown strong {
+    font-variant-numeric: tabular-nums;
+    font-size: 1.35rem;
+    line-height: 2.25rem;
+  }
+  .contract-rules-link {
+    font-size: 0.8rem;
+  }
+  .round-monitoring,
+  .opening-prediction {
+    margin-top: 0.65rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--tracker-border);
+    h3 {
+      font-size: 0.95rem;
+      margin: 0;
+    }
+    .opening-side,
+    .round-action {
+      margin: 0.2rem 0;
+      font-weight: 600;
+    }
+  }
+  .round-monitoring h4 {
+    font-size: 0.82rem;
+    margin: 0.55rem 0 0;
+  }
+}

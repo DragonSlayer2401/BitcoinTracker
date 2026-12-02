@@ -176,3 +176,56 @@ export function fetchCoinbaseCandles() {
     parseCandles(payload).filter((candle) => candle.time + 60_000 <= requestStartedAt),
   );
 }
+
+// Fixed UTC windows keep a second dashboard from repeating the same historical reads.
+// The ordinary live minute request continues to supply the currently open UTC hour.
+export const createCoinbaseStructureHistory = () => {
+  const hour = 3_600_000;
+  let pending = null;
+  let cached = null;
+  return async () => {
+    const startedAt = Date.now();
+    const endAt = Math.floor(startedAt / hour) * hour;
+    if (cached?.endAt === endAt && cached.batch.receivedAt <= startedAt) return cached.batch;
+    if (pending?.endAt === endAt) return pending.request;
+    const request = (async () => {
+      const minutes = [];
+      const coverage = [];
+      // Each four-hour page contains at most 240 requested one-minute buckets (limit 300).
+      for (let start = endAt - 12 * hour; start < endAt; start += 4 * hour) {
+        const end = start + 4 * hour;
+        const parameters = new URLSearchParams({
+          granularity: '60',
+          start: new Date(start).toISOString(),
+          end: new Date(end).toISOString(),
+        });
+        const candles = await fetchCoinbaseResource(
+          `/products/BTC-USD/candles?${parameters}`,
+          parseCandles,
+        );
+        const receivedAt = Date.now();
+        coverage.push({ startAt: start, endAt: end, receivedAt });
+        for (const row of candles) {
+          if (row.time >= start && row.time < end) minutes.push({ ...row, receivedAt });
+        }
+      }
+      const batch = {
+        sourceId: 'coinbase-btc-usd',
+        status: 'available',
+        receivedAt: Date.now(),
+        coverage,
+        minutes,
+      };
+      if (pending?.endAt === endAt) cached = { endAt, batch };
+      return batch;
+    })();
+    pending = { endAt, request };
+    try {
+      return await request;
+    } finally {
+      if (pending?.request === request) pending = null;
+    }
+  };
+};
+
+export const fetchCoinbaseStructureHistory = createCoinbaseStructureHistory();

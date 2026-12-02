@@ -110,6 +110,90 @@ const resolveSlot = (candidates) => {
   return { selected, conflict };
 };
 
+const groupReferenceObservations = ({
+  observations,
+  asOf,
+  startAt,
+  endAt,
+  provenance,
+  requireProvenance = false,
+  expirationLimit = Infinity,
+  ambiguousAfter = Infinity,
+}) => {
+  const observationsByTime = new Map();
+  const ambiguousAmendments = new Set();
+  const recordingRows = new Map();
+  for (const input of observations) {
+    const time = input?.sourceCalculatedAt ?? input?.eventAt;
+    if (
+      !isMarketTime(time) ||
+      time < startAt ||
+      time > endAt ||
+      time > asOf ||
+      input.receivedAt > asOf ||
+      input.availableAt > asOf
+    )
+      continue;
+    const isReference =
+      (input.kind === 'reference' && input.sourceId === 'cf-brti') ||
+      (input.schemaVersion === 'kalshi-reference-observation-v1' && input.source?.id === 'cf-brti');
+    if (
+      isReference &&
+      input.provenance !== provenance &&
+      (requireProvenance || provenances.includes(input.provenance))
+    )
+      return { reason: 'reference_provenance_mismatch' };
+    const row = readReference(input);
+    if (!row || row.observedAt !== time) continue;
+    if (input.kind === 'reference') {
+      // The immutable archive pointer identifies a single source observation.
+      const content = JSON.stringify(row);
+      const previous = recordingRows.get(row.revisionId);
+      if (previous !== undefined && previous !== content)
+        return { reason: 'conflicting_reference_record_identity' };
+      recordingRows.set(row.revisionId, content);
+    }
+    if (row.sourceAmendedAt !== null && row.sourceAmendedAt > expirationLimit) continue;
+    if (row.sourceAmendedAt > ambiguousAfter) {
+      ambiguousAmendments.add(time);
+      continue;
+    }
+    if (!observationsByTime.has(time)) observationsByTime.set(time, []);
+    observationsByTime.get(time).push(row);
+  }
+  return { reason: null, observationsByTime, ambiguousAmendments };
+};
+
+/** Select exact recorded index revisions in an inclusive interval independently of a contract. */
+export const selectRecordedBrtiObservations = ({ observations, asOf, startAt, endAt }) => {
+  if (
+    !Array.isArray(observations) ||
+    ![asOf, startAt, endAt].every(isMarketTime) ||
+    startAt > endAt
+  )
+    return { reason: 'invalid_reference_evidence', knownSlots: [] };
+  const grouped = groupReferenceObservations({
+    observations,
+    asOf,
+    startAt,
+    endAt,
+    provenance: 'original-recording',
+    requireProvenance: true,
+  });
+  if (grouped.reason) return { reason: grouped.reason, knownSlots: [] };
+  const knownSlots = [];
+  for (const rows of grouped.observationsByTime.values()) {
+    const { selected, conflict } = resolveSlot(rows);
+    if (conflict) return { reason: 'conflicting_reference_observations', knownSlots: [] };
+    if (!selected.repeat) {
+      const { repeat: _repeat, ...slot } = selected;
+      knownSlots.push(slot);
+    }
+  }
+  knownSlots.sort((left, right) => left.observedAt - right.observedAt);
+  return { reason: null, knownSlots };
+};
+
 /** Read only observations available at issue time. Every elapsed gap stays explicit. */
 export const selectSettlementSlots = ({
   contract,
@@ -117,6 +201,7 @@ export const selectSettlementSlots = ({
   observations = [],
   sourceAgencyStatus = 'unknown',
   provenance = 'original-recording',
+  requireProvenance = false,
 }) => {
   const evidence = {
     status: 'available',
@@ -139,47 +224,21 @@ export const selectSettlementSlots = ({
     return unavailable('unknown_source_agency_status');
 
   const { closingWindow, timestamps } = contract.specification;
-  const observationsByTime = new Map();
-  const ambiguousAmendments = new Set();
-  const recordingRows = new Map();
-  const expirationLimit = Math.min(
-    rules.amendmentCutoffAt ?? timestamps.latestExpirationAt,
-    timestamps.settledAt ?? timestamps.latestExpirationAt,
-  );
-  for (const input of observations) {
-    const time = input?.sourceCalculatedAt ?? input?.eventAt;
-    if (
-      !isMarketTime(time) ||
-      time <= closingWindow.startAt ||
-      time > closingWindow.endAt ||
-      time > asOf ||
-      input.receivedAt > asOf ||
-      input.availableAt > asOf
-    )
-      continue;
-    const isReference =
-      (input.kind === 'reference' && input.sourceId === 'cf-brti') ||
-      (input.schemaVersion === 'kalshi-reference-observation-v1' && input.source?.id === 'cf-brti');
-    if (isReference && provenances.includes(input.provenance) && input.provenance !== provenance)
-      return unavailable('reference_provenance_mismatch');
-    const row = readReference(input);
-    if (!row || row.observedAt !== time) continue;
-    if (input.kind === 'reference') {
-      // The immutable archive pointer identifies a single source observation.
-      const content = JSON.stringify(row);
-      const previous = recordingRows.get(row.revisionId);
-      if (previous !== undefined && previous !== content)
-        return unavailable('conflicting_reference_record_identity');
-      recordingRows.set(row.revisionId, content);
-    }
-    if (row.sourceAmendedAt !== null && row.sourceAmendedAt > expirationLimit) continue;
-    if (rules.amendmentCutoffAt === null && row.sourceAmendedAt > closingWindow.endAt) {
-      ambiguousAmendments.add(time);
-      continue;
-    }
-    if (!observationsByTime.has(time)) observationsByTime.set(time, []);
-    observationsByTime.get(time).push(row);
-  }
+  const grouped = groupReferenceObservations({
+    observations,
+    asOf,
+    startAt: closingWindow.startAt + 1,
+    endAt: closingWindow.endAt,
+    provenance,
+    requireProvenance,
+    expirationLimit: Math.min(
+      rules.amendmentCutoffAt ?? timestamps.latestExpirationAt,
+      timestamps.settledAt ?? timestamps.latestExpirationAt,
+    ),
+    ambiguousAfter: rules.amendmentCutoffAt === null ? closingWindow.endAt : Infinity,
+  });
+  if (grouped.reason) return unavailable(grouped.reason);
+  const { observationsByTime, ambiguousAmendments } = grouped;
   for (let time = closingWindow.startAt + 1000; time <= closingWindow.endAt; time += 1000) {
     if (time > asOf) {
       evidence.futureTimes.push(time);

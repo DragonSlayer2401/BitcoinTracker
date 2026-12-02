@@ -24,7 +24,6 @@ const reference = (offsetMs, price, delayMs = 0) => ({
 const report = (events, options) =>
   buildMarketBenchmarkReport({
     sources: { events, inventory: [], sources: [], issues: [] },
-    settlement: { rows: [], byCheckpoint: [] },
     synthetic: true,
     startAt: decisionAt,
     endAt: decisionAt,
