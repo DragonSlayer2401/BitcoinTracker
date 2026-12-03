@@ -1,5 +1,7 @@
-// Geometry comes from the engine. The renderer only clips it to the visible time
-// window and maps its price or indicator coordinates into the matching grid.
+import { getFocusedChartOverlays } from './chartOverlaySelection.utils';
+
+// Geometry comes from the engine. Clip it to the visible time window before
+// choosing representative markings and scaling the matching price or indicator grid.
 export const getDrawableEngineAnnotations = (rows, source, panes) => {
   const coinbase = source === 'coinbase';
   return (Array.isArray(rows) ? rows : []).filter(
@@ -54,30 +56,35 @@ const clipGeometry = (geometry, { startTime, endTime }) => {
   return points;
 };
 
-export const getVisibleEngineAnnotations = (rows, range) => {
-  const annotations = [];
-  const price = [];
-  const macd = [];
+export const getVisibleEngineAnnotations = (rows, range, detail, selectedId) => {
+  const available = [];
   for (const row of rows) {
     const points = clipGeometry(row.geometry, range);
-    if (!points.length) continue;
-    annotations.push({ ...row, geometry: { ...row.geometry, points } });
+    if (points.length) available.push({ ...row, geometry: { ...row.geometry, points } });
+  }
+  const annotations =
+    detail === 'focused' ? getFocusedChartOverlays(available, selectedId) : available;
+  const price = [];
+  const macd = [];
+  for (const row of annotations) {
     const values = row.geometry.panel === 'macd' ? macd : price;
     if (row.geometry.panel === 'rsi') continue;
     for (const key of ordinateKeys(row.geometry)) {
-      for (const point of points) values.push(point[key]);
+      for (const point of row.geometry.points) values.push(point[key]);
     }
   }
-  return { annotations, price, macd };
+  return { annotations, availableIds: new Set(available.map((row) => row.id)), price, macd };
 };
 
-const getColor = (row) => {
-  if (row.kind === 'invalidation-boundary' || row.evidence?.currentRole === 'resistance')
-    return '#ff96a5';
-  if (row.evidence?.currentRole === 'support') return '#6be4b3';
+export const getChartMarkingColor = (row) => {
+  const role = row.evidence?.currentRole ?? row.evidence?.originalRole;
+  if (row.kind === 'invalidation-boundary' || role === 'resistance') return '#ff96a5';
+  if (role === 'support') return '#6be4b3';
   if (row.basis === 'projected') return row.relevance === 'alternative' ? '#bba5ef' : '#83d5ff';
   if (row.geometry.type === 'time-marker') return '#ffd479';
-  return row.family === 'momentum' ? '#d1b4ff' : '#f7ca85';
+  if (['divergence-line', 'momentum-marker', 'volume-confirmation'].includes(row.kind))
+    return '#d1b4ff';
+  return '#f7ca85';
 };
 
 const getMarker = ([x, y], row, style, size) => {
@@ -100,15 +107,15 @@ const getMarker = ([x, y], row, style, size) => {
 
 const line = (points, style) => ({ type: 'polyline', shape: { points }, style });
 
-const drawAnnotation = (row, selected, labeled) => (params, api) => {
+const drawAnnotation = (row, selected) => (params, api) => {
   const { type, points, panel } = row.geometry;
-  const color = getColor(row);
+  const color = getChartMarkingColor(row);
   const provisional = row.state === 'provisional';
   const projected = row.basis === 'projected';
   const style = {
     stroke: color,
     fill: null,
-    lineWidth: selected ? 3.5 : row.relevance === 'primary' ? 2.75 : 1.8,
+    lineWidth: selected ? 2.25 : row.relevance === 'primary' ? 1.75 : 1.2,
     lineDash: projected
       ? row.relevance === 'alternative'
         ? [3, 4]
@@ -117,14 +124,13 @@ const drawAnnotation = (row, selected, labeled) => (params, api) => {
         ? [2, 3]
         : null,
     lineJoin: 'round',
+    strokeOpacity: selected || projected ? 1 : 0.85,
   };
   const grid = params.coordSys;
   const pixels = (key) => points.map((p) => api.coord([p.time, p[key]]));
   const children = [];
-  let anchor;
   if (type === 'time-marker') {
     const x = api.coord([points[0].time, 0])[0];
-    anchor = [x, grid.y + 8];
     children.push(
       line(
         [
@@ -137,9 +143,8 @@ const drawAnnotation = (row, selected, labeled) => (params, api) => {
   } else if (type === 'band') {
     const upper = pixels('upper');
     const lower = pixels('lower');
-    anchor = upper.at(-1);
     if (points.length === 1 || points.every((p) => p.time === points[0].time)) {
-      const [x, y] = anchor;
+      const [x, y] = upper.at(-1);
       const bottom = lower.at(-1)[1];
       children.push(
         line(
@@ -168,19 +173,18 @@ const drawAnnotation = (row, selected, labeled) => (params, api) => {
       children.push({
         type: 'polygon',
         shape: { points: [...upper, ...lower.reverse()] },
-        style: { ...style, fill: color, fillOpacity: selected ? 0.23 : 0.13 },
+        style: { ...style, fill: color, fillOpacity: selected ? 0.12 : 0.055 },
       });
     }
   } else {
     const vertices = pixels(panel === 'price' || !panel ? 'price' : 'value');
-    anchor = vertices.at(-1);
     if (vertices.length === 1) {
       children.push(
         getMarker(
-          anchor,
+          vertices[0],
           row,
           { ...style, fill: provisional || projected ? '#131d19' : color },
-          selected ? 6 : 4.5,
+          selected ? 4.5 : 3.25,
         ),
       );
     } else {
@@ -188,52 +192,23 @@ const drawAnnotation = (row, selected, labeled) => (params, api) => {
     }
   }
 
-  if (labeled && grid.width > 36 && grid.height > 16) {
-    const alignRight = anchor[0] >= grid.x + grid.width / 2;
-    const x = Math.max(
-      grid.x + 4,
-      Math.min(grid.x + grid.width - 4, anchor[0] + (alignRight ? -7 : 7)),
-    );
-    const y = Math.max(grid.y + 10, Math.min(grid.y + grid.height - 10, anchor[1] - 10));
-    children.push({
-      type: 'text',
-      style: {
-        text: row.label,
-        x,
-        y,
-        align: alignRight ? 'right' : 'left',
-        verticalAlign: 'middle',
-        width: Math.min(172, (alignRight ? x - grid.x : grid.x + grid.width - x) - 6),
-        overflow: 'truncate',
-        fill: color,
-        backgroundColor: '#142019',
-        padding: [2, 3],
-        borderRadius: 2,
-        font: 'bold 11px sans-serif',
-      },
-    });
-  }
-  return { type: 'group', children };
-};
-
-const labelPriority = (row, selectedId) => {
-  if (row.id === selectedId) return 5;
-  if (row.kind === 'round-opening' || row.kind === 'exit-recommendation') return 4;
-  if (row.relevance === 'primary') return 3;
-  if (row.relevance === 'supporting' || row.kind === 'price-zone') return 2;
-  return 1;
+  // All markings share one series layer so any visible shape wins over nearby
+  // invisible touch padding, even when a narrow band and a line nearly touch.
+  const visibleOrder = (type === 'band' ? 0 : 2) + Number(selected);
+  const hitAreas = children.map(({ type, shape, style }) => ({
+    type,
+    shape,
+    z2: -1,
+    invisible: true,
+    style: { fill: style.fill, stroke: color, lineWidth: 24 },
+  }));
+  return {
+    type: 'group',
+    children: [...children.map((shape) => ({ ...shape, z2: visibleOrder })), ...hitAreas],
+  };
 };
 
 export const getEngineAnnotationSeries = (rows, panes, selectedId, isDrawing) => {
-  // One persistent caption per pane keeps the price readable on narrow displays.
-  // Selecting any other mark moves that pane's caption to the selected evidence.
-  const labels = new Map();
-  for (const row of rows) {
-    const pane = row.geometry.panel ?? 'price';
-    const previous = labels.get(pane);
-    if (!previous || labelPriority(row, selectedId) > labelPriority(previous, selectedId))
-      labels.set(pane, row);
-  }
   return rows.map((row) => {
     const pane = row.geometry.panel ?? 'price';
     const axis = panes.indexOf(pane);
@@ -248,11 +223,11 @@ export const getEngineAnnotationSeries = (rows, panes, selectedId, isDrawing) =>
       dimensions: ['time'],
       encode: { x: 'time', y: [], tooltip: [] },
       data: [{ value: [row.geometry.points[0].time], annotationId: row.id }],
-      renderItem: drawAnnotation(row, selected, labels.get(pane) === row),
+      renderItem: drawAnnotation(row, selected),
       clip: true,
       silent: isDrawing,
       cursor: 'pointer',
-      z: selected ? 8 : labels.get(pane) === row ? 7 : row.geometry.type === 'band' ? 2 : 5,
+      z: 5,
       tooltip: { show: false, trigger: 'none' },
       emphasis: { disabled: true },
     };

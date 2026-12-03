@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Form, Modal, Spinner } from 'react-bootstrap';
-import Select from 'react-select';
+import SearchableSelect from '@/components/SearchableSelect';
 import {
   readAdvisorConfiguration,
   saveAdvisorConfiguration,
@@ -9,7 +9,6 @@ import {
 } from '@/services/research/tradingAdvisor/advisorSetup.service';
 import { createTradingAdvisorPolicy } from '../utils/advisorPolicy.utils';
 import { formatAdvisorMoney } from '../utils/advisorDisplay.utils';
-import { selectClassNames } from '@/styles/selectControl';
 
 const riskOptions = [
   { value: 'conservative', label: 'Conservative · smaller positions' },
@@ -186,17 +185,13 @@ export default function AdvisorSetup({ onSaved }) {
                   </Form.Text>
                 </Form.Group>
                 <Form.Label htmlFor="advisor-risk-profile">Risk allowance</Form.Label>
-                <Select
+                <SearchableSelect
                   inputId="advisor-risk-profile"
-                  instanceId="advisor-risk-profile"
-                  className="schedule-select schedule-select-menu-portal mb-3"
-                  unstyled
-                  classNames={selectClassNames}
+                  className="mb-3"
                   options={riskOptions}
                   value={riskOptions.find((item) => item.value === riskLevel)}
                   onChange={(item) => setRiskLevel(item.value)}
                   isDisabled={isBusy || !configuration}
-                  isSearchable={false}
                 />
                 {preview && (
                   <dl className="row g-2 small mb-3">

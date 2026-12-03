@@ -30,6 +30,7 @@ const options = (engineAnnotations, overrides = {}) =>
     startTime: start,
     endTime: at(5),
     engineAnnotations,
+    markingDetail: 'all',
     ...overrides,
   });
 const fixtures = [
@@ -79,9 +80,7 @@ test.each([360, 1100])('ECharts paints engine geometry in the correct grids at %
   try {
     chart.setOption(result.option);
     const svg = chart.renderToSVGString();
-    expect(svg).toContain('Primary scenario');
-    expect(svg).toContain('MACD transition');
-    expect(svg).toContain('RSI divergence');
+    for (const row of fixtures) expect(svg).not.toContain('>' + row.label + '</text>');
     const shapes = (name) => {
       const model = chart
         .getModel()
@@ -139,6 +138,72 @@ test('zoom scales only the visible segment and keeps time-only and off-chart val
   ]);
   expect(option.yAxis[0].min).toBeCloseTo(102.85);
   expect(option.yAxis[0].max).toBeCloseTo(104.15);
+});
+
+test('a visible price band wins over nearby line padding while isolated thin lines are easy to hit', () => {
+  const zone = row(
+    'Support zone',
+    'band',
+    [
+      { time: at(1), lower: 100.04, upper: 100.06 },
+      { time: at(2), lower: 100.04, upper: 100.06 },
+    ],
+    { kind: 'price-zone', evidence: { currentRole: 'support' } },
+  );
+  const rail = row('Support trendline', 'line', [price(1, 100), price(4, 100)]);
+  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 360, height: 400 });
+  try {
+    chart.setOption(options([zone, rail]).option);
+    chart.renderToSVGString();
+    const pixel = (time, value) => chart.convertToPixel({ gridIndex: 0 }, [time, value]);
+    const [x, y] = pixel(at(1.5), 100.05);
+    const [isolatedX, railY] = pixel(at(3), 100);
+    expect(railY - y).toBeGreaterThan(3);
+    expect(railY - y).toBeLessThan(12);
+    const click = jest.fn();
+    chart.on('click', click);
+    const clickAt = (zrX, zrY) => {
+      for (const action of ['mousedown', 'mouseup', 'click']) {
+        chart.getZr().handler.dispatch(action, { zrX, zrY });
+      }
+    };
+    clickAt(x, y);
+    clickAt(isolatedX, railY - 8);
+    expect(click.mock.calls.map(([event]) => event.data.annotationId)).toEqual([zone.id, rail.id]);
+  } finally {
+    chart.dispose();
+  }
+});
+
+test('focused markings leave room for candles when the same pattern includes a distant objective', () => {
+  const pattern = { family: 'pattern', groupId: 'double-top', relevance: 'primary' };
+  const pivots = row(
+    'Double top pivots',
+    'polyline',
+    [price(0, 102), price(1, 101), price(2, 102)],
+    {
+      ...pattern,
+      kind: 'pattern-anchors',
+    },
+  );
+  const edge = row('Double top neckline', 'line', [price(0, 101), price(2, 101)], pattern);
+  const objective = row('Double top objective', 'point', [price(8, 75)], {
+    ...pattern,
+    kind: 'price-objective',
+    basis: 'projected',
+  });
+  const rows = [edge, objective, pivots];
+  const focused = options(rows, { markingDetail: 'focused' });
+  expect(focused.visibleEngineIds).toEqual(new Set([pivots.id]));
+  expect(focused.availableEngineIds).toEqual(new Set(rows.map((item) => item.id)));
+  expect(focused.option.yAxis[0].min).toBeGreaterThan(95);
+  expect(focused.axisEndTime).toBe(at(5));
+  const inspected = options(rows, { markingDetail: 'focused', selectedEngineId: objective.id });
+  expect(inspected.visibleEngineIds).toEqual(new Set([pivots.id, objective.id]));
+  expect(inspected.axisEndTime).toBe(at(8));
+  const detailed = options(rows, { markingDetail: 'all' });
+  expect(detailed.visibleEngineIds).toEqual(focused.availableEngineIds);
+  expect(detailed.option.yAxis[0].min).toBeLessThan(75);
 });
 
 test('a recorded settlement published after close uses its actual time without adding a price', () => {

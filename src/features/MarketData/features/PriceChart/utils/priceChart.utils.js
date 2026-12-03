@@ -17,9 +17,9 @@ const AXIS_COLOR = '#afc3b6';
 const getChartLayout = (chartHeight, indicatorPanes, priceAxisWidth = 80) => {
   const indicatorCount = indicatorPanes.length;
   const height = Number.isFinite(chartHeight) && chartHeight > 0 ? chartHeight : 400;
-  const top = Math.min(8, height * 0.04);
-  const bottom = Math.min(26, height * 0.1);
-  const gap = Math.min(8, height * 0.04);
+  const top = Math.min(8, height * 0.025);
+  const bottom = Math.min(26, height * 0.09);
+  const gap = Math.min(8, height * 0.015);
   const available = height - top - bottom - gap * indicatorCount;
   const priceFraction = indicatorCount === 2 ? 0.52 : indicatorCount === 1 ? 0.7 : 1;
   const grid = [{ top, left: 8, right: priceAxisWidth, height: available * priceFraction }];
@@ -27,9 +27,9 @@ const getChartLayout = (chartHeight, indicatorPanes, priceAxisWidth = 80) => {
   let nextTop = top + grid[0].height + gap;
   indicatorPanes.forEach((id) => {
     const panelHeight = (available * (1 - priceFraction)) / indicatorCount;
-    const plotInset = Math.min(6, panelHeight / 4);
-    const bottomInset = Math.min(4, panelHeight / 8);
-    const headerHeight = Math.min(18, Math.max(0, panelHeight - plotInset - bottomInset - 1));
+    const plotInset = Math.min(6, panelHeight * 0.07);
+    const bottomInset = Math.min(4, panelHeight * 0.05);
+    const headerHeight = Math.min(18, panelHeight * 0.3);
     // DOM headers and ECharts plots share these bounds, with space for both endpoint labels.
     indicatorPanels.push({
       id,
@@ -223,6 +223,7 @@ export function getPriceChartOption({
   annotations = [],
   engineAnnotations = [],
   selectedEngineId = null,
+  markingDetail = 'focused',
   isDrawing = false,
   candleMinutes = 1,
   comparisonTime = null,
@@ -238,13 +239,19 @@ export function getPriceChartOption({
   const indicatorPanes = [...(showMacd ? ['macd'] : []), ...(showRsi ? ['rsi'] : [])];
   const panes = ['price', ...indicatorPanes];
   const drawable = getDrawableEngineAnnotations(engineAnnotations, source, panes);
-  const axisEndTime = getEngineAxisEnd(
+  const observedEnd = hasDeadline ? Math.max(endTime, deadline) : endTime;
+  const overview = getVisibleEngineAnnotations(
     drawable,
-    hasDeadline ? Math.max(endTime, deadline) : endTime,
+    { startTime, endTime: getEngineAxisEnd(drawable, observedEnd) },
+    markingDetail,
+    selectedEngineId,
   );
+  const axisEndTime = getEngineAxisEnd(overview.annotations, observedEnd);
   const visibleRange = getChartZoomRange(zoomRange, startTime, axisEndTime);
-  const engine = getVisibleEngineAnnotations(drawable, visibleRange);
   const isZoomed = visibleRange.startTime > startTime || visibleRange.endTime < axisEndTime;
+  const engine = isZoomed
+    ? getVisibleEngineAnnotations(drawable, visibleRange, markingDetail, selectedEngineId)
+    : overview;
   const isVisibleTime = (time) => time >= visibleRange.startTime && time <= visibleRange.endTime;
   const hasTarget = Number.isFinite(target) && target > 0;
   const hasCurrentPrice =
@@ -635,6 +642,7 @@ export function getPriceChartOption({
   return {
     hasTarget,
     visibleEngineIds: new Set(engine.annotations.map((row) => row.id)),
+    availableEngineIds: engine.availableIds,
     visibleRange,
     isZoomed,
     axisEndTime,

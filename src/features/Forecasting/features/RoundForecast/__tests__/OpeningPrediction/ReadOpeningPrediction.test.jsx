@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import Forecasting from '../../../../Forecasting';
@@ -63,8 +63,13 @@ const DashboardForecast = ({ now }) => {
   );
 };
 
+const showDetails = () => fireEvent.click(screen.getByRole('button', { name: 'Forecast details' }));
+const forecast = () => {
+  const dialog = screen.queryByRole('dialog', { name: 'Forecast details' });
+  return dialog ? within(dialog) : screen;
+};
 const openingRegion = () =>
-  within(screen.getByRole('region', { name: 'Original round prediction' }));
+  within(forecast().getByRole('region', { name: 'Original round prediction' }));
 afterEach(() => {
   global.fetch = originalFetch;
 });
@@ -86,14 +91,17 @@ it('keeps the issued side through a delayed read, observes independently of sele
   });
   const view = render(<DashboardForecast now={start + 300_000} />);
   expect(await openingRegion().findByText('UP')).toBeVisible();
+  expect(openingRegion().queryByText('Official reference available')).toBeNull();
+  showDetails();
   expect(openingRegion().getByText('$50,016.00')).toBeVisible();
   expect(openingRegion().getByText('Bullish · CF Benchmarks BRTI')).toBeVisible();
   expect(openingRegion().getByText('Official reference available')).toBeVisible();
   await act(() => firstRead.send(viewOf(round, 'awaiting-reference')));
   expect(openingRegion().getByText('UP')).toBeVisible();
-  await user.selectOptions(
+  await user.click(forecast().getByRole('button', { name: 'Close' }));
+  await user.type(
     screen.getByRole('combobox', { name: 'Kalshi contract' }),
-    markets[1].ticker,
+    markets[1].ticker + '{Enter}',
   );
   expect(await openingRegion().findByText(/Prediction scheduled for/)).toBeVisible();
   expect(openingRegion().queryByText('UP')).toBeNull();
@@ -105,6 +113,7 @@ it('keeps the issued side through a delayed read, observes independently of sele
   current = next;
   view.rerender(<DashboardForecast now={next.startsAt} />);
   expect(await openingRegion().findByText('PASS')).toBeVisible();
+  showDetails();
   await act(() => slowWarmup.send(viewOf(round, 'issued', 'UP')));
   expect(openingRegion().queryByText('UP')).toBeNull();
   expect(openingRegion().getByText(/opening used Coinbase prices/)).toBeVisible();
@@ -153,7 +162,8 @@ it('distinguishes a missed opening, a missing reference and unavailable storage 
     expect(await openingRegion().findByText(label)).toBeVisible();
     expect(openingRegion().queryByText('PASS')).toBeNull();
     if (status === 'unrecorded-opening' || status === 'missed-opening') {
-      const monitoring = within(screen.getByRole('region', { name: 'Round monitoring' }));
+      showDetails();
+      const monitoring = within(forecast().getByRole('region', { name: 'Round monitoring' }));
       expect(monitoring.getByText('No recorded opening to monitor.')).toBeVisible();
     }
     view.unmount();
@@ -200,7 +210,11 @@ it('shows the next round before the bell, carries the side through rollover, and
   expect(await openingRegion().findByText('UP')).toBeVisible();
   expect(screen.queryByRole('region', { name: 'Next round prediction' })).toBeNull();
   view.rerender(<DashboardForecast now={next.startsAt - 60_000} />);
-  const preview = within(await screen.findByRole('region', { name: 'Next round prediction' }));
+  const nextCall = within(await screen.findByRole('region', { name: 'Next round prediction' }));
+  expect(await nextCall.findByText('DOWN')).toBeVisible();
+  expect(openingRegion().getByText('UP')).toBeVisible();
+  showDetails();
+  const preview = within(await forecast().findByRole('region', { name: 'Next round prediction' }));
   expect(await preview.findByText('DOWN')).toBeVisible();
   expect(preview.getByText('The direction follows the change in observed prices.')).toBeVisible();
   expect(openingRegion().getByText('UP')).toBeVisible();

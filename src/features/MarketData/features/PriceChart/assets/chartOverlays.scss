@@ -1,12 +1,12 @@
 .bitcoin-tracker .chart-overlays {
   min-width: 0;
-  padding: 0.5rem 0.75rem;
+  flex: 0 0 auto;
+  padding-block: 0.4rem 0;
   border-block-start: 1px solid var(--tracker-border);
-  font-size: 0.875rem;
+  font-size: 0.75rem;
 
-  select,
   button {
-    min-height: 2rem;
+    min-height: 1.75rem;
     max-width: 100%;
     color: inherit;
     background: var(--tracker-panel);
@@ -15,42 +15,60 @@
     padding: 0.2rem 0.45rem;
   }
 
-  summary {
-    cursor: pointer;
-    padding-block: 0.25rem;
-    width: fit-content;
+  button:disabled {
+    opacity: 0.5;
   }
 
-  :is(button, select, summary, input):focus-visible {
+  button:focus-visible {
     outline: 2px solid var(--tracker-green);
     outline-offset: 2px;
   }
 
-  .chart-overlays-bar,
-  .chart-overlays-timeframe,
-  .chart-mark-details-header {
+  .chart-overlays-bar {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.35rem 1rem;
+    gap: 0.3rem 0.5rem;
   }
 
-  .chart-overlays-bar select {
-    flex: 0 1 26rem;
+  .chart-marking-detail-control {
+    display: inline-flex;
+    gap: 0.5rem;
+    align-items: center;
+    color: var(--tracker-muted);
+  }
+
+  .chart-marking-picker {
+    flex: 1 1 9rem;
     min-width: 0;
   }
-
-  .chart-overlays-settings {
-    margin-block-start: 0.15rem;
+  .chart-detail-select {
+    width: 6rem;
   }
 
   .chart-overlays-empty {
     color: var(--tracker-muted);
     margin: 0.25rem 0 0;
   }
+}
 
+.chart-marking-dialog {
   .chart-overlays-timeframe {
-    margin-block: 0.35rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-block-end: 0.75rem;
+  }
+
+  .chart-timeframe-select {
+    width: 13rem;
+    max-width: 100%;
+  }
+
+  :is(button, summary, input[type='checkbox']):focus-visible {
+    outline: 2px solid var(--tracker-green);
+    outline-offset: 2px;
   }
 
   fieldset {
@@ -75,18 +93,16 @@
   }
 
   .chart-mark-details {
-    margin-block-start: 0.5rem;
-    border-block-start: 1px solid var(--tracker-border);
-    padding-block-start: 0.5rem;
     overflow-wrap: anywhere;
 
-    h4 {
-      margin: 0;
-      font-size: 1rem;
+    p {
+      margin-block: 0 0.5rem;
     }
 
-    p {
-      margin-block: 0.35rem;
+    summary {
+      cursor: pointer;
+      padding-block: 0.25rem;
+      width: fit-content;
     }
 
     dl {
@@ -103,5 +119,78 @@
     dd {
       margin: 0;
     }
+  }
+}
+
+.bitcoin-tracker .chart-marking-preview {
+  --preview-gap: 18px;
+  --preview-width: min(20rem, calc(100% - 1rem));
+
+  position: absolute;
+  z-index: 3;
+  left: clamp(0.5rem, var(--mark-x), calc(100% - var(--preview-width) - 0.5rem));
+  width: var(--preview-width);
+  max-height: calc(50% - var(--preview-gap));
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--tracker-border);
+  border-inline-start: 3px solid var(--mark-color);
+  border-radius: 5px;
+  background: var(--tracker-panel);
+  color: #e3eee6;
+  box-shadow: 0 3px 12px #0006;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+
+  .chart-preview-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .chart-preview-heading button {
+    display: grid;
+    place-items: center;
+    flex: 0 0 1.75rem;
+    height: 1.75rem;
+    margin: -0.25rem -0.4rem -0.25rem 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font-size: 1.2rem;
+    line-height: 1;
+
+    &:hover,
+    &:focus-visible {
+      background: #314238;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--tracker-green);
+    }
+  }
+
+  .chart-preview-details {
+    min-height: 1.5rem;
+    margin-block-start: 0.25rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--mark-color);
+    text-decoration: underline;
+  }
+
+  .chart-preview-meta {
+    margin-block-start: 0.125rem;
+    color: var(--mark-color);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  p {
+    margin: 0.35rem 0 0;
   }
 }

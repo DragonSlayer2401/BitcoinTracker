@@ -12,7 +12,7 @@ const contribution = {
   context: 'Chart context',
 };
 
-const geometryValue = (point) => {
+export const getAnnotationValue = (point) => {
   if (Number.isFinite(point?.price)) return formatPrice(point.price);
   if (Number.isFinite(point?.lower) && Number.isFinite(point?.upper)) {
     return formatPrice(point.lower) + ' – ' + formatPrice(point.upper);
@@ -40,7 +40,7 @@ export const getAnnotationCaption = (row) => {
     row.evidence?.horizonSeconds
       ? formatChartOverlayInterval(row.evidence.horizonSeconds) + ' ahead'
       : null,
-    geometryValue(point),
+    getAnnotationValue(point),
     formatDateTime(row.detectedAt),
   ]
     .filter(Boolean)
@@ -60,7 +60,8 @@ const getAnchorLines = (rows) => {
   return unique(
     anchors.map((point) => {
       const pivot = roles.get(point.id);
-      const price = geometryValue(point) || geometryValue({ lower: point.low, upper: point.high });
+      const price =
+        getAnnotationValue(point) || getAnnotationValue({ lower: point.low, upper: point.high });
       return [
         words(pivot?.role ?? point.role ?? point.kind ?? point.basis),
         words(pivot?.status ?? point.status),
@@ -81,7 +82,7 @@ const Detail = ({ name, value }) =>
     </div>
   ) : null;
 
-export default function ChartAnnotationDetails({ row, relatedRows = [], onClose }) {
+export default function ChartAnnotationDetails({ row, relatedRows = [] }) {
   const group = [row, ...relatedRows.filter((related) => related.id !== row.id)];
   const evidence = row.evidence ?? {};
   const anchors = getAnchorLines(group);
@@ -98,12 +99,6 @@ export default function ChartAnnotationDetails({ row, relatedRows = [], onClose 
   const conflicts = joined(group.flatMap((item) => item.evidence?.contradicting ?? []));
   return (
     <section className="chart-mark-details" aria-label="Selected chart marking">
-      <div className="chart-mark-details-header">
-        <h4>{row.label}</h4>
-        <button type="button" onClick={onClose} aria-label="Close marking details">
-          Close
-        </button>
-      </div>
       <p>{row.explanation}</p>
       <dl>
         <Detail
@@ -142,7 +137,7 @@ export default function ChartAnnotationDetails({ row, relatedRows = [], onClose 
                 ? 'MACD'
                 : 'Price level'
           }
-          value={geometryValue(point)}
+          value={getAnnotationValue(point)}
         />
         <Detail
           name="Supporting evidence"
@@ -186,7 +181,7 @@ export default function ChartAnnotationDetails({ row, relatedRows = [], onClose 
                 'An eligible close ' +
                 (item.evidence.breakoutDirection === 'bullish' ? 'above ' : 'below ') +
                 'the fitted boundary would confirm the formation. Its last measured level was ' +
-                geometryValue(item.geometry.points.at(-1)) +
+                getAnnotationValue(item.geometry.points.at(-1)) +
                 '.',
             )
             .join(' ')}
@@ -196,7 +191,7 @@ export default function ChartAnnotationDetails({ row, relatedRows = [], onClose 
           name={row.family === 'pattern' ? 'Measured objectives' : 'Scenario objectives'}
           value={unique(
             objectives.map((item) =>
-              [words(item.direction), geometryValue(item.geometry.points.at(-1))]
+              [words(item.direction), getAnnotationValue(item.geometry.points.at(-1))]
                 .filter(Boolean)
                 .join(' '),
             ),

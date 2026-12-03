@@ -22,11 +22,13 @@ import { COINBASE_CHART_DRAWINGS_STORAGE_KEY } from './utils/chartDrawings.utils
 import useBenchmarkChartHistory from './hooks/useBenchmarkChartHistory';
 import useChartDrawings from './hooks/useChartDrawings';
 import useChartDrawingInteraction from './hooks/useChartDrawingInteraction';
+import useChartMarkingInspection from './hooks/useChartMarkingInspection';
 import ChartDrawingControls from './components/ChartDrawingControls';
 import ChartReadout from './components/ChartReadout';
 import ChartIndicatorPanels from './components/ChartIndicatorPanels';
 import ChartToolbar from './components/ChartToolbar';
 import ChartOverlayControls from './components/ChartOverlayControls';
+import ChartMarkingPreview from './components/ChartMarkingPreview';
 import {
   defaultOverlayPreferences,
   getChartOverlayIntervals,
@@ -49,6 +51,7 @@ echarts.use([
 ]);
 const MINUTE = 60_000;
 const CHART_OPTIONS = Object.freeze({ renderer: 'svg' });
+const chartRendererStyle = { height: '100%', width: '100%' };
 const REPLACED_CHART_OPTIONS = ['series', 'grid', 'xAxis', 'yAxis'];
 const EMPTY_READINGS = [];
 const COINBASE_HISTORY_MINUTES = [15, 30, 60, 120, 180];
@@ -89,7 +92,6 @@ const ChartViewport = ({
   const sourceLabel = isCoinbase ? 'Coinbase BTC/USD' : 'BRTI';
   const displayedDeadline = isCoinbase ? null : deadline;
   const [windowMinutes, setWindowMinutes] = useState(reviewing ? 30 : 60);
-  const [selectedId, setSelectedId] = useState(null);
   const [view, setView] = useState('candles');
   const [candleMinutes, setCandleMinutes] = useState(1);
   const [enabledIndicators, setEnabledIndicators] = useState({ macd: true, rsi: true, ema: false });
@@ -97,7 +99,17 @@ const ChartViewport = ({
   const [comparison, setComparison] = useState(null);
   const [zoomRange, setZoomRange] = useState(null);
   const [activeTool, setActiveTool] = useState('select');
+  const {
+    selectedId,
+    preview,
+    previewRef,
+    selectMarking,
+    markingEvents,
+    keepPreview,
+    leavePreview,
+  } = useChartMarkingInspection(activeTool !== 'select');
   const [isToolsOpen, setIsToolsOpen] = useState(false);
+  const [markingDialog, setMarkingDialog] = useState(null);
   const [chart, setChart] = useState(null);
   const [chartHeight, setChartHeight] = useState(240);
   const chartRef = useRef(null);
@@ -187,6 +199,7 @@ const ChartViewport = ({
     option,
     axisEndTime,
     visibleEngineIds,
+    availableEngineIds,
     hasTarget,
     inspectionIndexes,
     visibleRange,
@@ -211,6 +224,7 @@ const ChartViewport = ({
         showEma: enabledIndicators.ema,
         annotations,
         engineAnnotations,
+        markingDetail: preferences.detail,
         selectedEngineId: selectedId,
         isDrawing: activeTool !== 'select',
         candleMinutes,
@@ -234,6 +248,7 @@ const ChartViewport = ({
       enabledIndicators,
       annotations,
       engineAnnotations,
+      preferences.detail,
       selectedId,
       activeTool,
       candleMinutes,
@@ -248,6 +263,33 @@ const ChartViewport = ({
     () => engineAnnotations.filter((row) => visibleEngineIds.has(row.id)),
     [engineAnnotations, visibleEngineIds],
   );
+  const availableEngineRows = useMemo(
+    () => engineAnnotations.filter((row) => availableEngineIds.has(row.id)),
+    [engineAnnotations, availableEngineIds],
+  );
+  const previewRow = preview && visibleEngineRows.find((row) => row.id === preview.id);
+  const isPreviewOpen = Boolean(previewRow) && !isToolsOpen;
+  const dismissPreview = useCallback(() => {
+    selectMarking(null);
+  }, [selectMarking]);
+  useEffect(() => {
+    if (!isPreviewOpen) return;
+    const onEscape = (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.target.closest?.('[role="combobox"][aria-expanded="true"]')) return;
+      // Dialogs are appended in stacking order. Touch selection can leave focus on the body.
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"], dialog[open]');
+      const topDialog = dialogs[dialogs.length - 1];
+      if (topDialog && !topDialog.contains(canvasRef.current)) return;
+      event.stopPropagation();
+      if (event.target.closest?.('.chart-marking-preview')) {
+        canvasRef.current?.focus({ preventScroll: true });
+      }
+      dismissPreview();
+    };
+    document.addEventListener('keydown', onEscape, true);
+    return () => document.removeEventListener('keydown', onEscape, true);
+  }, [isPreviewOpen, dismissPreview]);
   const visibleIndexes = allObservations.reduce((indexes, point, index) => {
     if (point.time >= visibleRange.startTime && point.time <= visibleRange.endTime)
       indexes.push(index);
@@ -314,11 +356,7 @@ const ChartViewport = ({
 
   const chartEvents = useMemo(
     () => ({
-      click: (event) => {
-        if (activeTool === 'select' && event.seriesId?.startsWith('engine:')) {
-          setSelectedId(event.seriesId.slice('engine:'.length));
-        }
-      },
+      ...markingEvents,
       datazoom: (_event, instance) => {
         const range = instance.getOption().dataZoom?.find((item) => item.id === 'time-zoom');
         if (
@@ -338,7 +376,7 @@ const ChartViewport = ({
         if (Number.isFinite(axis?.value)) setInspectedTime(axis.value);
       },
     }),
-    [activeTool],
+    [markingEvents],
   );
 
   const showHistoricalPoint = (index) => {
@@ -379,7 +417,7 @@ const ChartViewport = ({
     setChart(null);
   };
   const handleKeyDown = (event) => {
-    if (event.key === 'Escape' && activeTool !== 'select') {
+    if (event.key === 'Escape' && activeTool !== 'select' && !markingDialog) {
       event.stopPropagation();
       setActiveTool('select');
     }
@@ -614,6 +652,7 @@ const ChartViewport = ({
           )}
           <div
             className={`price-chart-frame position-relative ${activeTool !== 'select' ? 'drawing-active' : ''}`}
+            onPointerLeave={leavePreview}
           >
             <ChartIndicatorPanels
               panels={indicatorPanels}
@@ -634,11 +673,27 @@ const ChartViewport = ({
                 option={option}
                 opts={CHART_OPTIONS}
                 className="price-chart-renderer"
+                style={chartRendererStyle}
                 replaceMerge={REPLACED_CHART_OPTIONS}
                 onEvents={chartEvents}
                 onChartReady={onChartReady}
               />
             </div>
+            {isPreviewOpen && (
+              <ChartMarkingPreview
+                previewRef={previewRef}
+                row={previewRow}
+                anchor={preview.anchor}
+                isPinned={previewRow.id === selectedId}
+                onEnter={keepPreview}
+                onLeave={leavePreview}
+                onShowDetails={() => setMarkingDialog('details')}
+                onClose={() => {
+                  dismissPreview();
+                  canvasRef.current?.focus({ preventScroll: true });
+                }}
+              />
+            )}
           </div>
           {observations.length > 0 ? (
             <div className="chart-inspection d-flex align-items-center justify-content-between gap-2">
@@ -699,6 +754,7 @@ const ChartViewport = ({
                 <i className="legend-area settlement" /> Final minute · {formatTime(deadline)}
               </span>
             )}
+            {visibleEngineRows.length > 0 && <span>Hover or tap a marking for details.</span>}
           </figcaption>
           {settlement.sampleCount > 0 && (
             <p className="chart-settlement-note small text-secondary mb-0 mt-1">
@@ -723,8 +779,9 @@ const ChartViewport = ({
             Drawing tools place horizontal and vertical lines with one click, or a trend line with
             two clicks. Tools contains drawing placement, indicators, and comparison controls.
             Drawings lists saved lines with exact editing, individual deletion, and Clear all
-            drawings. Zoom and pan controls are directly below the plot. Indicators use complete
-            observed candles. Gaps and warmup periods are left blank.
+            drawings. Use the Inspect a marking selector below the plot to read the explanation for
+            an analysis marking. Zoom and pan controls are directly below the plot. Indicators use
+            complete observed candles. Gaps and warmup periods are left blank.
           </span>
         </figure>
       ) : (
@@ -743,8 +800,11 @@ const ChartViewport = ({
         preferences={preferences}
         onPreferencesChange={setPreferences}
         visibleRows={visibleEngineRows}
+        availableRows={availableEngineRows}
         selectedId={selectedId}
-        onSelect={setSelectedId}
+        onSelect={selectMarking}
+        dialog={markingDialog}
+        onDialogChange={setMarkingDialog}
         intervals={intervals}
         emptyMessage={emptyMessage}
         marketRows={marketRows}
@@ -752,9 +812,11 @@ const ChartViewport = ({
       />
     </>
   );
+  const chartSize = { '--chart-pane-count': indicatorPanels.length };
   return (
     <section
       className={`market-chart trading-chart ${isCoinbase ? 'coinbase-price-chart' : ''} ${isPriceRising ? 'trend-up' : 'trend-down'}`}
+      style={chartSize}
       aria-labelledby={`${chartId}-heading`}
       onKeyDown={handleKeyDown}
     >
@@ -771,6 +833,7 @@ const ChartViewport = ({
             <Modal.Body className="bitcoin-tracker p-3" onKeyDown={handleKeyDown}>
               <div
                 className={`market-chart trading-chart expanded-chart ${isCoinbase ? 'coinbase-price-chart' : ''} ${isPriceRising ? 'trend-up' : 'trend-down'}`}
+                style={chartSize}
               >
                 {content}
               </div>

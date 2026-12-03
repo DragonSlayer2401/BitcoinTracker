@@ -1,11 +1,16 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
+import SearchableSelect from '@/components/SearchableSelect';
 import BitcoinPriceSummary from './features/MarketFeeds/components/BitcoinPriceSummary';
 import PriceChart from './features/PriceChart/PriceChart';
 import { getCoinbaseChartData } from './features/PriceChart/utils/coinbaseChart.utils';
 
 const sourceLabels = { 'coinbase-btc-usd': 'Coinbase BTC/USD', 'cf-brti': 'CF Benchmarks BRTI' };
+const sourceOptions = [
+  { value: 'auto', label: 'Follow analysis' },
+  ...Object.entries(sourceLabels).map(([value, label]) => ({ value, label })),
+];
 const emptyRows = [];
 
 const MarketData = ({
@@ -20,6 +25,7 @@ const MarketData = ({
   roundSelector,
 }) => {
   const [preferredSource, setPreferredSource] = useState('auto');
+  const sourceId = useId();
   const { benchmarkData, candles, ticker, isQuoteFresh, hasQuoteError, currentMarket } = marketData;
   const { chartData, evaluatedAt } = useMemo(() => {
     // A socket update can arrive between clock ticks; evaluate it against the actual current time.
@@ -87,20 +93,17 @@ const MarketData = ({
         emptyMessage={emptyMessage}
         contextControls={
           <div className="chart-context-controls">
-            <label>
-              Price source{' '}
-              <select
-                value={preferredSource}
-                onChange={(event) => setPreferredSource(event.target.value)}
-              >
-                <option value="auto">Follow analysis</option>
-                {Object.entries(sourceLabels).map(([id, label]) => (
-                  <option key={id} value={id}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="chart-context-field">
+              <label htmlFor={sourceId}>Price source</label>
+              <SearchableSelect
+                compact
+                inputId={sourceId}
+                className="chart-source-select"
+                options={sourceOptions}
+                value={sourceOptions.find((option) => option.value === preferredSource)}
+                onChange={(option) => setPreferredSource(option.value)}
+              />
+            </div>
             {roundSelector}
             {historyStatus === 'error' && (
               <span role="status">

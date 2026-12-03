@@ -1,5 +1,17 @@
 .bitcoin-tracker .market-chart.trading-chart {
+  --chart-price-height: 194px;
+  --chart-pane-height: 64px;
+  --chart-plot-height: calc(
+    var(--chart-price-height) + var(--chart-pane-count) * var(--chart-pane-height)
+  );
+  --chart-plot-min: calc(140px + var(--chart-pane-count) * 52px);
+
   min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  padding-top: 8px;
 
   .chart-context-controls {
     display: flex;
@@ -10,7 +22,7 @@
     color: var(--tracker-muted);
     font-size: 12px;
 
-    label {
+    .chart-context-field {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
@@ -18,17 +30,16 @@
       max-width: 100%;
     }
 
-    select {
+    .chart-source-select,
+    .chart-round-select {
       max-width: 100%;
-      width: auto;
-      background-color: var(--tracker-panel);
-      color: inherit;
-      border: 1px solid var(--tracker-border);
-      border-radius: 4px;
-      font: inherit;
-      padding: 3px 6px;
-      appearance: auto;
-      background-image: none;
+      min-width: 0;
+    }
+    .chart-source-select {
+      width: 9.75rem;
+    }
+    .chart-round-select {
+      width: 11.5rem;
     }
   }
 
@@ -89,15 +100,18 @@
   }
 
   figure {
-    justify-content: flex-start;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
     min-height: 0;
+    min-width: 0;
   }
 
   .trading-chart-readout {
     flex: 0 0 auto;
     padding-top: 4px;
-    min-height: 42px;
-    font-size: 10px;
+    min-height: 40px;
+    font-size: 11px;
     line-height: 1.65;
     font-variant-numeric: tabular-nums;
     color: var(--tracker-muted);
@@ -132,6 +146,9 @@
     flex-wrap: wrap;
     gap: 0 10px;
     min-height: 17px;
+    &:empty {
+      display: none;
+    }
   }
   .macd-readout {
     color: #a7c9ff;
@@ -144,19 +161,18 @@
   }
 
   .price-chart-frame,
-  .price-chart-canvas {
+  .chart-empty {
     width: 100%;
     min-width: 0;
+    // Let a laptop grid row start at the readable floor and give its remaining
+    // space to the plot. An intrinsic preferred height can force the row taller.
+    flex: 1 1 var(--chart-plot-min);
+    min-height: var(--chart-plot-min);
   }
   .price-chart-canvas {
-    height: clamp(220px, 29svh, 260px);
+    position: absolute;
+    inset: 0;
   }
-  .price-chart-renderer {
-    // ECharts defaults to a 300px inline height; the trading panel owns its height.
-    height: 100% !important;
-    width: 100%;
-  }
-
   .chart-indicator-panel {
     position: absolute;
     inset-inline: 0;
@@ -238,19 +254,6 @@
     flex: 1 0 auto;
     min-height: 100%;
     padding-top: 0;
-    // The modal scrolls when an explanation or settings need more room.
-    figure {
-      min-height: min-content;
-    }
-    .price-chart-frame {
-      flex: 1;
-      min-height: 340px;
-    }
-    .price-chart-canvas {
-      position: absolute;
-      inset: 0;
-      height: 100%;
-    }
     .trading-chart-readout {
       font-size: 12px;
       min-height: 46px;
@@ -263,81 +266,53 @@
     }
   }
 
-  @media (max-width: 767.98px) {
-    .price-chart-canvas {
-      height: 270px;
-    }
-    .chart-inspection-hint {
-      display: none;
-    }
-    .chart-tools {
-      row-gap: 0 !important;
+  &:not(.expanded-chart) {
+    .chart-header .btn-chart {
+      min-height: 30px;
+      padding-inline: 8px;
     }
   }
 
-  @media (min-width: 1200px) and (max-height: 850px) {
+  @media (max-width: 991.98px) {
     &:not(.expanded-chart) {
-      // Leave room for the existing price summary and bottom dashboard panels.
-      height: clamp(300px, calc(100svh - 415px), 425px);
-      flex: 0 0 auto;
-
-      .price-chart-frame {
-        flex: 1;
-        min-height: 130px;
-      }
-
-      .price-chart-canvas {
-        position: absolute;
-        inset: 0;
-        height: 100%;
+      .price-chart-frame,
+      .chart-empty {
+        flex: 0 0 var(--chart-plot-height);
       }
     }
+  }
 
-    &:not(.expanded-chart) .chart-legend {
-      font-size: 10px;
-      column-gap: 8px !important;
+  @media (min-width: 992px) {
+    &:not(.expanded-chart) {
+      --chart-plot-min: calc(
+        clamp(112px, 18svh, 140px) + var(--chart-pane-count) * clamp(40px, 7svh, 52px)
+      );
     }
+  }
 
-    &:not(.expanded-chart) .trading-chart-readout {
-      min-height: 36px;
+  @media (min-width: 992px) and (max-height: 640px) {
+    &:not(.expanded-chart) {
+      padding-top: 4px;
+
+      .chart-context-controls {
+        margin-block: 2px;
+      }
+      .chart-header .btn-chart {
+        min-height: 26px;
+      }
+      .trading-chart-readout {
+        min-height: 34px;
+        line-height: 1.35;
+      }
+      .chart-overlays {
+        padding-top: 0.25rem;
+      }
     }
   }
 }
 
 .chart-focus-modal.modal {
   padding: 0 !important;
-}
-
-// Both price sources use the full workstation plot, including on shorter desktops.
-.bitcoin-tracker .market-panel > .market-chart.trading-chart:not(.expanded-chart) {
-  flex: 1 1 auto;
-  height: auto;
-  min-height: 0;
-  padding-top: 8px;
-
-  figure {
-    flex: 1;
-  }
-  .price-chart-frame {
-    flex: 1;
-    min-height: 340px;
-  }
-  .price-chart-canvas {
-    position: absolute;
-    inset: 0;
-    height: 100%;
-  }
-  .trading-chart-readout {
-    min-height: 30px;
-    font-size: 11px;
-  }
-  .chart-indicator-readout:empty {
-    display: none;
-  }
-  .chart-header .btn-chart {
-    min-height: 30px;
-    padding-inline: 9px;
-  }
 }
 
 .chart-focus-modal .modal-body {
@@ -395,12 +370,6 @@
     --chart-cone: #2e7751;
     --chart-target: #f0c577;
 
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-    padding-top: 18px;
-
     &.trend-up {
       --chart-line: #4de6a2;
       --chart-cone: #2e7751;
@@ -412,14 +381,6 @@
     &.trend-neutral {
       --chart-line: #afc3b6;
       --chart-cone: #4e6758;
-    }
-
-    figure {
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      flex: 1;
-      min-width: 0;
     }
   }
 
@@ -440,8 +401,6 @@
   }
 
   .chart-empty {
-    flex: 1;
-    min-height: 190px;
     font-size: 12px;
     background: repeating-linear-gradient(
       to bottom,
@@ -479,23 +438,5 @@
     height: 10px;
     background: var(--chart-cone);
     border-radius: 2px;
-  }
-
-  @media (min-width: 1200px) {
-    .market-chart {
-      padding-top: 10px;
-    }
-  }
-
-  @media (min-width: 768px) and (max-width: 1199.98px) {
-    .market-chart {
-      padding-top: 0;
-    }
-  }
-
-  @media (max-width: 767.98px) {
-    .market-chart {
-      padding-top: 20px;
-    }
   }
 }

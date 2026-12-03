@@ -1,6 +1,10 @@
-.schedule-select {
-  .schedule-select-control {
-    min-height: 32px;
+.tracker-select {
+  --select-height: 32px;
+  min-width: 0;
+  max-width: 100%;
+
+  .tracker-select__control {
+    min-height: var(--select-height);
     border: 1px solid #60796b;
     border-radius: 6px;
     background: #101814;
@@ -8,36 +12,50 @@
     font-size: 12px;
     cursor: pointer;
 
-    &.schedule-select-focused {
+    &--is-focused {
       border-color: #4de6a2;
-      outline: 3px solid #72efb7;
+      outline: 3px solid #72efb7 !important;
       outline-offset: 3px;
     }
 
-    &.schedule-select-disabled {
+    &--is-disabled {
       background: #17201d;
       color: #a2b4a8;
       cursor: default;
     }
   }
 
-  .schedule-select-value {
-    padding: 4px 8px;
+  .tracker-select__value-container {
+    padding: 2px 8px;
   }
 
-  .schedule-select-selection {
+  .tracker-select__single-value,
+  .tracker-select__input-container {
     color: inherit;
   }
 
-  .schedule-select-arrow {
-    padding: 4px 8px;
+  .tracker-select__placeholder,
+  .tracker-select__indicator {
     color: #a2b4a8;
+  }
+
+  .tracker-select__indicator {
+    padding: 3px 5px;
+    svg {
+      width: 16px;
+      height: 16px;
+    }
+  }
+
+  &.tracker-select-compact {
+    --select-height: 28px;
   }
 }
 
-.schedule-select-menu-portal {
-  .schedule-select-menu {
-    margin: 6px 0;
+body .tracker-select__menu-portal {
+  z-index: 1000;
+  .tracker-select__menu {
+    margin: 4px 0;
     border: 1px solid #60796b;
     border-radius: 6px;
     background: #121b17;
@@ -47,22 +65,26 @@
     overflow: hidden;
   }
 
-  .schedule-select-options {
+  .tracker-select__menu-list {
     padding: 4px;
   }
 
-  .schedule-select-option {
+  .tracker-select__option,
+  .tracker-select__menu-notice {
     padding: 7px 8px;
     border-radius: 4px;
+    overflow-wrap: anywhere;
+  }
+  .tracker-select__option {
     cursor: pointer;
 
-    &.schedule-option-selected {
+    &--is-selected {
       background: #153526;
       color: #72efb7;
       font-weight: 600;
     }
 
-    &.schedule-option-focused {
+    &--is-focused {
       background: #234832;
       color: #e7f0e9;
       outline: 2px solid #72efb7;
@@ -72,17 +94,22 @@
 }
 
 @media (max-width: 767.98px) {
-  .schedule-select .schedule-select-control {
-    min-height: 38px;
-    font-size: 14px;
+  .tracker-select {
+    --select-height: 38px;
+    &.tracker-select-compact {
+      --select-height: 32px;
+    }
+    .tracker-select__control {
+      font-size: 14px;
+    }
   }
 
-  .schedule-select-menu-portal {
-    .schedule-select-menu {
+  body .tracker-select__menu-portal {
+    .tracker-select__menu {
       font-size: 14px;
     }
 
-    .schedule-select-option {
+    .tracker-select__option {
       padding: 10px 8px;
     }
   }

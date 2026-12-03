@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import ChartOverlayControls from '../../components/ChartOverlayControls';
 import {
   defaultOverlayPreferences,
@@ -155,11 +156,16 @@ const marketRows = [
   }),
 ];
 
+const DialogControls = (props) => {
+  const [dialog, onDialogChange] = useState(null);
+  return <ChartOverlayControls {...props} dialog={dialog} onDialogChange={onDialogChange} />;
+};
+
 const Controls = () => {
   const [preferences, setPreferences] = useState(defaultOverlayPreferences);
   const [selectedId, onSelect] = useState(null);
   return (
-    <ChartOverlayControls
+    <DialogControls
       marketRows={marketRows}
       visibleRows={select({ marketRows, preferences, selectedId })}
       intervals={getChartOverlayIntervals(marketRows)}
@@ -171,11 +177,18 @@ const Controls = () => {
   );
 };
 
-it('inspects formation evidence, conditions, objectives and pivots from the keyboard-accessible picker', () => {
+it('inspects formation evidence, conditions, objectives and pivots from the keyboard-accessible picker', async () => {
+  const user = userEvent.setup();
   render(<Controls />);
   const inspect = screen.getByRole('combobox', { name: 'Inspect a chart marking' });
-  fireEvent.change(inspect, { target: { value: formation.id } });
-  const details = within(screen.getByRole('region', { name: 'Selected chart marking' }));
+  await user.type(inspect, 'pivots');
+  expect(screen.getByRole('option', { name: /Double top pivots/ })).toBeVisible();
+  expect(screen.queryByRole('option', { name: /neckline/ })).toBeNull();
+  await user.keyboard('{Enter}');
+  const trigger = screen.getByRole('button', { name: 'Marking details' });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const details = within(screen.getByRole('dialog', { name: 'Double top pivots' }));
   expect(details.getByRole('heading', { name: 'Double top pivots' })).toBeVisible();
   for (const text of [
     'equal highs',
@@ -190,11 +203,13 @@ it('inspects formation evidence, conditions, objectives and pivots from the keyb
   fireEvent.click(details.getByText('Detector anchors (1)'));
   expect(details.getByText(/first extreme · confirmed · \$80,010/)).toBeVisible();
   fireEvent.click(details.getByRole('button', { name: 'Close marking details' }));
-  expect(inspect).toHaveFocus();
+  expect(trigger).toHaveFocus();
+  expect(screen.getByText(/^Double top pivots ·/)).toBeVisible();
   expect(screen.queryByRole('region', { name: 'Selected chart marking' })).toBeNull();
 });
 
-it('offers all ten overlay toggles and lets a user show only completed formations on a selected timeframe', () => {
+it('offers all ten overlay toggles and lets a user show only completed formations on a selected timeframe', async () => {
+  const user = userEvent.setup();
   render(<Controls />);
   fireEvent.click(screen.getByText('Overlay settings'));
   expect(screen.getAllByRole('checkbox')).toHaveLength(10);
@@ -204,9 +219,14 @@ it('offers all ten overlay toggles and lets a user show only completed formation
   ).toBeVisible();
   fireEvent.click(screen.getByLabelText('Historical or completed patterns'));
   expect(screen.getByText('1 chart marking')).toBeVisible();
-  fireEvent.change(screen.getByLabelText('Evidence timeframe'), { target: { value: '60' } });
+  const timeframe = screen.getByRole('combobox', { name: 'Evidence timeframe' });
+  await user.type(timeframe, '1m');
+  await user.click(screen.getByRole('option', { name: '1m' }));
   expect(screen.queryByRole('combobox', { name: 'Inspect a chart marking' })).toBeNull();
-  fireEvent.change(screen.getByLabelText('Evidence timeframe'), { target: { value: '300' } });
+  await user.type(timeframe, '5m');
+  await user.click(screen.getByRole('option', { name: '5m' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close overlay settings' }));
+  await user.click(screen.getByRole('combobox', { name: 'Inspect a chart marking' }));
   expect(screen.getByRole('option', { name: /older formation/ })).toBeInTheDocument();
 });
 
@@ -229,14 +249,16 @@ it('holds a selected forecast across live issue replacement and clears it when i
     onSelect: selectIssue,
     selectedId: issue.id,
   };
-  const { rerender } = render(<ChartOverlayControls {...props} visibleRows={[issue]} />);
-  rerender(<ChartOverlayControls {...props} visibleRows={[next]} />);
+  const { rerender } = render(<DialogControls {...props} visibleRows={[issue]} />);
+  rerender(<DialogControls {...props} visibleRows={[next]} />);
+  expect(screen.getByText(/^Previous issue · original price estimate/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Marking details' }));
   expect(screen.getByText(/Inspecting a previous forecast issued/)).toBeVisible();
   expect(screen.getByText('Original forecast evidence.')).toBeVisible();
-  expect(screen.getByRole('combobox', { name: 'Inspect a chart marking' })).toHaveValue(issue.id);
+  fireEvent.click(screen.getByRole('button', { name: 'Close marking details' }));
   fireEvent.click(screen.getByText('Overlay settings'));
   fireEvent.click(screen.getByLabelText('Forecast paths'));
   expect(selectIssue).toHaveBeenCalledWith(null);
-  rerender(<ChartOverlayControls {...props} selectedId={null} visibleRows={[next]} />);
+  rerender(<DialogControls {...props} selectedId={null} visibleRows={[next]} />);
   expect(screen.queryByRole('region', { name: 'Selected chart marking' })).toBeNull();
 });

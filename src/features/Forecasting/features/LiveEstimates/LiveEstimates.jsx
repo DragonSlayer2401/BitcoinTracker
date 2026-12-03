@@ -7,6 +7,15 @@ const MarketPosition = ({ issue, target }) => {
   const anchor = issue?.anchor;
   const difference = anchor && Number.isFinite(target) ? anchor.price - target : null;
   const source = issue?.series?.sourceId;
+  const position =
+    difference == null
+      ? 'Unavailable'
+      : difference === 0
+        ? 'At target'
+        : difference > 0
+          ? 'Above target'
+          : 'Below target';
+  const sourceLabel = source === 'coinbase-btc-usd' ? 'Coinbase spot proxy' : outlookLabel(source);
   return (
     <section className="chart-position" aria-label="Current market position">
       <h3>Current market position</h3>
@@ -21,15 +30,7 @@ const MarketPosition = ({ issue, target }) => {
         </div>
         <div>
           <dt>Position</dt>
-          <dd>
-            {difference == null
-              ? 'Unavailable'
-              : difference === 0
-                ? 'At target'
-                : difference > 0
-                  ? 'Above target'
-                  : 'Below target'}
-          </dd>
+          <dd>{position}</dd>
         </div>
         {difference != null && (
           <div>
@@ -41,8 +42,7 @@ const MarketPosition = ({ issue, target }) => {
       <p className="chart-note">
         {anchor ? (
           <>
-            {source === 'coinbase-btc-usd' ? 'Coinbase spot proxy' : outlookLabel(source)} ·
-            Observed {formatTime(anchor.eventAt)}
+            {sourceLabel} · Observed {formatTime(anchor.eventAt)}
           </>
         ) : (
           'Waiting for a fresh reference price.'
@@ -52,13 +52,16 @@ const MarketPosition = ({ issue, target }) => {
   );
 };
 
-const LiveEstimates = ({ estimates }) => {
+const LiveEstimates = ({ estimates, compact = false, selectedHorizon, onHorizonChange }) => {
   const { chartIssue, chartSettlement, chartModelStatus } = estimates;
   return (
     <div className="chart-live-estimates">
-      <MarketPosition issue={chartIssue} target={chartSettlement?.target} />
+      {!compact && <MarketPosition issue={chartIssue} target={chartSettlement?.target} />}
       <IndependentChartForecast
         issue={chartIssue}
+        compact={compact}
+        selectedHorizon={selectedHorizon}
+        onHorizonChange={onHorizonChange}
         modelStatus={chartModelStatus}
         settlementHorizon={
           chartSettlement?.quality === 'chart-path-assumption'
@@ -66,7 +69,7 @@ const LiveEstimates = ({ estimates }) => {
             : null
         }
       />
-      <ChartSettlement projection={chartSettlement} />
+      {!compact && <ChartSettlement projection={chartSettlement} />}
     </div>
   );
 };

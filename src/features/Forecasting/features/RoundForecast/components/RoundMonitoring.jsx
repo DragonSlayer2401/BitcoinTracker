@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
+import SearchableSelect from '@/components/SearchableSelect';
 import { formatCountdown, formatDateTime, formatPrice } from '@/utils/format.utils';
 import { outlookLabel } from '../../../utils/outlookDisplay.utils';
 
@@ -33,7 +34,17 @@ const positionReasons = {
   official_market_settlement: 'The exchange has published its settlement.',
 };
 
-const PositionAdvice = ({ position, now, live, closed }) => {
+const positionLabel = (position) => {
+  const basis =
+    position.basis === 'hypothetical'
+      ? 'Hypothetical position'
+      : position.account === 'paper'
+        ? 'Paper account'
+        : 'Simulated advisor account';
+  return basis + (position.side ? ' · ' + position.side : '');
+};
+
+const PositionAdvice = ({ position, now, live, closed, compact = false }) => {
   const economics = position.economics;
   const validUntil = economics?.validUntil;
   const [expiredAt, setExpiredAt] = useState(null);
@@ -57,32 +68,36 @@ const PositionAdvice = ({ position, now, live, closed }) => {
   const actionableSale =
     quoteCurrent && comparisonAvailable && position.action === 'SELL ' + position.side;
   const action = final || (live && (!sell || actionableSale)) ? position.action : null;
-  const basis =
-    position.basis === 'hypothetical'
-      ? 'Hypothetical position'
-      : position.account === 'paper'
-        ? 'Paper account'
-        : 'Simulated advisor account';
   const quantity =
     Number.isFinite(position.quantity) && position.quantity > 0 ? position.quantity : null;
+  const advice =
+    action ??
+    (closed
+      ? 'Round closed'
+      : sell && live && comparisonAvailable && Number.isSafeInteger(validUntil) && !quoteCurrent
+        ? 'Exit quote expired'
+        : 'Awaiting a fresh recommendation');
+  const reason =
+    action &&
+    position.reason &&
+    (positionReasons[position.reason] ?? outlookLabel(position.reason));
+  if (compact) {
+    return (
+      <div className="position-reading" data-elevated={action === 'HOLD — ELEVATED RISK'}>
+        <div className="position-reading-heading">
+          <strong className="round-action" aria-live="polite">
+            {advice}
+          </strong>
+          <span>{positionLabel(position)}</span>
+        </div>
+        {reason && <p className="chart-note">{reason}</p>}
+      </div>
+    );
+  }
   return (
     <div className="round-advice">
-      <h4>
-        {basis}
-        {position.side ? ' · ' + position.side : ''}
-      </h4>
-      <p className="round-action">
-        {action ??
-          (closed
-            ? 'Round closed'
-            : sell &&
-                live &&
-                comparisonAvailable &&
-                Number.isSafeInteger(validUntil) &&
-                !quoteCurrent
-              ? 'Exit quote expired'
-              : 'Awaiting a fresh recommendation')}
-      </p>
+      <h4>{positionLabel(position)}</h4>
+      <p className="round-action">{advice}</p>
       {position.basis === 'hypothetical' && quantity && (
         <p className="chart-note">
           {quantity} {quantity === 1 ? 'contract' : 'contracts'} assumed
@@ -104,11 +119,7 @@ const PositionAdvice = ({ position, now, live, closed }) => {
       {position.evidenceStatus === 'unavailable' && (
         <p className="chart-note">Account records unavailable.</p>
       )}
-      {action && position.reason && (
-        <p className="chart-note">
-          {positionReasons[position.reason] ?? outlookLabel(position.reason)}
-        </p>
-      )}
+      {reason && <p className="chart-note">{reason}</p>}
       {missingComparison && (
         <p className="chart-note">Exit comparison · {outlookLabel(economics.reason)}</p>
       )}
@@ -145,8 +156,10 @@ const PositionAdvice = ({ position, now, live, closed }) => {
   );
 };
 
-const RoundMonitoring = ({ monitoring, opening, now }) => {
-  const { assessment, checked, unavailable } = monitoring;
+const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
+  const [selectedPositionId, setSelectedPositionId] = useState(null);
+  const positionId = useId();
+  const { assessment, checked, unavailable } = monitoring ?? {};
   const matches =
     assessment &&
     (!opening ||
@@ -157,7 +170,7 @@ const RoundMonitoring = ({ monitoring, opening, now }) => {
   const outcome = matches ? assessment.outcome?.result : null;
   const thesis = matches && !outcome ? assessment.thesis : null;
   const recovery = thesis?.recovery;
-  const readingAt = Math.max(now ?? 0, monitoring.receivedAt ?? 0);
+  const readingAt = Math.max(now ?? 0, monitoring?.receivedAt ?? 0);
   const closed = matches && readingAt >= assessment.round.expiresAt;
   // Persisted observations span ten seconds. Allow time for the active poll to return.
   const live =
@@ -178,6 +191,56 @@ const RoundMonitoring = ({ monitoring, opening, now }) => {
           : opening
             ? 'Waiting for an assessment of the recorded opening.'
             : 'Waiting for an opening record.';
+  const positions = (matches && assessment.positions) || [];
+  const renderAdvice = (position) => (
+    <PositionAdvice
+      key={position.id}
+      position={position}
+      now={readingAt}
+      live={live && !outcome}
+      closed={closed}
+      compact={compact}
+    />
+  );
+  if (compact) {
+    const choosePosition = positions.length > 2;
+    const selected =
+      choosePosition &&
+      (positions.find(({ id }) => id === selectedPositionId) ??
+        positions.find(({ holdingStatus }) => holdingStatus === 'held') ??
+        positions[0]);
+    const options = choosePosition
+      ? positions.map((position, index) => ({
+          value: position.id,
+          label: index + 1 + '. ' + positionLabel(position),
+        }))
+      : [];
+    return (
+      <section className="position-guidance" aria-label="Position guidance">
+        <div className="position-guidance-heading">
+          <h3>Position guidance</h3>
+          {choosePosition && (
+            <SearchableSelect
+              compact
+              className="position-picker"
+              inputId={positionId}
+              aria-label="Position to inspect"
+              options={options}
+              value={options.find((option) => option.value === selected.id)}
+              onChange={(option) => setSelectedPositionId(option.value)}
+            />
+          )}
+        </div>
+        {positions.length ? (
+          <div className="position-readings">
+            {selected ? renderAdvice(selected) : positions.map(renderAdvice)}
+          </div>
+        ) : (
+          <p className="chart-note">{matches ? 'No position guidance recorded.' : missing}</p>
+        )}
+      </section>
+    );
+  }
   return (
     <section className="round-monitoring" aria-label="Round monitoring">
       <h3>Round monitoring</h3>
@@ -254,24 +317,10 @@ const RoundMonitoring = ({ monitoring, opening, now }) => {
                       </dd>
                     </div>
                   )}
-                {Number.isFinite(recovery.remainingMs) && (
-                  <div>
-                    <dt>Time left at assessment</dt>
-                    <dd>{formatCountdown(recovery.remainingMs)}</dd>
-                  </div>
-                )}
               </dl>
             </>
           )}
-          {assessment.positions.map((position) => (
-            <PositionAdvice
-              key={position.id}
-              position={position}
-              now={readingAt}
-              live={live && !outcome}
-              closed={closed}
-            />
-          ))}
+          {positions.map(renderAdvice)}
         </>
       )}
     </section>

@@ -56,7 +56,7 @@ test('reads a falling chart while the current BRTI price is above target and com
   expect(settlement().getByText(/Uncalibrated settlement probabilities/)).toHaveTextContent(
     'From the 2 min price forecast',
   );
-  expect(chart().getByRole('combobox', { name: 'Price horizon' })).toHaveValue('120');
+  expect(chart().getByText('2 min')).toBeVisible();
   await view.user.click(chart().getByText('More chart evidence'));
   expect(chart().getByText('Market structure').nextElementSibling).toHaveTextContent(/bearish/i);
   expect(chart().getByText('Chart confirmation')).toBeVisible();
@@ -72,17 +72,17 @@ test('reads a falling chart while the current BRTI price is above target and com
   );
   expect(settlement().getByText('Central 80% of assumed paths')).toBeVisible();
   await view.update(now + 5000, fallingIndex(now + 5000, 50_049.5));
-  expect(chart().getByRole('combobox', { name: 'Price horizon' })).toHaveValue('60');
+  expect(chart().getByText('1 min')).toBeVisible();
   expect(settlement().getByText(/From the 1 min price forecast/)).toBeVisible();
   const before = screen.getByRole('region', { name: 'Kalshi settlement forecast' }).textContent;
-  await view.user.selectOptions(chart().getByRole('combobox', { name: 'Price horizon' }), '15');
-  expect(chart().getByRole('combobox', { name: 'Price horizon' })).toHaveValue('15');
+  await view.user.type(chart().getByRole('combobox', { name: 'Price horizon' }), '15 sec{Enter}');
+  expect(chart().getByText('15 sec')).toBeVisible();
   expect(screen.getByRole('region', { name: 'Kalshi settlement forecast' })).toHaveTextContent(
     before,
   );
   expect(screen.queryByText(/legacy|fixed checkpoint|compare forecasts/i)).not.toBeInTheDocument();
   await view.update(now + 10_000, fallingIndex(now + 10_000, 50_049));
-  expect(chart().getByRole('combobox', { name: 'Price horizon' })).toHaveValue('15');
+  expect(chart().getByText('15 sec')).toBeVisible();
   const later = eventEnd + 10 * 60_000;
   const followingMarket = createSpecifiedMarket({
     raw: createMarketMetadata({
@@ -99,7 +99,7 @@ test('reads a falling chart while the current BRTI price is above target and com
     marketAvailableAt: eventEnd,
   });
   expect(settlement().getByText(/From the 5 min price forecast/)).toBeVisible();
-  expect(chart().getByRole('combobox', { name: 'Price horizon' })).toHaveValue('15');
+  expect(chart().getByText('15 sec')).toBeVisible();
 });
 
 test('keeps the Coinbase chart available when BRTI settlement cannot be estimated and explains unsupported horizons', async () => {
@@ -116,13 +116,13 @@ test('keeps the Coinbase chart available when BRTI settlement cannot be estimate
     },
   });
   expect(position().getByText(/Coinbase spot proxy/)).toBeVisible();
-  expect(chart().getByRole('combobox', { name: 'Price horizon' })).toHaveValue('60');
+  expect(chart().getByText('1 min')).toBeVisible();
   expect(chart().getByText('Configured chart model unavailable.')).toBeVisible();
   expect(chart().getByText(/Chart heuristic · unvalidated/)).toBeVisible();
   expect(settlement().getByText('Settlement estimate unavailable')).toBeVisible();
   expect(settlement().getByText(/spot.*index|Coinbase.*BRTI/i)).toBeVisible();
   expect(settlement().queryByText(/\d%/)).not.toBeInTheDocument();
-  await view.user.selectOptions(chart().getByRole('combobox', { name: 'Price horizon' }), '15');
+  await view.user.type(chart().getByRole('combobox', { name: 'Price horizon' }), '15 sec{Enter}');
   expect(chart().getByText('Insufficient chart evidence')).toBeVisible();
   expect(chart().queryByText('Expected price')).not.toBeInTheDocument();
 });
@@ -143,7 +143,7 @@ test('shows the developing reversal, its observed levels and its limited reach b
     markets: [market],
     feedOverrides: { candles, candlesAvailableAt: now },
   });
-  await view.user.selectOptions(chart().getByRole('combobox', { name: 'Price horizon' }), '180');
+  await view.user.type(chart().getByRole('combobox', { name: 'Price horizon' }), '3 min{Enter}');
   expect(chart().getByText('Double top', { selector: 'strong' }).parentElement).toHaveTextContent(
     'Developing',
   );

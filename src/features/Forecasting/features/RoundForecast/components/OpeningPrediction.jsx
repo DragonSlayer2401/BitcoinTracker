@@ -41,7 +41,12 @@ const pendingLabel = {
   'missing-reference': 'Opening forecast saved. No official reference was available before close.',
 };
 
-const OpeningPrediction = ({ opening, now, title = 'Original round prediction' }) => {
+const OpeningPrediction = ({
+  opening,
+  now,
+  title = 'Original round prediction',
+  compact = false,
+}) => {
   const { record, captureFailed, unavailable, startsAt } = opening;
   const decision = record?.decision;
   const technical = record?.technical;
@@ -69,13 +74,13 @@ const OpeningPrediction = ({ opening, now, title = 'Original round prediction' }
       <p aria-live="polite" className="opening-side">
         {message}
       </p>
-      {Number.isFinite(startsAt) && (
+      {!compact && Number.isFinite(startsAt) && (
         <p className="chart-note">
           Scheduled open{' '}
           <time dateTime={new Date(startsAt).toISOString()}>{formatDateTime(startsAt)}</time>
         </p>
       )}
-      {technical?.thesis?.outlook && (
+      {!compact && technical?.thesis?.outlook && (
         <dl className="chart-metrics">
           <div>
             <dt>
@@ -93,7 +98,7 @@ const OpeningPrediction = ({ opening, now, title = 'Original round prediction' }
       {confirmed && !side && (captureError || readError) && (
         <p className="chart-note">{captureError || readError}</p>
       )}
-      {side && (
+      {!compact && side && (
         <>
           {decision.schemaVersion === 'round-opening-decision-v2' && (
             <p className="chart-note">{describeTrend(technical, decision)}</p>

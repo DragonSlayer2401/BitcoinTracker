@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { Modal } from 'react-bootstrap';
+import SearchableSelect from '@/components/SearchableSelect';
 import { formatDateTime } from '@/utils/format.utils';
 import {
   chartOverlayGroups,
@@ -10,19 +12,26 @@ import ChartAnnotationDetails, { getAnnotationCaption } from './ChartAnnotationD
 import '../assets/chartOverlays.scss';
 
 const emptyRows = [];
+const detailOptions = [
+  { value: 'focused', label: 'Focused' },
+  { value: 'all', label: 'Detailed' },
+];
 
 export default function ChartOverlayControls({
   preferences = defaultOverlayPreferences,
   onPreferencesChange,
   visibleRows = emptyRows,
+  availableRows = visibleRows,
   selectedId,
   onSelect,
+  dialog,
+  onDialogChange,
   intervals = emptyRows,
   marketRows = emptyRows,
   roundRows = emptyRows,
   emptyMessage = '',
 }) {
-  const inspector = useRef(null);
+  const dialogHeading = useId();
   const [previousIssue, setPreviousIssue] = useState(null);
   const selected = visibleRows.find((row) => row.id === selectedId);
   const related = useMemo(() => {
@@ -48,6 +57,33 @@ export default function ChartOverlayControls({
       ? previousIssue
       : null;
   const inspected = selected ?? held?.row;
+  const markingOptions = useMemo(() => {
+    const options = availableRows.map((row) => ({
+      value: row.id,
+      label: getAnnotationCaption(row),
+    }));
+    if (held)
+      options.unshift({
+        value: held.row.id,
+        label: 'Previous issue · ' + getAnnotationCaption(held.row),
+      });
+    return options;
+  }, [availableRows, held]);
+  const timeframe = Number(preferences.timeframe) || preferences.timeframe;
+  const timeframeOptions = [
+    { value: 'auto', label: 'Prefer chart timeframe' },
+    { value: 'all', label: 'All timeframes' },
+    ...intervals.map((seconds) => ({ value: seconds, label: formatChartOverlayInterval(seconds) })),
+  ];
+  if (Number.isFinite(timeframe) && !intervals.includes(timeframe)) {
+    timeframeOptions.push({
+      value: timeframe,
+      label: formatChartOverlayInterval(timeframe) + ' · no evidence',
+    });
+  }
+  useEffect(() => {
+    if (dialog === 'details' && !inspected) onDialogChange(null);
+  }, [dialog, inspected, onDialogChange]);
   const update = (key, value) => {
     const next = { ...preferences, [key]: value };
     if (inspected && !isChartOverlayEnabled(inspected, next)) onSelect(null);
@@ -64,75 +100,106 @@ export default function ChartOverlayControls({
     <section className="chart-overlays" aria-label="Chart markings">
       <div className="chart-overlays-bar">
         <strong>
-          {visibleRows.length} chart {visibleRows.length === 1 ? 'marking' : 'markings'}
+          {visibleRows.length !== availableRows.length && `${visibleRows.length} of `}
+          {availableRows.length} chart {availableRows.length === 1 ? 'marking' : 'markings'}
         </strong>
-        {(visibleRows.length > 0 || held) && (
-          <select
-            ref={inspector}
+        <div className="chart-marking-detail-control">
+          <label htmlFor={dialogHeading + '-detail'}>Marking detail</label>
+          <SearchableSelect
+            compact
+            inputId={dialogHeading + '-detail'}
+            className="chart-detail-select"
+            options={detailOptions}
+            value={detailOptions.find((option) => option.value === preferences.detail)}
+            onChange={(option) => update('detail', option.value)}
+          />
+        </div>
+        {(availableRows.length > 0 || held) && (
+          <SearchableSelect
+            compact
+            isClearable
+            inputId={dialogHeading + '-marking'}
+            className="chart-marking-picker"
             aria-label="Inspect a chart marking"
-            value={inspected?.id ?? ''}
-            onChange={(event) => onSelect(event.target.value || null)}
-          >
-            <option value="">Inspect a marking…</option>
-            {held && (
-              <option value={held.row.id}>Previous issue · {getAnnotationCaption(held.row)}</option>
-            )}
-            {visibleRows.map((row) => (
-              <option key={row.id} value={row.id}>
-                {getAnnotationCaption(row)}
-              </option>
-            ))}
-          </select>
+            placeholder="Inspect a marking…"
+            options={markingOptions}
+            value={markingOptions.find((option) => option.value === inspected?.id) ?? null}
+            onChange={(option) => onSelect(option?.value ?? null)}
+          />
         )}
+        {(availableRows.length > 0 || held) && (
+          <button
+            type="button"
+            aria-label="Marking details"
+            aria-haspopup="dialog"
+            disabled={!inspected}
+            onClick={() => onDialogChange('details')}
+          >
+            Details
+          </button>
+        )}
+        <button type="button" aria-haspopup="dialog" onClick={() => onDialogChange('settings')}>
+          Overlay settings
+        </button>
       </div>
       {!visibleRows.length && <p className="chart-overlays-empty">{emptyText}</p>}
-      <details className="chart-overlays-settings">
-        <summary>Overlay settings</summary>
-        <label className="chart-overlays-timeframe">
-          Evidence timeframe
-          <select
-            value={preferences.timeframe}
-            onChange={(event) => update('timeframe', event.target.value)}
+      {(dialog === 'settings' || (dialog === 'details' && inspected)) && (
+        <Modal
+          show
+          onHide={() => onDialogChange(null)}
+          centered
+          scrollable
+          size={dialog === 'details' ? 'lg' : undefined}
+          className="tracker-modal chart-marking-dialog"
+          aria-labelledby={dialogHeading}
+        >
+          <Modal.Header
+            closeButton
+            closeLabel={dialog === 'settings' ? 'Close overlay settings' : 'Close marking details'}
           >
-            <option value="auto">Prefer chart timeframe</option>
-            <option value="all">All timeframes</option>
-            {intervals.map((seconds) => (
-              <option key={seconds} value={seconds}>
-                {formatChartOverlayInterval(seconds)}
-              </option>
-            ))}
-            {Number(preferences.timeframe) > 0 &&
-              !intervals.includes(Number(preferences.timeframe)) && (
-                <option value={preferences.timeframe}>
-                  {formatChartOverlayInterval(Number(preferences.timeframe))} · no evidence
-                </option>
-              )}
-          </select>
-        </label>
-        <fieldset>
-          <legend className="visually-hidden">Visible overlays</legend>
-          {chartOverlayGroups.map(([key, label]) => (
-            <label key={key}>
-              <input
-                type="checkbox"
-                checked={preferences[key]}
-                onChange={(event) => update(key, event.target.checked)}
-              />
-              {label}
-            </label>
-          ))}
-        </fieldset>
-      </details>
-      {held && <p>Inspecting a previous forecast issued {formatDateTime(held.row.detectedAt)}.</p>}
-      {inspected && (
-        <ChartAnnotationDetails
-          row={inspected}
-          relatedRows={held?.related ?? related}
-          onClose={() => {
-            onSelect(null);
-            inspector.current?.focus();
-          }}
-        />
+            <Modal.Title as="h3" id={dialogHeading} className="h5">
+              {dialog === 'settings' ? 'Overlay settings' : inspected.label}
+            </Modal.Title>
+          </Modal.Header>
+          <Modal.Body>
+            {dialog === 'settings' ? (
+              <>
+                <div className="chart-overlays-timeframe">
+                  <label htmlFor={dialogHeading + '-timeframe'}>Evidence timeframe</label>
+                  <SearchableSelect
+                    inputId={dialogHeading + '-timeframe'}
+                    className="chart-timeframe-select"
+                    options={timeframeOptions}
+                    value={timeframeOptions.find((option) => option.value === timeframe)}
+                    onChange={(option) => update('timeframe', option.value)}
+                  />
+                </div>
+                <fieldset>
+                  <legend className="visually-hidden">Visible overlays</legend>
+                  {chartOverlayGroups.map(([key, label]) => (
+                    <label key={key}>
+                      <input
+                        type="checkbox"
+                        checked={preferences[key]}
+                        onChange={(event) => update(key, event.target.checked)}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </fieldset>
+              </>
+            ) : (
+              <>
+                {held && (
+                  <p>
+                    Inspecting a previous forecast issued {formatDateTime(held.row.detectedAt)}.
+                  </p>
+                )}
+                <ChartAnnotationDetails row={inspected} relatedRows={held?.related ?? related} />
+              </>
+            )}
+          </Modal.Body>
+        </Modal>
       )}
     </section>
   );

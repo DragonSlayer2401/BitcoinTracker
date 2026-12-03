@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Alert, Button, ButtonGroup, Form, Modal } from 'react-bootstrap';
-import Select from 'react-select';
+import SearchableSelect from '@/components/SearchableSelect';
 import {
   CHART_DRAWING_COLORS,
   DEFAULT_DRAWING_COLOR,
@@ -8,7 +8,6 @@ import {
   MAXIMUM_DRAWING_LABEL_LENGTH,
   getValidatedChartDrawing,
 } from '../utils/chartDrawings.utils';
-import { selectClassNames } from '@/styles/selectControl';
 
 const drawingTypes = [
   { value: 'horizontal', label: 'Horizontal price line' },
@@ -192,16 +191,11 @@ export default function ChartDrawingControls({
             <Form.Label htmlFor="drawing-type" className="small mb-1">
               Drawing type
             </Form.Label>
-            <Select
+            <SearchableSelect
               inputId="drawing-type"
-              instanceId="drawing-type"
-              className="schedule-select schedule-select-menu-portal"
-              unstyled
-              classNames={selectClassNames}
               options={drawingTypes}
               value={drawingTypes.find((option) => option.value === editor.type)}
               onChange={(option) => updateEditor('type', option.value)}
-              isSearchable={false}
               isDisabled={disabled || Boolean(editor.id)}
             />
           </Form.Group>
@@ -218,16 +212,11 @@ export default function ChartDrawingControls({
             <Form.Label htmlFor="drawing-color" className="small mb-1">
               Line color
             </Form.Label>
-            <Select
+            <SearchableSelect
               inputId="drawing-color"
-              instanceId="drawing-color"
-              className="schedule-select schedule-select-menu-portal"
-              unstyled
-              classNames={selectClassNames}
               options={CHART_DRAWING_COLORS}
               value={CHART_DRAWING_COLORS.find((option) => option.value === editor.color)}
               onChange={(option) => updateEditor('color', option.value)}
-              isSearchable={false}
               isDisabled={disabled}
             />
           </Form.Group>

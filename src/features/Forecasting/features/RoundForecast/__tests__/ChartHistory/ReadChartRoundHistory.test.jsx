@@ -1,4 +1,5 @@
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { buildChartAnnotationSet } from '../../../ChartAnnotations/utils/chartAnnotationContract.utils';
 import ChartRoundSelector from '../../components/ChartRoundSelector';
 import useRoundChartHistory from '../../hooks/useRoundChartHistory';
@@ -168,18 +169,24 @@ it('advances the live selection at the next UTC opening and refreshes an archive
   await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(before + 1));
 });
 
-it('lets the user pin a completed quarter hour across rollover and return to live', () => {
+it('lets the user search for a completed quarter hour, pin it across rollover and return to live', async () => {
+  const user = userEvent.setup();
   const onChange = jest.fn();
   const { rerender } = render(<ChartRoundSelector now={start} value={null} onChange={onChange} />);
   const selector = screen.getByRole('combobox', { name: /chart round/i });
   const oldest = start - 12 * openingRoundDurationMs;
+  await user.click(selector);
   expect(screen.getAllByRole('option')).toHaveLength(13);
-  fireEvent.change(selector, { target: { value: String(oldest) } });
+  await user.type(selector, '13:00');
+  const archived = screen.getByRole('option', { name: /13:00/ });
+  await user.click(archived);
   expect(onChange).toHaveBeenCalledWith(oldest);
   rerender(
     <ChartRoundSelector now={start + openingRoundDurationMs} value={oldest} onChange={onChange} />,
   );
-  expect(selector).toHaveValue(String(oldest));
-  fireEvent.change(selector, { target: { value: '' } });
+  expect(screen.getByText(/13:00.*13:15/)).toBeVisible();
+  await user.type(selector, 'live');
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  await user.keyboard('{Enter}');
   expect(onChange).toHaveBeenLastCalledWith(null);
 });

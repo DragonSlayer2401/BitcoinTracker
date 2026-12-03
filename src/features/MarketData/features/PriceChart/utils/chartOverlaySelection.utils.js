@@ -12,6 +12,7 @@ export const chartOverlayGroups = [
 ];
 
 export const defaultOverlayPreferences = {
+  detail: 'focused',
   timeframe: 'auto',
   levels: true,
   patterns: true,
@@ -91,6 +92,72 @@ export const getChartOverlayIntervals = (marketRows = [], roundRows = []) => {
 };
 
 const relevanceRank = { primary: 4, supporting: 3, contradicting: 2, alternative: 1 };
+
+// Prefer a formation's pivot path or envelope over its individual edges,
+// and a forecast's path over a separate endpoint or objective marker.
+const contextKinds = [
+  'pattern-anchors',
+  'pattern-channel',
+  'pattern-footprint',
+  'pattern-boundary',
+  'trendline',
+  'channel',
+  'divergence-line',
+  'observed-range',
+  'pattern-event',
+  'swing-marker',
+];
+const projectionKinds = ['forecast-path', 'forecast-endpoint', 'price-objective'];
+const preferredKind = (rows, kinds) => {
+  for (const kind of kinds) {
+    const row = rows.find((item) => item.kind === kind);
+    if (row) return row;
+  }
+  return rows[0];
+};
+
+const getFocusGroup = (row) => {
+  const pane = row.geometry.panel ?? 'price';
+  if (pane !== 'price') return pane;
+  const group = overlayGroup(row);
+  if (row.kind === 'price-zone') {
+    return 'zone/' + (row.evidence?.currentRole ?? row.evidence?.originalRole ?? row.label);
+  }
+  if (group === 'patterns' && closedStates.has(row.state)) return 'history';
+  if (['paths', 'trades', 'invalidations', 'ranges'].includes(group)) return group;
+  return 'context';
+};
+
+export const getFocusedChartOverlays = (rankedRows, selectedId) => {
+  const groups = new Map();
+  for (const row of rankedRows) {
+    const group = getFocusGroup(row);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(row);
+  }
+  const focused = new Set([selectedId]);
+  for (const [group, rows] of groups) {
+    let representative = rows[0];
+    if (group === 'context' || group === 'history') {
+      // The incoming order ranks formations by relevance and timeframe. Choose
+      // the clearest geometry for that formation, without borrowing another's.
+      const pattern = rows.find((row) => overlayGroup(row) === 'patterns');
+      const candidates = pattern
+        ? rows.filter((row) => (row.groupId ?? row.id) === (pattern.groupId ?? pattern.id))
+        : rows;
+      representative = preferredKind(candidates, contextKinds);
+    } else if (group === 'paths') {
+      const primary = rows.filter((row) => row.relevance === 'primary');
+      representative = preferredKind(primary.length ? primary : rows, projectionKinds);
+    } else if (group === 'trades') {
+      representative = rows.reduce((latest, row) =>
+        row.detectedAt > latest.detectedAt ? row : latest,
+      );
+    }
+    focused.add(representative.id);
+  }
+  return rankedRows.filter((row) => focused.has(row.id));
+};
 
 // Give distinct evidence its own slot so repeated touches cannot crowd out a
 // resistance level, a preserved opening call, or the two sides of a divergence.

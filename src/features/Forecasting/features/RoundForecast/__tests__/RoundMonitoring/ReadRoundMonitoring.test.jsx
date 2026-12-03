@@ -1,4 +1,5 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import Forecasting from '../../../../Forecasting';
 import useRoundMonitoring from '../../hooks/useRoundMonitoring';
 import { getOpeningRound } from '../../utils/roundSchedule.utils';
@@ -22,7 +23,12 @@ const createAssessment = (entry, time = at) => ({
     status: 'invalidated',
     reason: 'failed_reclaim',
     regime: 'bearish',
-    recovery: { status: 'adverse', observedSlotCount: 10, futureSlotCount: 50 },
+    recovery: {
+      status: 'adverse',
+      observedSlotCount: 10,
+      futureSlotCount: 50,
+      remainingMs: 92_000,
+    },
   },
   positions: [
     {
@@ -61,8 +67,15 @@ const DashboardForecast = ({ now = at, selected = round }) => {
     />
   );
 };
-const monitored = () => within(screen.getByRole('region', { name: 'Round monitoring' }));
-const priceCall = () => within(screen.getByRole('region', { name: 'Original round prediction' }));
+const showDetails = () => fireEvent.click(screen.getByRole('button', { name: 'Forecast details' }));
+const forecast = () => {
+  const dialog = screen.queryByRole('dialog', { name: 'Forecast details' });
+  return dialog ? within(dialog) : screen;
+};
+const monitored = () => within(forecast().getByRole('region', { name: 'Round monitoring' }));
+const guidance = () => within(screen.getByRole('region', { name: 'Position guidance' }));
+const priceCall = () =>
+  within(forecast().getByRole('region', { name: 'Original round prediction' }));
 
 it('shows finality for an unfilled order without implying an owned position', async () => {
   const assessment = createAssessment(round, round.expiresAt);
@@ -82,6 +95,7 @@ it('shows finality for an unfilled order without implying an owned position', as
   ];
   global.fetch = jest.fn((_url, options) => response(options.method === 'GET' ? assessment : null));
   render(<DashboardForecast now={round.expiresAt + 2000} />);
+  showDetails();
   expect(await monitored().findByText('SETTLED')).toBeVisible();
   expect(monitored().getByText('No entry fill recorded')).toBeVisible();
   expect(monitored().queryByText('Current thesis')).toBeNull();
@@ -99,9 +113,22 @@ it('preserves the original call and suppresses an expired sale quote before the 
   jest.useFakeTimers({ now: at });
   try {
     const assessment = createAssessment(round);
+    assessment.positions.unshift({
+      id: 'hyp/1',
+      basis: 'hypothetical',
+      side: 'DOWN',
+      action: 'HOLD DOWN',
+    });
     global.fetch = jest.fn(() => response(assessment));
     render(<DashboardForecast />);
+    expect(await guidance().findByText('Simulated advisor account · UP')).toBeVisible();
+    expect(guidance().getByText('SELL UP')).toBeVisible();
+    expect(guidance().getByText('Hypothetical position · DOWN')).toBeVisible();
+    expect(guidance().getByText('HOLD DOWN')).toBeVisible();
+    expect(screen.queryByText('$1.23')).toBeNull();
+    showDetails();
     expect(await monitored().findByText('SELL UP')).toBeVisible();
+    expect(monitored().getByText('HOLD DOWN')).toBeVisible();
     expect(monitored().getByText('Simulated advisor account · UP')).toBeVisible();
     expect(monitored().getByText('$1.23')).toBeVisible();
     expect(priceCall().getByText('UP')).toBeVisible();
@@ -110,6 +137,9 @@ it('preserves the original call and suppresses an expired sale quote before the 
     expect(monitored().queryByText('SELL UP')).toBeNull();
     expect(monitored().queryByText('$1.23')).toBeNull();
     expect(monitored().getByText('10 readings observed · 50 future')).toBeVisible();
+    fireEvent.click(forecast().getByRole('button', { name: 'Close' }));
+    expect(guidance().getByText('Exit quote expired')).toBeVisible();
+    expect(screen.queryByText('SELL UP')).toBeNull();
   } finally {
     jest.useRealTimers();
   }
@@ -121,12 +151,15 @@ it('uses the response receipt clock between dashboard ticks and shows a supporte
   let current = createAssessment(round, time);
   global.fetch = jest.fn(() => response(current));
   const view = render(<DashboardForecast />);
-  expect(await monitored().findByText('SELL UP')).toBeVisible();
+  expect(await screen.findByText('SELL UP')).toBeVisible();
   current = createAssessment(round, at + 2000);
   current.positions[0].action = 'HOLD UP';
   view.rerender(<DashboardForecast now={at + 2000} />);
-  expect(await monitored().findByText('HOLD UP')).toBeVisible();
-  expect(monitored().queryByText('SELL UP')).toBeNull();
+  expect(await guidance().findByText('HOLD UP')).toBeVisible();
+  expect(screen.queryByText('SELL UP')).toBeNull();
+  view.rerender(<DashboardForecast now={at + 20_000} />);
+  expect(await guidance().findByText('Awaiting a fresh recommendation')).toBeVisible();
+  expect(guidance().queryByText('HOLD UP')).toBeNull();
 });
 
 it('explains an incomplete comparison without presenting a sale or an invented hold value', async () => {
@@ -143,10 +176,49 @@ it('explains an incomplete comparison without presenting a sale or an invented h
   };
   global.fetch = jest.fn(() => response(assessment));
   render(<DashboardForecast />);
+  expect(await guidance().findByText('HOLD — ELEVATED RISK')).toBeVisible();
+  expect(
+    guidance().getByText('The available evidence leaves the value of holding unresolved.'),
+  ).toBeVisible();
+  expect(screen.queryByText('Exit comparison · Qualified hold value unavailable')).toBeNull();
+  showDetails();
   expect(await monitored().findByText('HOLD — ELEVATED RISK')).toBeVisible();
   expect(monitored().getByText('Exit comparison · Qualified hold value unavailable')).toBeVisible();
   expect(monitored().queryByText('Value of holding')).toBeNull();
   expect(monitored().queryByText('SELL UP')).toBeNull();
+});
+
+it('starts with a held position and keeps the chosen account through a reordered assessment', async () => {
+  const user = userEvent.setup();
+  let assessment = createAssessment(round);
+  const advisor = assessment.positions[0];
+  const settled = {
+    ...advisor,
+    id: 'paper/1',
+    account: 'paper',
+    action: 'SETTLED',
+    holdingStatus: 'settled',
+  };
+  const paper = { ...advisor, id: 'paper/2', account: 'paper', side: 'DOWN', action: 'HOLD DOWN' };
+  assessment.positions = [settled, advisor, paper];
+  global.fetch = jest.fn(() => response(assessment));
+  const view = render(<DashboardForecast />);
+  const picker = await guidance().findByRole('combobox', { name: 'Position to inspect' });
+  expect(guidance().getByText('SELL UP')).toBeVisible();
+  await user.type(picker, 'Paper account');
+  expect(screen.getAllByRole('option')).toHaveLength(2);
+  await user.click(screen.getByRole('option', { name: /Paper account · DOWN/ }));
+  expect(guidance().getByText('HOLD DOWN')).toBeVisible();
+  expect(guidance().queryByText('SELL UP')).toBeNull();
+
+  assessment = createAssessment(round, at + 2000);
+  assessment.positions = [advisor, { ...paper, action: 'HOLD — ELEVATED RISK' }, settled];
+  view.rerender(<DashboardForecast now={at + 2000} />);
+  expect(await guidance().findByText('HOLD — ELEVATED RISK')).toBeVisible();
+  expect(guidance().getByText('2. Paper account · DOWN')).toBeVisible();
+  showDetails();
+  expect(monitored().getByText('SETTLED')).toBeVisible();
+  expect(monitored().getByText('HOLD — ELEVATED RISK')).toBeVisible();
 });
 
 it('discards assessments linked to a different opening decision on the same schedule', async () => {
@@ -154,10 +226,28 @@ it('discards assessments linked to a different opening decision on the same sche
     response({ ...createAssessment(round), openingDecisionAt: start + 1 }),
   );
   render(<DashboardForecast />);
+  showDetails();
   expect(
     await monitored().findByText('Waiting for an assessment of the recorded opening.'),
   ).toBeVisible();
   expect(monitored().queryByText('SELL UP')).toBeNull();
+  fireEvent.click(forecast().getByRole('button', { name: 'Close' }));
+  expect(guidance().getByText('Waiting for an assessment of the recorded opening.')).toBeVisible();
+  expect(screen.queryByText('SELL UP')).toBeNull();
+});
+
+it('retains the assessment timestamp in monitoring history without a second countdown', async () => {
+  const assessment = createAssessment(round);
+  global.fetch = jest.fn(() => response(assessment));
+  render(<DashboardForecast />);
+  expect(await guidance().findByText('SELL UP')).toBeVisible();
+  expect(screen.queryByText('Time left at assessment')).toBeNull();
+  expect(screen.queryByText('01:32')).toBeNull();
+  showDetails();
+  const assessed = monitored().getByText('Assessed');
+  expect(assessed.querySelector('time')).toHaveAttribute('datetime', new Date(at).toISOString());
+  expect(monitored().queryByText('Time left at assessment')).toBeNull();
+  expect(monitored().queryByText('01:32')).toBeNull();
 });
 
 it('ignores an older selected-round read and keeps a failed refresh from presenting an old recommendation', async () => {
@@ -177,6 +267,7 @@ it('ignores an older selected-round read and keeps a failed refresh from present
     return fails ? Promise.reject(new Error('offline')) : response(current);
   });
   const view = render(<DashboardForecast />);
+  showDetails();
   expect(await monitored().findByText('Invalidated')).toBeVisible();
   await act(async () => sendRead(await response(older)));
   expect(monitored().queryByText('Viable')).toBeNull();
@@ -186,6 +277,8 @@ it('ignores an older selected-round read and keeps a failed refresh from present
   expect(monitored().queryByText('SELL UP')).toBeNull();
   expect(monitored().getByText('Invalidated')).toBeVisible();
   expect(priceCall().getByText('UP')).toBeVisible();
+  fireEvent.click(forecast().getByRole('button', { name: 'Close' }));
+  expect(guidance().queryByText('SELL UP')).toBeNull();
 });
 
 it('continues observing the active round while another round is selected and ignores a late response after rollover', async () => {
@@ -211,6 +304,7 @@ it('continues observing the active round while another round is selected and ign
   );
   global.fetch = jest.fn((_url, options) => (options.method === 'POST' ? post() : response(null)));
   const view = render(<DashboardForecast selected={next} />);
+  showDetails();
   expect(
     await monitored().findByText('Waiting for an assessment of the recorded opening.'),
   ).toBeVisible();
@@ -241,6 +335,7 @@ it.each(['EXITED', 'SETTLED'])(
     assessment.outcome = action === 'SETTLED' ? { result: 'no' } : null;
     global.fetch = jest.fn((_url, opts) => response(opts.method === 'GET' ? assessment : null));
     render(<DashboardForecast now={round.expiresAt + 30_000} />);
+    showDetails();
     expect(await monitored().findByText(action)).toBeVisible();
     expect(monitored().queryByText('$1.23')).toBeNull();
     if (action === 'SETTLED') expect(monitored().getByText('Official result · DOWN')).toBeVisible();

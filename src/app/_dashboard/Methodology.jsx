@@ -9,16 +9,16 @@ const Methodology = () => {
 
   return (
     <section id="methodology" className="methodology-section" aria-label="Model and data rules">
-      <div className="d-flex align-items-center gap-2 mb-2">
+      <div className="d-flex align-items-center gap-2">
         <Icon name="info" />
         <h2 className="section-title mb-0">Model and data rules</h2>
       </div>
-      <p className="small text-secondary mb-2">
+      <p className="small text-secondary mb-0">
         Price patterns and market structure drive the live Bitcoin outlook. The Kalshi estimate
         projects the final-minute BRTI average from that outlook. Its probabilities are
         uncalibrated.
       </p>
-      <div className="d-flex flex-wrap gap-2 mt-auto">
+      <div className="d-flex flex-wrap gap-2">
         <Button size="sm" variant="outline-secondary" onClick={() => setShowRules(true)}>
           View model rules
         </Button>
