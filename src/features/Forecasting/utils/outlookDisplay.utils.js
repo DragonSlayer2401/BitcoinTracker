@@ -1,7 +1,6 @@
 import { formatPrice } from '@/utils/format.utils';
 
 const labels = {
-  'cf-brti': 'CF Benchmarks BRTI',
   'coinbase-btc-usd': 'Coinbase BTC–USD',
   horizon_below_observed_resolution: 'This horizon is shorter than the available candle interval.',
   insufficient_contiguous_price_history: 'More consecutive closed candles are needed.',

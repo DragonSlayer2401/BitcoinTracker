@@ -1,6 +1,6 @@
 import { chartCollectorEventVersion } from './researchRecorder.utils';
 export const COLLECTOR_HEARTBEAT_VERSION = 'collector-heartbeat-v1';
-export const CURRENT_COLLECTOR_CODE_VERSION = 'kalshi-chart-collector-v1';
+export const CURRENT_COLLECTOR_CODE_VERSION = 'coinbase-chart-collector-v1';
 export const CURRENT_COLLECTOR_RESEARCH_VERSION = 'chart-price-forecast-v2';
 export const COLLECTOR_HEALTH_POLICY = Object.freeze({
   heartbeatIntervalMs: 30_000,
@@ -40,7 +40,7 @@ const exactFields = (value, fields) =>
   !Array.isArray(value) &&
   Object.keys(value).length === fields.length &&
   fields.every((field) => Object.hasOwn(value, field));
-const feedNames = ['benchmarkAt', 'spotAt', 'futuresAt', 'marketAt'];
+const feedNames = ['tradeAt', 'spotAt', 'futuresAt', 'marketAt'];
 function isProgressHealth(value, heartbeatAt) {
   return (
     exactFields(value, ['lastSuccessfulTickAt', 'lastFailureAt', 'failureCode']) &&
@@ -80,7 +80,7 @@ export function isCollectorHeartbeat(value) {
     (!Object.hasOwn(value, 'progress') || isProgressHealth(value.progress, value.heartbeatAt)) &&
     ['starting', 'running', 'stopped', 'error'].includes(value.status) &&
     exactFields(value.feeds, feedNames) &&
-    [...feedNames.map((name) => value.feeds[name]), value.lastEvidenceAt].every(
+    [...Object.values(value.feeds), value.lastEvidenceAt].every(
       (time) => time === null || (timestamp(time) && time <= value.heartbeatAt),
     ),
   );
@@ -148,6 +148,7 @@ export function getCollectorHealth({ heartbeats = [], evidence = [], now = Date.
               heartbeat.heartbeatAt,
               {
                 marketAt: COLLECTOR_HEALTH_POLICY.maximumMarketAgeMs,
+                tradeAt: 20_000,
                 spotAt: COLLECTOR_HEALTH_POLICY.maximumCandleAgeMs,
               }[name] ?? COLLECTOR_HEALTH_POLICY.maximumFeedAgeMs,
             ),

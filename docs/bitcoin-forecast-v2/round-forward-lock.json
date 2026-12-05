@@ -12,10 +12,9 @@
     "chartVersion": "chart-price-forecast-v2",
     "trainedModel": null,
     "gitCommit": "eb6f66d9edf851b91946b8b4dba961ac2cc81fc7",
-    "workingSourceSha256": "a15f9fecae442f08807f3b96ff8afdc9408a1e0d20dcbcf8410b8ec535048338",
-    "localSourceArchive": "test-artifacts/phase-h-07835f37/incumbent-source.zip",
-    "archiveSha256": "7ef22c99f6fdf6497d937c3522e6fb068b16351a4822ecec20f159c9488d5970"
+    "workingSourceSha256": "a15f9fecae442f08807f3b96ff8afdc9408a1e0d20dcbcf8410b8ec535048338"
   },
   "readout": "Use the registered opening, monitoring and baseline rules. Include all 96 slots in coverage. Count only qualifying original pre-round issues with independently verified official outcomes for direction accuracy. Report original records of unknown producer version or incompatible model configuration separately. Verify the running issuer against the lock using source or deployment evidence before attributing scores to this candidate. Withhold candidate-specific results when provenance is unavailable.",
-  "finalLook": "Reserved. Score once after the outcome cutoff. No thresholds, model weights or policy parameters were fit on this forward window."
+  "finalLook": "Reserved. Score once after the outcome cutoff. No thresholds, model weights or policy parameters were fit on this forward window.",
+  "sourceArchiveStatus": "Historical candidate source archive retired"
 }

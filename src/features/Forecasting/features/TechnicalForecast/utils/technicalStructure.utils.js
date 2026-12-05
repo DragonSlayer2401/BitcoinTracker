@@ -5,7 +5,11 @@ import {
 } from './chartPatterns.utils.js';
 import { isClosedPattern } from './patternLifecycle.utils.js';
 import { getStructureSeries, prepareStructureFrames } from './marketStructure.utils.js';
-import { isMarketTime } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
+import {
+  isMarketTime,
+  matchesMarketIdentity,
+  isCoinbaseMinuteSeries,
+} from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 import { createStructureHistory, structureHistoryLookbackMs } from './structureHistory.utils.js';
 import { compareStructureTimeframes } from './structureRegimes.utils.js';
 import { createStructureZoneSession } from './structureZoneSession.utils.js';
@@ -35,10 +39,13 @@ const sameStructureInput = (before, after, expiresAt) => {
 };
 
 const streamKey = (sourceId, provenance) => JSON.stringify([sourceId, provenance]);
-const createStream = (saved) => ({
+const createStream = (saved, rebuildLevels = false) => ({
   history: createStructureHistory(saved?.history),
-  zones: createStructureZoneSession(saved?.zones),
-  patterns: createPatternSession({ persistent: true, checkpoint: saved?.patterns }),
+  zones: createStructureZoneSession(rebuildLevels ? null : saved?.zones),
+  patterns: createPatternSession({
+    persistent: true,
+    checkpoint: rebuildLevels ? null : saved?.patterns,
+  }),
   lastInputAt: saved?.decisionAt ?? null,
   receivedThisSession: false,
   snapshot: null,
@@ -86,7 +93,7 @@ export const createTechnicalStructureTracker = (savedStreams = []) => {
     if (
       saved?.version !== checkpointVersion ||
       !isMarketTime(saved.decisionAt) ||
-      !['cf-brti', 'coinbase-btc-usd'].includes(saved.sourceId) ||
+      saved.sourceId !== 'coinbase-btc-usd' ||
       !['original-recording', 'synthetic-fixture'].includes(saved.provenance) ||
       saved.history?.series?.length !== 1 ||
       saved.history.series[0]?.cutoff !== saved.decisionAt ||
@@ -107,7 +114,7 @@ export const createTechnicalStructureTracker = (savedStreams = []) => {
       throw new TypeError('Invalid technical structure checkpoint.');
     const series = getStructureSeries({
       sourceId: saved.sourceId,
-      construction: saved.sourceId === 'cf-brti' ? 'index-seconds' : 'native-minutes',
+      construction: 'native-minutes',
     });
     if (
       saved.zones.identity !==
@@ -116,7 +123,10 @@ export const createTechnicalStructureTracker = (savedStreams = []) => {
       throw new TypeError('Technical structure checkpoint belongs to another series.');
     const key = streamKey(saved.sourceId, saved.provenance);
     if (streams.has(key)) throw new TypeError('Duplicate technical structure checkpoint.');
-    const stream = createStream(saved);
+    // A v1 band has no independent-reaction evidence. Rebuild it and its dependent
+    // patterns from the recorded price vintages, within the last structural cutoff.
+    const rebuildLevels = saved.zones.schemaVersion === 'structure-zone-session-v1';
+    const stream = createStream(saved, rebuildLevels);
     const snapshot = stream.history.currentSnapshot(saved.sourceId, saved.provenance);
     // Price-only ticks may advance the history clock while reusing the last issued facts.
     const issuedAt = saved.zones.decisionAt;
@@ -128,14 +138,19 @@ export const createTechnicalStructureTracker = (savedStreams = []) => {
         bar.revisionCutoff = issuedAt;
       }
     }
-    const prepared = prepareStructureFrames(snapshot, series);
-    issueStructure(stream, snapshot, stream.zones.describe(prepared), saved.priceInputReason);
+    const prepared = prepareStructureFrames(snapshot, series, null);
+    const tracked = rebuildLevels
+      ? stream.zones.observe(snapshot, prepared)
+      : stream.zones.describe(prepared);
+    if (rebuildLevels) stream.patterns.observe(snapshot, tracked);
+    issueStructure(stream, snapshot, tracked, saved.priceInputReason);
     streams.set(key, stream);
   }
 
   const observe = (priceInput, historyBatch) => {
     const { snapshot, series } = priceInput ?? {};
-    if (!snapshot || !series) return null;
+    if (!isCoinbaseMinuteSeries(series) || !matchesMarketIdentity(snapshot, series.sourceId))
+      return null;
     const key = streamKey(series.sourceId, snapshot.provenance);
     const stream = streams.get(key) ?? createStream(null);
     if (stream.lastInputAt !== null && snapshot.decisionAt <= stream.lastInputAt)
@@ -174,7 +189,7 @@ export const createTechnicalStructureTracker = (savedStreams = []) => {
       sameStructureInput(stream.snapshot, extended, stream.expiresAt)
     )
       return stream.evidence;
-    const prepared = prepareStructureFrames(extended, series);
+    const prepared = prepareStructureFrames(extended, series, null);
     const tracked = stream.zones.observe(extended, prepared);
     stream.patterns.observe(extended, tracked);
     issueStructure(stream, extended, tracked, priceInputReason);
@@ -196,5 +211,14 @@ export const createTechnicalStructureTracker = (savedStreams = []) => {
       patterns: stream.patterns.checkpoint(),
     };
   };
+  // A restart may have a wider price history than this process's first REST
+  // batch. Return only a validated source checkpoint already known at cutoff.
+  observe.readSavedPriceHistory = (sourceId, provenance, cutoff) =>
+    savedStreams.find(
+      (saved) =>
+        saved.sourceId === sourceId &&
+        saved.provenance === provenance &&
+        saved.decisionAt <= cutoff,
+    )?.history ?? null;
   return { observe, checkpoint };
 };

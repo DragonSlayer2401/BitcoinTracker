@@ -185,12 +185,10 @@ const describeFeature = (points, name, frame) => {
   const reason =
     value !== null
       ? null
-      : volume && frame.construction === 'index-seconds'
-        ? 'source_has_no_volume'
-        : (frame.reason ??
-          (volume && current?.volume === null ? 'missing_btc_volume' : null) ??
-          current?.[name + 'Reason'] ??
-          (sampleBars < warmupBars ? 'insufficient_history' : 'non_finite_indicator'));
+      : (frame.reason ??
+        (volume && current?.volume === null ? 'missing_btc_volume' : null) ??
+        current?.[name + 'Reason'] ??
+        (sampleBars < warmupBars ? 'insufficient_history' : 'non_finite_indicator'));
   const previous = finiteOrNull(points.at(-2)?.[name]);
   const change = difference(value, previous);
   const previousChange = difference(previous, points.at(-3)?.[name]);

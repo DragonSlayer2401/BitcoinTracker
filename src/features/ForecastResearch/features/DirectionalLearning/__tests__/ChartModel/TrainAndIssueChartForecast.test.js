@@ -138,8 +138,15 @@ describe('Fit, publish and use a technical-only price model', () => {
           env: { ...process.env, TSX_TSCONFIG_PATH: path.resolve('jsconfig.json') },
         },
       );
-      const issued = JSON.parse(stdout);
+      const { horizonForecasts, ...issued } = JSON.parse(stdout);
       expect(issued).toEqual(createChartForecastTracker({ model }).observe(next));
+      const reported = horizonForecasts.find((row) => row.horizonSeconds === horizonSeconds);
+      expect(reported).toMatchObject({
+        ...getHorizon(issued),
+        series: issued.series,
+        anchor: issued.anchor,
+        decisionAt: issued.decisionAt,
+      });
       expect(getHorizon(issued).modelSelection).toMatchObject({
         status: 'applied',
         modelId: artifact.modelId,

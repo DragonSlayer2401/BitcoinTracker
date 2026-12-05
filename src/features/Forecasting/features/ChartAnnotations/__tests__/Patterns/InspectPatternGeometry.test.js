@@ -256,7 +256,7 @@ it('dates a corrected indicator at the new cutoff and resets observation clocks 
     lookbackMs: snapshot.lookbackMs - minute,
   }));
   expect(withProvenance.frame.barDetectedAt).toBe(at + 4);
-  tracker.observe({ snapshot: replay.asOf(at + 5), sourceId: 'cf-brti' });
+  tracker.observe({ snapshot: replay.asOf(at + 5), sourceId: 'other-market' });
   expect(tracker.getAnnotationEvidence()).toBeNull();
   expect(read(at + 6).frame.barDetectedAt).toBe(at + 6);
 });

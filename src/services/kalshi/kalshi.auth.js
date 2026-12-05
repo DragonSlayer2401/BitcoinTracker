@@ -18,7 +18,10 @@ export function getKalshiCredentialFingerprint(environment = process.env) {
 
 function createSignedGetHeaders(path, environment, now) {
   if (!hasKalshiCredentials(environment)) {
-    throw new KalshiDataError('Configure server-side Kalshi credentials for BRTI access.', 503);
+    throw new KalshiDataError(
+      'Configure server-side credentials for authenticated Kalshi requests.',
+      503,
+    );
   }
   try {
     const key = createPrivateKey(environment.KALSHI_PRIVATE_KEY.replace(/\\n/g, '\n'));
@@ -46,6 +49,6 @@ export function createKalshiReadHeaders(path, environment = process.env, now = D
 }
 
 /** The fixed socket handshake is the only additional signing surface; no arbitrary path/method. */
-export function createKalshiBenchmarkStreamHeaders(environment = process.env, now = Date.now()) {
+export function createKalshiWebSocketHeaders(environment = process.env, now = Date.now()) {
   return createSignedGetHeaders('/trade-api/ws/v2', environment, now);
 }

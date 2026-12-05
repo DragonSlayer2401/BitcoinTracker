@@ -1,3 +1,4 @@
+import { matchesMarketIdentity } from '../../MarketSnapshots/utils/marketObservations.utils';
 import { formatDateTime, formatPrice } from '@/utils/format.utils';
 import {
   getDrawableEngineAnnotations,
@@ -22,10 +23,13 @@ const getChartLayout = (chartHeight, indicatorPanes, priceAxisWidth = 80) => {
   const gap = Math.min(8, height * 0.015);
   const available = height - top - bottom - gap * indicatorCount;
   const priceFraction = indicatorCount === 2 ? 0.52 : indicatorCount === 1 ? 0.7 : 1;
-  const grid = [{ top, left: 8, right: priceAxisWidth, height: available * priceFraction }];
+  // ECharts keeps an active drag on its grid model. Stable slot IDs preserve it across updates.
+  const grid = [
+    { id: 'grid-0', top, left: 8, right: priceAxisWidth, height: available * priceFraction },
+  ];
   const indicatorPanels = [];
   let nextTop = top + grid[0].height + gap;
-  indicatorPanes.forEach((id) => {
+  indicatorPanes.forEach((id, index) => {
     const panelHeight = (available * (1 - priceFraction)) / indicatorCount;
     const plotInset = Math.min(6, panelHeight * 0.07);
     const bottomInset = Math.min(4, panelHeight * 0.05);
@@ -39,6 +43,7 @@ const getChartLayout = (chartHeight, indicatorPanes, priceAxisWidth = 80) => {
       headerHeight,
     });
     grid.push({
+      id: `grid-${index + 1}`,
       // Keep the top tick below the opaque DOM header.
       top: nextTop + headerHeight + plotInset,
       left: 8,
@@ -138,7 +143,7 @@ export function getChartZoomRange(range, startTime, endTime) {
 }
 
 // Keep absent observations visible, using the actual cadence of the selected price feed.
-export function getObservedLineData(readings, cadence = 1000) {
+export function getObservedLineData(readings, cadence = MINUTE) {
   const data = [];
   const inspectionIndexes = [];
   readings.forEach((reading, index) => {
@@ -163,47 +168,7 @@ export function getObservedLineData(readings, cadence = 1000) {
 }
 
 export function getCandleDescription(candle) {
-  if (candle.source === 'coinbase') {
-    return `${formatDateTime(candle.time)}–${formatDateTime(candle.endTime)} · Coinbase BTC/USD · Open ${formatPrice(candle.open)}, high ${formatPrice(candle.high)}, low ${formatPrice(candle.low)}, close ${formatPrice(candle.close)} · ${candle.isPartial ? `${candle.sampleCount}/${candle.expectedSampleCount} completed minute candles · Incomplete interval` : 'Completed candle'}`;
-  }
-  return `${formatDateTime(candle.time)}–${formatDateTime(candle.endTime)} · Open ${formatPrice(candle.open)}, high ${formatPrice(candle.high)}, low ${formatPrice(candle.low)}, close ${formatPrice(candle.close)} · ${candle.sampleCount}/${candle.expectedSampleCount} BRTI samples${candle.isPartial ? ' · Partial candle' : ''} · Observed ${formatDateTime(candle.firstSampleAt)}–${formatDateTime(candle.lastSampleAt)}`;
-}
-
-export function formatChartTooltip(parameters) {
-  const entries = Array.isArray(parameters) ? parameters : [parameters];
-  const sections = [];
-  const observed = entries.find(
-    (entry) => entry.seriesId === 'observed-price' && Number.isFinite(entry.data?.value?.[1]),
-  );
-  if (observed) {
-    const [time, price] = observed.data.value;
-    sections.push(
-      `${formatDateTime(time)}<br/>${observed.data.source === 'coinbase' ? 'Coinbase BTC/USD · Completed minute close' : 'CF Benchmarks BRTI'}<br/><strong>${formatPrice(price)} USD</strong>`,
-    );
-  }
-  const candle = entries.find((entry) => entry.seriesId === 'observed-candles')?.data?.candle;
-  if (candle) {
-    const description =
-      candle.source === 'coinbase'
-        ? `Coinbase BTC/USD · ${candle.isPartial ? `${candle.sampleCount}/${candle.expectedSampleCount} completed minute candles · Incomplete interval` : 'Completed candle'}`
-        : `BRTI · one-minute candle${candle.isPartial ? ' · Partial' : ''}`;
-    const observationDetails =
-      candle.source === 'coinbase'
-        ? ''
-        : `<br/>${candle.sampleCount}/${candle.expectedSampleCount} observed samples<br/>First ${formatDateTime(candle.firstSampleAt)}<br/>Last ${formatDateTime(candle.lastSampleAt)}`;
-    sections.push(
-      `${formatDateTime(candle.time)}–${formatDateTime(candle.endTime)}<br/>${description}<br/>Open <strong>${formatPrice(candle.open)}</strong> · Close <strong>${formatPrice(candle.close)}</strong><br/>High ${formatPrice(candle.high)} · Low ${formatPrice(candle.low)}${observationDetails}`,
-    );
-  }
-  const average = entries.find(
-    (entry) => entry.seriesId === 'settlement-average' && Number.isFinite(entry.data?.value?.[1]),
-  );
-  if (average) {
-    sections.push(
-      `${formatDateTime(average.data.value[0])}<br/>Observed final-minute average<br/><strong>${formatPrice(average.data.value[1])} USD</strong><br/>${average.data.sampleCount}/60 samples${average.data.sampleCount < 60 ? ' · Incomplete' : ''}<br/>Not the official settlement result`,
-    );
-  }
-  return sections.join('<br/><br/>');
+  return `${formatDateTime(candle.time)}–${formatDateTime(candle.endTime)} · Coinbase BTC/USD · Open ${formatPrice(candle.open)}, high ${formatPrice(candle.high)}, low ${formatPrice(candle.low)}, close ${formatPrice(candle.close)} · ${candle.isPartial ? `${candle.sampleCount}/${candle.expectedSampleCount} completed minute candles · Incomplete interval` : 'Completed candle'}`;
 }
 
 export function getPriceChartOption({
@@ -214,7 +179,6 @@ export function getPriceChartOption({
   startTime,
   endTime,
   deadline,
-  settlement,
   zoomRange,
   indicators = null,
   showMacd = false,
@@ -230,11 +194,14 @@ export function getPriceChartOption({
   chartHeight = 400,
   currentReading = null,
   currentPriceStatus = 'unavailable',
-  source = 'brti',
+  source = 'coinbase',
 }) {
-  const isCoinbase = source === 'coinbase';
-  const sourceName = isCoinbase ? 'Coinbase BTC/USD' : 'BRTI';
-  const settlementPoints = isCoinbase ? [] : (settlement?.points ?? []);
+  if (source !== 'coinbase') throw new TypeError('Select Coinbase BTC/USD for the price chart.');
+  readings = readings.filter((row) => matchesMarketIdentity(row, 'coinbase-btc-usd'));
+  candles = candles.filter((row) => matchesMarketIdentity(row, 'coinbase-btc-usd'));
+  if (currentReading && !matchesMarketIdentity(currentReading, 'coinbase-btc-usd'))
+    currentReading = null;
+  const sourceName = 'Coinbase BTC/USD';
   const hasDeadline = Number.isFinite(deadline) && deadline > startTime;
   const indicatorPanes = [...(showMacd ? ['macd'] : []), ...(showRsi ? ['rsi'] : [])];
   const panes = ['price', ...indicatorPanes];
@@ -246,9 +213,21 @@ export function getPriceChartOption({
     markingDetail,
     selectedEngineId,
   );
-  const axisEndTime = getEngineAxisEnd(overview.annotations, observedEnd);
+  const overviewEndTime = getEngineAxisEnd(overview.annotations, observedEnd);
+  const requestedRange = getChartZoomRange(zoomRange, startTime, overviewEndTime);
+  const isZoomed = requestedRange.startTime > startTime || requestedRange.endTime < overviewEndTime;
+  const latestPoint = (view === 'candles' ? candles : readings).at(-1);
+  // Let Reset show the full forecast. During a drag, the last plotted price sets the pan limit.
+  let axisEndTime = overviewEndTime;
+  if (isZoomed && latestPoint) {
+    const span = Math.min(
+      requestedRange.endTime - requestedRange.startTime,
+      Math.max(MINUTE, latestPoint.time - startTime),
+    );
+    const padding = Math.min(MINUTE, Math.round(span * 0.05));
+    axisEndTime = Math.min(overviewEndTime, latestPoint.time + padding);
+  }
   const visibleRange = getChartZoomRange(zoomRange, startTime, axisEndTime);
-  const isZoomed = visibleRange.startTime > startTime || visibleRange.endTime < axisEndTime;
   const engine = isZoomed
     ? getVisibleEngineAnnotations(drawable, visibleRange, markingDetail, selectedEngineId)
     : overview;
@@ -273,23 +252,19 @@ export function getPriceChartOption({
       .filter((candle) => isVisibleTime(candle.time))
       .forEach((candle) => prices.push(candle.low, candle.high));
   }
-  settlementPoints
-    .filter((point) => isVisibleTime(point.time))
-    .forEach((point) => prices.push(point.price));
   // The Coinbase chart keeps the selected Kalshi threshold visible even when inspecting history.
-  if (hasTarget && (isCoinbase || !isZoomed || prices.length === 0)) prices.push(target);
-  // Keep the latest index level visible even while inspecting a historical time window.
+  if (hasTarget) prices.push(target);
+  // Keep the latest spot price visible even while inspecting a historical time window.
   // This reference affects only the price scale; it never becomes an observed candle or sample.
   if (hasCurrentPrice) prices.push(currentReading.price);
   const minimum = prices.length ? Math.min(...prices) : 0;
   const maximum = prices.length ? Math.max(...prices) : 1;
   const padding = Math.max((maximum - minimum) * 0.15, maximum * 0.00015);
-  const lineData = getObservedLineData(readings, isCoinbase ? MINUTE : 1000);
-  if (isCoinbase) lineData.data.forEach((point) => (point.source = 'coinbase'));
+  const lineData = getObservedLineData(readings, MINUTE);
+  lineData.data.forEach((point) => (point.source = 'coinbase'));
   const candleInterval =
     (Number.isFinite(candleMinutes) && candleMinutes > 0 ? candleMinutes : 1) * MINUTE;
-  // Candle plots anchor to the bucket start; second-by-second plots anchor indicators to
-  // the close that produced them, so a historical line never borrows a later close.
+  // A candle is drawn at its start, while its closing value appears on the line at its end.
   const indicatorPoints = (indicators?.points ?? [])
     .map((point) => ({ ...point, time: point.time + (view === 'line' ? candleInterval : 0) }))
     .filter((point) => Number.isFinite(point.time) && point.time <= endTime);
@@ -298,7 +273,6 @@ export function getPriceChartOption({
   const { grid, indicatorPanels } = getChartLayout(chartHeight, indicatorPanes);
   const priceRange = maximum - minimum + padding * 2;
   const haveNearbyPriceLabels =
-    isCoinbase &&
     hasTarget &&
     hasCurrentPrice &&
     (Math.abs(target - currentReading.price) / priceRange) * grid[0].height < 26;
@@ -310,26 +284,22 @@ export function getPriceChartOption({
             {
               name: 'Kalshi target',
               yAxis: target,
-              lineStyle: { color: SIGNAL_COLOR, type: 'dashed', width: isCoinbase ? 1.5 : 1 },
-              ...(isCoinbase
-                ? {
-                    label: {
-                      show: true,
-                      position: 'end',
-                      formatter: formatPrice(target),
-                      color: '#181c14',
-                      backgroundColor: SIGNAL_COLOR,
-                      borderColor: SIGNAL_COLOR,
-                      borderWidth: 1,
-                      borderRadius: 3,
-                      padding: [3, 5],
-                      fontSize: 11,
-                      fontWeight: 600,
-                      distance: 3,
-                      offset: [0, targetLabelOffset],
-                    },
-                  }
-                : {}),
+              lineStyle: { color: SIGNAL_COLOR, type: 'dashed', width: 1.5 },
+              label: {
+                show: true,
+                position: 'end',
+                formatter: formatPrice(target),
+                color: '#181c14',
+                backgroundColor: SIGNAL_COLOR,
+                borderColor: SIGNAL_COLOR,
+                borderWidth: 1,
+                borderRadius: 3,
+                padding: [3, 5],
+                fontSize: 11,
+                fontWeight: 600,
+                distance: 3,
+                offset: [0, targetLabelOffset],
+              },
             },
           ]
         : []),
@@ -381,20 +351,12 @@ export function getPriceChartOption({
                 fontSize: 11,
                 fontWeight: 600,
                 distance: 3,
-                ...(isCoinbase ? { offset: [0, -targetLabelOffset] } : {}),
+                offset: [0, -targetLabelOffset],
               },
             },
           ]
         : []),
     ]),
-    markArea: {
-      silent: true,
-      itemStyle: { color: 'rgba(128, 199, 255, 0.10)' },
-      data:
-        hasDeadline && !isCoinbase
-          ? [[{ xAxis: Math.max(startTime, deadline - MINUTE) }, { xAxis: deadline }]]
-          : [],
-    },
   };
   const observedSeries =
     view === 'candles'
@@ -428,7 +390,7 @@ export function getPriceChartOption({
         }
       : {
           id: 'observed-price',
-          name: isCoinbase ? sourceName : 'CF Benchmarks BRTI',
+          name: sourceName,
           type: 'line',
           xAxisIndex: 0,
           yAxisIndex: 0,
@@ -671,26 +633,10 @@ export function getPriceChartOption({
           throttle: 80,
         },
       ],
-      tooltip: {
-        show: true,
-        showContent: false,
-        // Keep the crosshair without a hidden HTML tooltip enlarging the scrollable area.
-        renderMode: 'richText',
-        trigger: 'axis',
-        triggerOn: 'mousemove|click',
-        confine: true,
-        backgroundColor: '#101a14',
-        borderColor: '#506b59',
-        textStyle: { color: '#e3eee6', fontSize: 12 },
-        axisPointer: {
-          type: 'cross',
-          snap: true,
-          lineStyle: { color: AXIS_COLOR, type: 'dashed' },
-          crossStyle: { color: AXIS_COLOR, type: 'dashed', width: 1 },
-        },
-        formatter: formatChartTooltip,
-      },
       axisPointer: {
+        // The docked readout displays the values inspected by the crosshair.
+        triggerTooltip: false,
+        triggerOn: 'mousemove|click',
         link: [{ xAxisIndex: 'all' }],
         label: { backgroundColor: '#2d4036', color: '#e3eee6', fontSize: 10 },
         lineStyle: { color: AXIS_COLOR, type: 'dashed', width: 1 },
@@ -699,22 +645,6 @@ export function getPriceChartOption({
       yAxis,
       series: [
         observedSeries,
-        ...(settlementPoints.length
-          ? [
-              {
-                id: 'settlement-average',
-                name: 'Observed final-minute average',
-                type: 'line',
-                data: getObservedLineData(settlementPoints).data,
-                showSymbol: true,
-                symbolSize: 5,
-                smooth: false,
-                connectNulls: false,
-                lineStyle: { color: AVERAGE_COLOR, width: 2 },
-                itemStyle: { color: AVERAGE_COLOR },
-              },
-            ]
-          : []),
         ...indicatorSeries,
         ...annotationSeries,
         ...getEngineAnnotationSeries(engine.annotations, panes, selectedEngineId, isDrawing),

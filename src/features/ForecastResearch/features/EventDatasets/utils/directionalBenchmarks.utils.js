@@ -1,12 +1,18 @@
+import {
+  marketSources,
+  matchesMarketIdentity,
+  matchesObservedPriceSeries,
+} from '../../../../MarketData/features/MarketSnapshots/utils/marketObservations.utils.js';
+
 const minute = 60_000;
 const momentumSeconds = 180;
 const labelWaitMs = 10 * minute;
 const isTime = (value) => Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
 
 export const directionalBenchmarkPolicy = Object.freeze({
-  version: 'brti-grid-baselines-v1',
-  sourceId: 'cf-brti',
-  instrument: 'BRTI',
+  version: 'coinbase-minute-grid-baselines-v1',
+  sourceId: 'coinbase-btc-usd',
+  instrument: 'BTC-USD',
   currency: 'USD',
   gridMs: minute,
   freshnessMs: 5000,
@@ -14,6 +20,32 @@ export const directionalBenchmarkPolicy = Object.freeze({
   labelWaitMs,
   horizons: Object.freeze([15, 30, 60, 120, 180, 300, 360, 540, 720, 900]),
 });
+
+// A frozen panel's digest authenticates its bytes; it does not establish the venue of its prices.
+export const validateMarketSnapshotSources = (snapshot) => {
+  const matches = (row, sourceId = row?.sourceId) =>
+    row?.sourceId === sourceId &&
+    matchesMarketIdentity(row, sourceId) &&
+    (row.provenance === undefined || row.provenance === snapshot.provenance);
+  const validBar = (bar) =>
+    matches(bar) &&
+    (bar.construction === 'executions' ||
+      (bar.sourceId === 'coinbase-btc-usd' && bar.construction === 'native-minutes'));
+  const sources = Object.entries(snapshot.sources);
+  if (
+    sources.length !== Object.keys(marketSources).length ||
+    !sources.every(
+      ([id, source]) =>
+        matches(source, id) && (source.latest === null || matches(source.latest, id)),
+    ) ||
+    (snapshot.anchor !== null && !matches(snapshot.anchor, 'coinbase-btc-usd')) ||
+    !snapshot.observations.every((row) => matches(row)) ||
+    !snapshot.receiptOnlyObservations.every((row) => matches(row)) ||
+    !Object.values(snapshot.bars).every((bars) => bars.every(validBar)) ||
+    !Object.values(snapshot.quality.warmup).every((rows) => rows.every(validBar))
+  )
+    throw new Error('Unsupported price source in market snapshot.');
+};
 
 export const validateMarketGrid = ({ startAt, endAt, asOf }) => {
   if (
@@ -29,32 +61,45 @@ export const validateMarketGrid = ({ startAt, endAt, asOf }) => {
     );
 };
 
-const isIndexPrice = (sample) =>
-  sample?.kind === 'reference' &&
-  sample.sourceId === 'cf-brti' &&
-  sample.instrument === 'BRTI' &&
-  sample.currency === 'USD' &&
-  Number.isFinite(Number(sample.price)) &&
-  Number(sample.price) > 0;
-
-// The market replay owns clock, conflict and revision eligibility. Labels additionally require
-// an exact canonical second in the original instrument at their own frozen revision cutoff.
-const exactIndexPrice = (replay, eventAt, cutoff) => {
-  if (!isTime(eventAt)) return null;
+// Compare only completed native candles ending at the scheduled minute. The replay resolves
+// receipt vintages and duplicates; an absent or disputed minute has no observed close.
+const exactMinuteClose = (replay, eventAt, cutoff) => {
+  if (!isTime(eventAt) || eventAt % minute) return null;
   const rows = replay
     .observationsAsOf(cutoff, {
-      sourceId: 'cf-brti',
+      sourceId: 'coinbase-btc-usd',
       startAt: eventAt,
       endAt: eventAt,
     })
-    .filter((row) => row.eventAt === eventAt && isIndexPrice(row));
-  if (!rows.length || rows.some((row) => Number(row.price) !== Number(rows[0].price))) return null;
-  return rows[0];
+    .filter(
+      (row) =>
+        row.sourceId === 'coinbase-btc-usd' &&
+        matchesObservedPriceSeries(row, row.sourceId, 'native-minutes', row.provenance) &&
+        row.kind === 'candle' &&
+        row.instrument === 'BTC-USD' &&
+        row.currency === 'USD' &&
+        row.startAt === eventAt - minute &&
+        row.endAt === eventAt &&
+        row.eventAt === eventAt &&
+        isTime(row.receivedAt) &&
+        isTime(row.availableAt) &&
+        eventAt <= row.receivedAt &&
+        row.receivedAt <= row.availableAt &&
+        row.availableAt <= cutoff &&
+        Number.isFinite(row.close) &&
+        row.close > 0,
+    );
+  if (!rows.length || rows.some((row) => row.close !== rows[0].close)) return null;
+  return { ...rows[0], price: rows[0].close };
 };
 
 const describePrice = (row) =>
   row
     ? {
+        sourceId: row.sourceId,
+        instrument: row.instrument,
+        kind: row.kind,
+        currency: row.currency,
         eventAt: row.eventAt,
         receivedAt: row.receivedAt,
         availableAt: row.availableAt,
@@ -68,18 +113,20 @@ const describePrice = (row) =>
 export const labelBenchmarkMovement = ({ replay, anchor, decisionAt, horizonSeconds, asOf }) => {
   const dueAt = decisionAt + horizonSeconds * 1000;
   const revisionCutoff = dueAt + labelWaitMs;
-  const endpoint = revisionCutoff <= asOf ? exactIndexPrice(replay, dueAt, revisionCutoff) : null;
+  const endpoint = revisionCutoff <= asOf ? exactMinuteClose(replay, dueAt, revisionCutoff) : null;
   return {
     dueAt,
     effectiveHorizonMs: anchor ? dueAt - anchor.eventAt : null,
     revisionCutoff,
     endpoint: describePrice(endpoint),
     reason:
-      revisionCutoff > asOf
-        ? 'label-vintage-open'
-        : !endpoint
-          ? 'exact-endpoint-unavailable'
-          : null,
+      dueAt % minute
+        ? 'below-native-resolution'
+        : revisionCutoff > asOf
+          ? 'label-vintage-open'
+          : !endpoint
+            ? 'exact-endpoint-unavailable'
+            : null,
     displacement: anchor && endpoint ? endpoint.price - anchor.price : null,
     logReturn: anchor && endpoint ? Math.log(endpoint.price / anchor.price) : null,
   };
@@ -88,38 +135,40 @@ export const labelBenchmarkMovement = ({ replay, anchor, decisionAt, horizonSeco
 /** Build predictions from one immutable as-of snapshot, then join separately matured labels. */
 export const benchmarkMarketDecision = ({ replay, snapshot, snapshotId, asOf }) => {
   const decisionAt = snapshot.decisionAt;
-  const source = snapshot.sources['cf-brti'];
-  const anchor = source?.available && isIndexPrice(source.latest) ? source.latest : null;
+  const anchor = exactMinuteClose(replay, decisionAt, decisionAt);
   const earlier =
-    anchor && exactIndexPrice(replay, anchor.eventAt - momentumSeconds * 1000, decisionAt);
+    anchor && exactMinuteClose(replay, anchor.eventAt - momentumSeconds * 1000, decisionAt);
   const momentum = earlier ? Math.log(anchor.price / earlier.price) : null;
   return directionalBenchmarkPolicy.horizons.map((horizonSeconds) => {
+    const supported = horizonSeconds >= 60;
     const projectedChange = earlier
       ? anchor.price * Math.expm1((momentum * horizonSeconds) / momentumSeconds)
       : null;
     const projectedReturn = earlier ? (momentum * horizonSeconds) / momentumSeconds : null;
     const momentumAvailable =
-      earlier && Number.isFinite(projectedChange) && Number.isFinite(projectedReturn);
+      supported && earlier && Number.isFinite(projectedChange) && Number.isFinite(projectedReturn);
     return {
       decisionAt,
       horizonSeconds,
       snapshotId,
       anchor: describePrice(anchor),
-      anchorReason: anchor ? null : (source?.reason ?? 'index-anchor-unavailable'),
+      anchorReason: anchor ? null : 'coinbase-minute-unavailable',
       momentumStart: describePrice(earlier),
       predictions: {
-        zeroChange: anchor ? { displacement: 0, logReturn: 0 } : null,
+        zeroChange: supported && anchor ? { displacement: 0, logReturn: 0 } : null,
         momentum: momentumAvailable
           ? { displacement: projectedChange, logReturn: projectedReturn }
           : null,
       },
-      momentumReason: momentumAvailable
-        ? null
-        : !anchor
-          ? 'index-anchor-unavailable'
-          : !earlier
-            ? 'exact-lookback-unavailable'
-            : 'projection-out-of-range',
+      momentumReason: !supported
+        ? 'below-native-resolution'
+        : momentumAvailable
+          ? null
+          : !anchor
+            ? 'coinbase-minute-unavailable'
+            : !earlier
+              ? 'exact-lookback-unavailable'
+              : 'projection-out-of-range',
       label: labelBenchmarkMovement({ replay, anchor, decisionAt, horizonSeconds, asOf }),
     };
   });

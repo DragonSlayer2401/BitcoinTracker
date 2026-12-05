@@ -182,7 +182,7 @@ it('reproduces independent indicator values and leaves warmup distinct from meas
   expect(flat.relativeVolume5To30).toMatchObject({ value: null, reason: 'zero_volume_baseline' });
 });
 
-it('measures BTC volume, restarts OBV on a gap and withholds volume on the BRTI index', () => {
+it('measures Coinbase BTC volume and restarts OBV on a gap', () => {
   const bars = buildBars(65, (i) => ({ close: 100 + i, volume: i < 60 ? 1 : 6 }));
   const features = inspect(bars).features;
   expect(features.relativeVolume5To30.value).toBeCloseTo(6 / (55 / 30));
@@ -195,21 +195,6 @@ it('measures BTC volume, restarts OBV on a gap and withholds volume on the BRTI 
     value: null,
     reason: 'non_finite_indicator',
   });
-  const index = { sourceId: 'cf-brti', construction: 'index-seconds' };
-  const indexBars = bars.map((bar) => ({
-    ...bar,
-    ...index,
-    instrument: 'BRTI',
-    boundary: '(start,end]',
-    sampleCount: 60,
-    expectedSampleCount: 60,
-    firstEventAt: bar.startAt + 1000,
-  }));
-  const brti = inspect(indexBars, index).features;
-  for (const name of ['relativeVolume5To30', 'relativeVolume5To120', 'obv']) {
-    expect(brti[name]).toMatchObject({ value: null, reason: 'source_has_no_volume' });
-  }
-  expect(brti.rsi.value).toBe(100);
 });
 
 it.each([

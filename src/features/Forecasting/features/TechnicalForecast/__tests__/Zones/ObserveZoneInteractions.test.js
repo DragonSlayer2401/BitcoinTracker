@@ -1,4 +1,6 @@
 import { buildMarketSnapshot } from '@/features/MarketData/features/MarketSnapshots/utils/marketSnapshot.utils';
+import { classifyStructureZones } from '../../utils/zoneEvidence.utils.js';
+import { ZONE_DETECTION as limits } from '../../zoneDetection.config.js';
 import { analyzeMarketStructure } from '../../utils/marketStructure.utils.js';
 
 const start = Date.UTC(2026, 9, 1);
@@ -15,8 +17,8 @@ const formation = [
 ];
 const evolution = [
   ...formation,
-  [99, 103.5, 98, 101], // First rejection.
-  [101, 104, 100, 101.5], // Continued contact.
+  [99, 103.5, 98, 101], // Approaches the localized band.
+  [101, 104, 100, 101.5], // First rejection.
   [100, 102, 98, 99], // A whole bar away separates tests.
   [99, 106, 98, 101], // A wick clears the band and closes back below.
   [101, 109, 100, 108], // A close breaks resistance.
@@ -58,16 +60,17 @@ const readLevels = (candles, receipt = (i) => start + (i + 1) * minute) => {
 
 describe('Observe support and resistance on a causal market snapshot', () => {
   it.each([
-    ['resistance', evolution, 104, 'breakout', 'failed-breakout'],
-    ['support', evolution.map(reflect), 96, 'breakdown', 'failed-breakdown'],
+    ['resistance', evolution, 104, 'breakout', 'support'],
+    ['support', evolution.map(reflect), 96, 'breakdown', 'resistance'],
   ])(
-    'tracks touches, rejections, a break, retest and failure for %s',
-    (side, candles, center, breakType, failureType) => {
+    'tracks touches, rejections, a break, retest and subsequent defense for %s',
+    (side, candles, center, breakType, newRole) => {
       const { zones, zoneEvents } = readLevels(candles);
       const zone = zones.find((item) => item.side === side && item.center === center);
       expect(zone).toMatchObject({
-        lower: center - 1.1,
-        upper: center + 1.1,
+        lower: center - 0.3,
+        upper: center + 0.3,
+        currentRole: newRole,
         atr: 4.4,
         atrBarCount: 5,
         ageBars: 8,
@@ -81,26 +84,29 @@ describe('Observe support and resistance on a causal market snapshot', () => {
       });
       const events = zoneEvents.filter((event) => event.zoneId === zone.id);
       const onBar = (i) => events.filter((event) => event.barStartAt === start + i * minute);
-      expect(onBar(5).map((event) => event.type)).toEqual(['touch', 'rejection']);
-      expect(onBar(6)).toEqual([]);
+      expect(onBar(5)).toEqual([]);
+      expect(onBar(6).map((event) => event.type)).toEqual(['touch', 'rejection']);
       expect(onBar(8).map((event) => event.type)).toEqual([
         'touch',
         'candidate-liquidity-sweep',
         'rejection',
         'repeated-rejection',
-        'ambiguous-order',
       ]);
       expect(
         onBar(8).find((event) => event.type === 'candidate-liquidity-sweep').wickPenetrationAtr,
-      ).toBeCloseTo(0.9 / 4.4);
+      ).toBeCloseTo(1.7 / 4.4);
       const broken = onBar(9).find((event) => event.type === breakType);
-      expect(broken.closeDistanceAtr).toBeCloseTo(2.9 / 4.4);
+      expect(broken.closeDistanceAtr).toBeCloseTo(3.7 / 4.4);
       expect(onBar(9).some((event) => event.type === 'retest')).toBe(false);
       const retest = onBar(10).find((event) => event.type === 'retest');
       expect(retest.breakId).toBe(broken.id);
-      expect(retest.retestDepthAtr).toBeCloseTo(1.1 / 4.4);
+      expect(retest.retestDepthAtr).toBeCloseTo(0.3 / 4.4);
       expect(onBar(11)).toContainEqual(
-        expect.objectContaining({ type: failureType, breakId: broken.id, closedInside: true }),
+        expect.objectContaining({
+          type: 'candidate-liquidity-sweep',
+          side: newRole,
+          closedInside: true,
+        }),
       );
       expect(onBar(12)).toContainEqual(
         expect.objectContaining({ type: 'ambiguous-order', intrabarOrder: 'unknown' }),
@@ -112,7 +118,7 @@ describe('Observe support and resistance on a causal market snapshot', () => {
     },
   );
 
-  it('reinforces the original band with another confirmed pivot inside its frozen bounds', () => {
+  it('refits the same zone around two nearby confirmed pivots', () => {
     const prefix = readLevels(formation);
     const later = readLevels([
       ...formation,
@@ -124,7 +130,8 @@ describe('Observe support and resistance on a causal market snapshot', () => {
     const seed = prefix.zones[0];
     const reinforced = later.zones.find((zone) => zone.id === seed.id);
     expect(reinforced).toMatchObject({
-      lower: seed.lower,
+      lower: 103.3,
+      center: 103.8,
       upper: seed.upper,
       atr: seed.atr,
       firstObservableAt: seed.firstObservableAt,
@@ -199,4 +206,268 @@ describe('Observe support and resistance on a causal market snapshot', () => {
       original.zoneEvents.map(({ type, closeDistanceAtr }) => [type, closeDistanceAtr]),
     );
   });
+});
+
+const quietRange = [
+  [100, 101, 99, 100],
+  [100, 101, 99, 100],
+  [100, 102, 99.5, 101],
+  [101, 101.3, 99.8, 100],
+  [100, 101, 99, 100],
+  [100, 100.8, 98, 99],
+  [99, 100.7, 98.8, 100],
+  [100, 101.2, 99.2, 101],
+];
+
+it.each([1, 0.01, 1.5])('localizes both edges after a volatility shock at scale %s', (factor) => {
+  const shock = Array.from({ length: 8 }, () => [100, 150, 50, 100]);
+  const candles = [...shock, ...quietRange, ...quietRange, ...quietRange, ...quietRange].map(
+    (bar) => bar.map((price) => 100 + (price - 100) * factor),
+  );
+  // At the first 102 swing confirmation (index 12), the former +/- 0.25 ATR
+  // geometry included both 98 and 102. The mirrored low had the same problem.
+  const oldAtr = candles.slice(0, 13).reduce((sum, [, high, low]) => sum + high - low, 0) / 13;
+  const upperPivot = candles[10][1];
+  const lowerPivot = candles[13][2];
+  expect(upperPivot - oldAtr / 4).toBeLessThan(lowerPivot);
+  const { zones } = readLevels(candles);
+  const support = zones.find(
+    (zone) => zone.classification === 'support' && Math.abs(zone.center - lowerPivot) < 1e-8,
+  );
+  const resistance = zones.find(
+    (zone) => zone.classification === 'resistance' && Math.abs(zone.center - upperPivot) < 1e-8,
+  );
+  for (const zone of [support, resistance]) {
+    expect(zone.confirmationStatus).toBe('confirmed');
+    expect(zone.upper - zone.lower).toBeLessThanOrEqual(zone.atr * limits.maximumWidthAtr + 1e-9);
+    expect(zone.upper - zone.lower).toBeLessThanOrEqual(
+      (upperPivot - lowerPivot) * limits.maximumRangeFraction + 1e-9,
+    );
+    expect(zone.pivotPoints.every(({ price }) => price >= zone.lower && price <= zone.upper)).toBe(
+      true,
+    );
+  }
+  expect(support.upper).toBeLessThan(resistance.lower);
+});
+
+it.each([
+  [0, true],
+  [0.5, false],
+])('publishes the shared prices of opposing reactions (low offset %s)', (delta, contained) => {
+  // The page arrives together. Two different sets of swing wings reject the same
+  // prices, with no sustained pair of closes beyond the old resistance.
+  const path = [
+    ...formation,
+    [106, 111, 104.7, 109],
+    [104.8, 106, 104.7, 104.8],
+    [107, 110, 104 + delta, 108],
+    [104.8, 105, 104.7, 104.8],
+    [105, 113, 104.7, 110],
+  ];
+  const receipt = start + (path.length + 1) * minute;
+  const { zones, zoneEvents } = readLevels(path, () => receipt);
+  const contested = zones.find((zone) => zone.classification === 'contested');
+  expect(contested).toMatchObject({
+    currentRole: null,
+    lifecycleState: 'contested',
+    firstObservableAt: receipt,
+  });
+  const [a, b] = contested.memberBounds;
+  expect(
+    (a.lower >= b.lower && a.upper <= b.upper) || (b.lower >= a.lower && b.upper <= a.upper),
+  ).toBe(contained);
+  expect(contested.lower).toBe(Math.max(a.lower, b.lower));
+  expect(contested.upper).toBe(Math.min(a.upper, b.upper));
+  expect(zones.some((zone) => contested.memberZoneIds.includes(zone.id))).toBe(false);
+  expect(contested.pivotPoints.map(({ price }) => price).sort()).toEqual([104, 104 + delta]);
+  expect(zoneEvents).toEqual([]);
+});
+
+it('uses the dominant observed reactions when a provisional opposing pivot overlaps', () => {
+  const defended = readLevels([
+    ...formation,
+    [99, 104, 98, 99],
+    [99, 101, 98, 99],
+    [99, 104, 98, 99],
+    [99, 101, 98, 99],
+    [99, 104, 98, 99],
+    [99, 101, 98, 99],
+  ]).zones.find((zone) => zone.center === 104);
+  const opposite = readLevels(
+    formation.map(([open, high, low, close]) => [208 - open, 208 - low, 208 - high, 208 - close]),
+  ).zones[0];
+  const end = start + 11 * minute;
+  const resolved = classifyStructureZones([{ zone: defended }, { zone: opposite }], end);
+  expect(defended.strength.score - opposite.strength.score).toBeGreaterThanOrEqual(
+    limits.dominancePoints,
+  );
+  expect(resolved.map((zone) => zone.id)).toEqual([defended.id]);
+});
+
+it('publishes one neutral intersection when nearby levels acquire opposing live roles', () => {
+  const candles = [
+    [102.4, 103.8, 102.4, 103.5],
+    [105.7, 107.1, 105.4, 106.9],
+    [104.9, 106.2, 104.7, 105.9],
+    [108.1, 108.9, 107.7, 108.6],
+    [107.2, 107.4, 106.5, 106.9],
+    [105.8, 106.1, 105, 105],
+    [106.6, 108, 106.4, 107.7],
+    [105.7, 107.1, 105.3, 107],
+    [106.4, 106.8, 105.5, 105.5],
+    [106.7, 107.9, 106.4, 107.5],
+    [105.2, 105.3, 105.2, 105.2],
+    [106, 106.2, 105.8, 105.8],
+    [108.2, 108.6, 106.8, 107.1],
+    [104.5, 105.9, 104.5, 105.9],
+    [106.8, 108.5, 106.7, 108.1],
+    [110.5, 111.2, 110.5, 111.2],
+    [110.3, 110.5, 109, 109.2],
+    [108.1, 108.8, 108.1, 108.8],
+  ];
+  const before = readLevels(candles.slice(0, -1));
+  expect(before.zones.some((zone) => zone.classification === 'contested')).toBe(false);
+  const { zones } = readLevels(candles);
+  const contested = zones.find((zone) => zone.classification === 'contested');
+  expect(contested).toMatchObject({
+    currentRole: null,
+    firstObservableAt: start + candles.length * minute,
+  });
+  expect(contested.memberBounds.map(({ role }) => role).sort()).toEqual(['resistance', 'support']);
+  expect(zones.some((zone) => contested.memberZoneIds.includes(zone.id))).toBe(false);
+});
+
+it('confirms an independent reaction once when consecutive candles and a delayed pivot describe it', () => {
+  const path = [
+    ...formation,
+    [99, 103.9, 98, 99],
+    [99, 104.1, 98, 99],
+    [99, 103.9, 98, 99],
+    [99, 101, 98, 99],
+  ];
+  const seed = readLevels(formation).zones[0];
+  expect(seed).toMatchObject({
+    confirmationStatus: 'provisional',
+    strength: { independentTouches: 1 },
+  });
+  const zone = readLevels(path).zones.find((item) => item.id === seed.id);
+  expect(zone).toMatchObject({
+    confirmationStatus: 'confirmed',
+    touchCount: 1,
+    strength: { independentTouches: 2 },
+  });
+  expect(zone.pivotIds).toHaveLength(2);
+  expect(zone.strength.score).toBeGreaterThan(seed.strength.score);
+  expect(seed.pivotIds).toHaveLength(1);
+});
+
+it.each([
+  ['resistance', formation],
+  ['support', formation.map(reflect)],
+])('invalidates repeatedly violated %s and does not count a wick as a break', (side, base) => {
+  const adapt = (bar) => (side === 'support' ? reflect(bar) : bar);
+  const wick = adapt([99, 107, 98, 99]);
+  const breached = adapt([101, 109, 100, 108]);
+  const reclaimed = adapt([107, 108, 100, 102]);
+  const intact = readLevels([...base, wick]).zones.find((zone) => zone.side === side);
+  expect(intact).toMatchObject({ classification: side, breakCount: 0 });
+  const falseBreak = readLevels([...base, wick, breached, reclaimed]).zones.find(
+    (zone) => zone.id === intact.id,
+  );
+  expect(falseBreak).toMatchObject({
+    classification: side,
+    lifecycleState: 'reclaimed',
+    breakCount: 1,
+    reversalCount: 0,
+  });
+  const invalid = readLevels([
+    ...base,
+    wick,
+    breached,
+    reclaimed,
+    breached,
+    reclaimed,
+    breached,
+  ]).zones.find((zone) => zone.id === intact.id);
+  expect(invalid).toMatchObject({
+    classification: 'invalidated',
+    currentRole: null,
+    breakCount: 3,
+  });
+  expect(invalid.strength.score).toBeLessThan(intact.strength.score);
+});
+
+it.each([false, true])(
+  'reinforces the new role with a later pivot after acceptance (mirrored %s)',
+  (mirror) => {
+    const path = [
+      ...formation,
+      [101, 109, 100, 108],
+      [108, 111, 106, 110],
+      [109, 110, 106, 108],
+      [105, 109, 104.1, 108],
+      [108, 111, 106, 110],
+      [110, 112, 108, 111],
+    ];
+    const { zones, zoneEvents } = readLevels(mirror ? path.map(reflect) : path);
+    const founding = zones.find((zone) => zone.originalAnchor.time === start + 2 * minute);
+    expect(founding).toMatchObject({
+      currentRole: mirror ? 'resistance' : 'support',
+      lifecycleState: 'role_reversed',
+      confirmationStatus: 'confirmed',
+      reversalCount: 1,
+      retestCount: 1,
+    });
+    expect(founding.pivotIds).toHaveLength(2);
+    const accepted = zoneEvents.find(
+      (event) => event.zoneId === founding.id && event.type === 'acceptance',
+    );
+    const retest = zoneEvents.find(
+      (event) => event.zoneId === founding.id && event.type === 'retest',
+    );
+    expect(retest.observedAt).toBeGreaterThan(accepted.observedAt);
+    expect(retest.breakId).toBe(accepted.breakId);
+    expect(
+      zoneEvents.filter((event) => event.zoneId === founding.id && event.type === 'acceptance'),
+    ).toHaveLength(1);
+    expect(
+      zones.filter(
+        (zone) =>
+          zone.currentRole === founding.currentRole &&
+          zone.lower <= founding.upper &&
+          zone.upper >= founding.lower,
+      ),
+    ).toHaveLength(1);
+  },
+);
+
+it('withdraws a historical level already breached before the first live cutoff', () => {
+  const path = [...formation, [108, 112, 107, 110], [109, 112, 108, 110], [110, 114, 109, 111]];
+  const batched = readLevels(path, () => start + (path.length + 1) * minute);
+  expect(batched.zones.find((zone) => zone.center === 104)).toMatchObject({
+    classification: 'invalidated',
+    currentRole: null,
+    breakCount: 0,
+  });
+  expect(batched.zoneEvents).toEqual([]);
+  const sequential = readLevels(path);
+  expect(sequential.zones.find((zone) => zone.center === 104)).toMatchObject({
+    currentRole: 'support',
+    reversalCount: 1,
+    breakCount: 1,
+  });
+});
+
+it('rejects a tiny swing inside wick noise and waits for both confirming bars', () => {
+  const path = [
+    [98, 104, 94, 100],
+    [100, 105, 94, 100],
+    [100, 105.01, 94, 104.99],
+    [105, 105, 94, 104.98],
+    [105, 104.99, 94, 104.97],
+  ];
+  path[4][0] = 104.97;
+  expect(readLevels(path).zones).toEqual([]);
+  expect(readLevels(formation.slice(0, 4)).zones).toEqual([]);
+  expect(readLevels(formation).zones).toHaveLength(1);
 });

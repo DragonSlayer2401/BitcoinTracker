@@ -1,5 +1,9 @@
 import 'server-only';
-import { getResearchWriteTransaction } from '../research.connection';
+import { monitoringOutcomePredicate } from '../forecastJournal/forecastJournal.schema';
+import {
+  getResearchWriteTransaction,
+  runResearchConnectionOperation,
+} from '../research.connection';
 import {
   getCanonicalResearchJson,
   getResearchPage,
@@ -7,39 +11,103 @@ import {
   ResearchDataError,
 } from '../research.validation';
 import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
+import { getRoundAssessment } from '@/features/Forecasting/features/RoundForecast/utils/roundAssessment.utils';
+import {
+  getRoundCallStatus,
+  getRoundTriggerEvidence,
+} from '@/features/Forecasting/features/RoundForecast/utils/roundCallStatus.utils';
 
-const decode = (row) => (row ? JSON.parse(row.payload) : null);
+const decode = (row) => (row ? getRoundAssessment(JSON.parse(row.payload)) : null);
+const needsWarningTime = (assessment) =>
+  assessment?.thesis?.statusSince == null &&
+  ['confirmed-reversal', 'weakening'].includes(getRoundCallStatus(assessment?.thesis));
+
+const continuesWarning = (current, prior) =>
+  prior?.thesis &&
+  current?.thesis &&
+  current.previousAssessmentId === prior.id &&
+  current.openingIssuedAt === prior.openingIssuedAt &&
+  current.openingDecisionAt === prior.openingDecisionAt &&
+  Object.hasOwn(current.thesis, 'settlementRisk') ===
+    Object.hasOwn(prior.thesis, 'settlementRisk') &&
+  current.thesis.settlementRisk?.version === prior.thesis.settlementRisk?.version &&
+  prior.observedAt < current.observedAt &&
+  prior.issuedAt <= current.issuedAt &&
+  getRoundCallStatus(current.thesis) === getRoundCallStatus(prior.thesis);
+
+const withWarningStart = (assessment, first) => ({
+  ...assessment,
+  thesis: {
+    ...assessment.thesis,
+    statusSince: first.thesis.statusSince ?? first.issuedAt,
+    triggerEvidence: first.thesis.triggerEvidence ?? getRoundTriggerEvidence(first.thesis),
+  },
+});
+
+// Older records omit the start of a warning. Follow only its already-issued,
+// contiguous predecessors in this round and leave the archived bytes intact.
+const readWarningStart = async (connection, assessment) => {
+  if (!needsWarningTime(assessment)) return assessment;
+  let first = assessment;
+  while (first.previousAssessmentId) {
+    const { rows } = await connection.execute({
+      sql: 'SELECT payload FROM round_monitoring_assessments WHERE round_key=? AND observed_at<? AND issued_at<=? ORDER BY observed_at DESC LIMIT 16',
+      args: [assessment.round.key, first.observedAt, first.issuedAt],
+    });
+    if (!rows.length) break;
+    for (const row of rows) {
+      const prior = decode(row);
+      if (!continuesWarning(first, prior)) return withWarningStart(assessment, first);
+      first = prior;
+      if (first.thesis.statusSince != null) return withWarningStart(assessment, first);
+    }
+  }
+  return withWarningStart(assessment, first);
+};
+
 const latest = async (connection, key, asOf) =>
-  decode(
-    (
-      await connection.execute({
-        sql: 'SELECT payload FROM round_monitoring_assessments WHERE round_key=? AND issued_at<=? ORDER BY observed_at DESC LIMIT 1',
-        args: [key, asOf],
-      })
-    ).rows[0],
+  readWarningStart(
+    connection,
+    decode(
+      (
+        await connection.execute({
+          sql: 'SELECT payload FROM round_monitoring_assessments WHERE round_key=? AND issued_at<=? ORDER BY observed_at DESC LIMIT 1',
+          args: [key, asOf],
+        })
+      ).rows[0],
+    ),
   );
 
-// Save a regular ten-second observation and any intervening change in advice,
-// technical risk, support for recovery, position or official outcome immediately.
+// Save a regular ten-second observation and any intervening change in
+// technical risk, support for recovery or official outcome immediately.
 const stateOf = (item) =>
   JSON.stringify([
     item.openingDecisionAt,
-    item.thesis.status,
-    item.thesis.reason,
-    item.thesis.regime,
-    item.thesis.strongFailure,
-    item.thesis.recovery?.status,
+    item.thesis?.status,
+    item.thesis?.reason,
+    item.thesis?.mismatch,
+    item.thesis?.regime,
+    item.thesis?.strongFailure,
+    getRoundCallStatus(item.thesis),
+    item.thesis?.guidance,
+    item.thesis?.settlementRisk?.version,
+    item.thesis?.recovery?.requirement?.possibleWins === 0,
+    item.thesis?.settlementRisk?.status,
+    item.thesis?.settlementRisk?.reason,
+    item.thesis?.recovery?.status,
+    item.thesis?.recovery?.requirement?.status,
+    item.thesis?.recovery?.requirement?.reason,
     item.outcome?.result,
-    item.thesis.evidence?.formation?.currentState,
-    item.thesis.evidence?.openingChartFormations?.primary?.currentState,
-    item.thesis.evidence?.openingChartFormations?.changes?.map((change) => [
+    item.thesis?.evidence?.formation?.currentState,
+    item.thesis?.evidence?.openingChartFormations?.primary?.currentState,
+    item.thesis?.evidence?.openingChartFormations?.changes?.map((change) => [
       change.id,
       change.intervalSeconds,
       change.currentState,
     ]),
-    item.thesis.evidence?.opposingFormation?.id,
-    item.thesis.evidence?.opposingFormation?.state,
-    item.thesis.evidence?.boundaries?.map((boundary) => [
+    item.thesis?.evidence?.opposingFormation?.id,
+    item.thesis?.evidence?.opposingFormation?.state,
+    item.thesis?.evidence?.boundaries?.map((boundary) => [
       boundary.id,
       boundary.breached,
       boundary.brokeAt,
@@ -47,22 +115,6 @@ const stateOf = (item) =>
       boundary.failedReclaimAt,
       boundary.tracked?.role,
       boundary.tracked?.changedAt,
-    ]),
-    item.positions.map((position) => [
-      position.account,
-      position.positionId,
-      position.side,
-      position.quantity,
-      position.availableQuantity,
-      position.holdingStatus,
-      position.action,
-      position.reason,
-      position.evidenceStatus,
-      position.fillId,
-      position.noFillId,
-      position.exitFillId,
-      position.settlementId,
-      position.action?.startsWith('SELL') ? getCanonicalResearchJson(position.economics) : null,
     ]),
   ]);
 
@@ -100,14 +152,26 @@ export const createRoundMonitoringStore = ({
             })
           ).rows[0]
         : null;
+    const previous = await readWarningStart(client, decode(predecessor));
+    const assessments = [];
+    let prior = previous;
+    for (const row of page) {
+      const current = decode(row);
+      if (needsWarningTime(current)) {
+        prior = prior
+          ? withWarningStart(current, continuesWarning(current, prior) ? prior : current)
+          : await readWarningStart(client, current);
+      } else prior = current;
+      assessments.push(prior);
+    }
     return {
-      rows: page.map(decode),
+      rows: assessments,
       nextCursor: rows.length > limit ? String(page.at(-1).sequence) : null,
-      ...(includePrevious && { previous: decode(predecessor) }),
+      ...(includePrevious && { previous }),
     };
   };
   // Compute only from already acquired evidence and the committed predecessor.
-  // The callback is synchronous. No market or account I/O occurs under the lock.
+  // The callback is synchronous. No market I/O occurs under the lock.
   const appendRoundAssessment = async ({ opening, observedAt, assess }) => {
     if (
       !isResearchTimestamp(observedAt) ||
@@ -142,39 +206,26 @@ export const createRoundMonitoringStore = ({
         const issuedAt = now();
         if (issuedAt < observedAt)
           throw new ResearchDataError('The assessment clock moved backward.');
-        const current = assess(previous, issuedAt);
+        const current = getRoundAssessment(assess(previous, issuedAt));
         if (
           !current ||
           (issuedAt >= opening.round.expiresAt && observedAt < opening.round.expiresAt)
         )
           return previous;
-        // A ledger fill or payout can be recorded after publication. Preserve the
-        // first verified exchange result and append only a newly observed account change.
-        if (previous?.outcome) {
-          if (current.outcome?.result !== previous.outcome.result) return previous;
-          current.outcome = previous.outcome;
-          if (stateOf(previous) === stateOf(current)) return previous;
-        }
+        if (previous?.outcome) return previous;
         if (
           previous &&
           Math.floor(observedAt / 10_000) === Math.floor(previous.observedAt / 10_000) &&
           stateOf(previous) === stateOf(current)
         )
           return previous;
-        const reconciled =
-          current.outcome &&
-          current.positions.every(
-            (position) =>
-              position.evidenceStatus === 'available' &&
-              !['held', 'pending'].includes(position.holdingStatus),
-          );
         await tx.execute({
           sql: 'INSERT INTO round_monitoring_assessments (round_key,observed_at,issued_at,reconciled,payload) VALUES (?,?,?,?,?)',
           args: [
             key,
             observedAt,
             issuedAt,
-            Number(Boolean(reconciled)),
+            Number(Boolean(current.outcome)),
             getCanonicalResearchJson(current),
           ],
         });
@@ -195,9 +246,9 @@ export const createRoundMonitoringStore = ({
     const result = await client.execute({
       sql: `SELECT ${opened} AS opened FROM round_openings o JOIN round_opening_decisions d ON d.round_key=o.round_key
         ${hasReferences ? 'LEFT JOIN round_opening_references r ON r.round_key=d.round_key AND r.recorded_at<=?' : ''}
-        WHERE ${opened}<? AND d.issued_at<=?
+        WHERE ${opened}<? AND d.issued_at<=? AND json_type(o.technical)='object' AND json_type(d.decision)='object'
         ${hasReferences ? "AND (r.round_key IS NOT NULL OR json_extract(d.decision,'$.schemaVersion') IS NOT 'round-opening-decision-v2')" : ''}
-        ${hasMonitoring ? 'AND NOT EXISTS (SELECT 1 FROM round_monitoring_assessments a WHERE a.round_key=o.round_key AND a.reconciled=1 AND a.issued_at<=?)' : ''}
+        ${hasMonitoring ? `AND NOT EXISTS (SELECT 1 FROM round_monitoring_assessments a WHERE a.round_key=o.round_key AND ${monitoringOutcomePredicate} AND a.issued_at<=?)` : ''}
         ORDER BY (${opened}<?) DESC,opened DESC LIMIT 1`,
       args: [
         ...(hasReferences ? [asOf] : []),
@@ -210,9 +261,12 @@ export const createRoundMonitoringStore = ({
     return result.rows.length ? getOpeningRound(result.rows[0].opened) : null;
   };
   return {
-    readRoundAssessment,
-    readRoundAssessmentHistory,
+    readRoundAssessment: (...args) =>
+      runResearchConnectionOperation(client, () => readRoundAssessment(...args)),
+    readRoundAssessmentHistory: (...args) =>
+      runResearchConnectionOperation(client, () => readRoundAssessmentHistory(...args)),
     appendRoundAssessment,
-    nextRoundForSettlement,
+    nextRoundForSettlement: (...args) =>
+      runResearchConnectionOperation(client, () => nextRoundForSettlement(...args)),
   };
 };

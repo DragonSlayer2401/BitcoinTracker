@@ -95,53 +95,6 @@ const createPriorFinalizedBaseline = (rounds) => {
   };
 };
 
-const summarizePrices = (records) => {
-  const errors = [];
-  const intervals = [];
-  const movements = [];
-  for (const { opening, observedPrice, side } of records) {
-    const { decision, technical } = opening;
-    if (technical.series.sourceId === 'cf-brti') {
-      const realized = observedPrice - technical.anchor.price;
-      movements.push({ side, result: realized > 0 ? 'UP' : realized < 0 ? 'DOWN' : 'FLAT' });
-      if (Number.isFinite(decision.expectedSettlement) && decision.expectedSettlement > 0)
-        errors.push(decision.expectedSettlement - observedPrice);
-      const range = decision.scenarioAverageRange;
-      if (
-        Number.isFinite(range?.lower) &&
-        range.lower > 0 &&
-        Number.isFinite(range.upper) &&
-        range.upper >= range.lower
-      )
-        intervals.push(observedPrice >= range.lower && observedPrice <= range.upper);
-    }
-  }
-  return {
-    price: {
-      brtiAnchorToOfficialAverage: {
-        ...matches(movements),
-        flat: movements.filter((row) => row.result === 'FLAT').length,
-      },
-      settlementDisplacement: {
-        n: errors.length,
-        meanErrorUsd: mean(errors),
-        maeUsd: mean(errors.map(Math.abs)),
-      },
-      scenarioAverageRange: {
-        n: intervals.length,
-        covered: intervals.filter(Boolean).length,
-        coverage: mean(intervals.map(Number)),
-        nominalCoverage: null,
-      },
-    },
-    calibration: {
-      n: 0,
-      brier: null,
-      reason: 'The supported opening contracts issue a direction without a settlement probability.',
-    },
-  };
-};
-
 /** Score one frozen, consecutive UTC cohort at its observation cutoff. */
 export const evaluateRoundOpenings = ({ rounds, asOf, priorRounds = [] }) => {
   if (!Array.isArray(rounds) || !Array.isArray(priorRounds))
@@ -197,10 +150,8 @@ export const evaluateRoundOpenings = ({ rounds, asOf, priorRounds = [] }) => {
     }
     if (label.status !== 'verified') continue;
     const record = {
-      opening,
       side,
       result: sideOf(label.outcome),
-      observedPrice: label.outcome.observedPrice,
       thesis: technical.thesis?.outlook ?? 'unspecified',
       scenario: technical.thesis?.scenario ?? 'unspecified',
       date: new Date(round.startsAt).toISOString().slice(0, 10),
@@ -210,7 +161,11 @@ export const evaluateRoundOpenings = ({ rounds, asOf, priorRounds = [] }) => {
     };
     (isOriginal ? scored : legacy).push(record);
   }
-  const { price, calibration } = summarizePrices(scored);
+  const calibration = {
+    n: 0,
+    brier: null,
+    reason: 'The supported opening contracts issue a direction without a settlement probability.',
+  };
   return {
     scheduledRounds: rounds.length,
     coverage: {
@@ -248,13 +203,12 @@ export const evaluateRoundOpenings = ({ rounds, asOf, priorRounds = [] }) => {
       priorFinalized: compareBaseline(scored, (row) => row.prior),
       recordedMomentum: compareBaseline(scored, (row) => row.momentum),
     },
-    price,
     calibration,
     legacy: {
       issued: coverage.legacy,
       pass: coverage.pass,
       accuracy: matches(legacy),
-      ...summarizePrices(legacy),
+      calibration: { ...calibration },
     },
   };
 };

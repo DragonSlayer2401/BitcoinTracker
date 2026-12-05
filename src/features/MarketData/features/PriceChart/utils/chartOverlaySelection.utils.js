@@ -6,7 +6,7 @@ export const chartOverlayGroups = [
   ['momentum', 'Momentum divergence'],
   ['paths', 'Forecast paths'],
   ['ranges', 'Forecast ranges'],
-  ['trades', 'Entry and exit markers'],
+  ['round', 'Round forecast markers'],
   ['invalidations', 'Invalidation levels'],
   ['history', 'Historical or completed patterns'],
 ];
@@ -21,7 +21,7 @@ export const defaultOverlayPreferences = {
   momentum: true,
   paths: true,
   ranges: false,
-  trades: true,
+  round: true,
   invalidations: false,
   history: false,
 };
@@ -45,15 +45,11 @@ const groupsByKind = {
   'forecast-endpoint': 'paths',
   'forecast-interval': 'ranges',
   'invalidation-boundary': 'invalidations',
-  'opening-thesis': 'trades',
-  'round-opening': 'trades',
-  'contract-target': 'trades',
-  'thesis-transition': 'trades',
-  'exit-recommendation': 'trades',
-  'entry-fill': 'trades',
-  'exit-fill': 'trades',
-  'position-settlement': 'trades',
-  'official-settlement': 'trades',
+  'opening-thesis': 'round',
+  'round-opening': 'round',
+  'contract-target': 'round',
+  'thesis-transition': 'round',
+  'official-settlement': 'round',
 };
 
 const overlayGroup = (row) => {
@@ -121,10 +117,10 @@ const getFocusGroup = (row) => {
   if (pane !== 'price') return pane;
   const group = overlayGroup(row);
   if (row.kind === 'price-zone') {
-    return 'zone/' + (row.evidence?.currentRole ?? row.evidence?.originalRole ?? row.label);
+    return 'zone/' + (row.evidence?.classification ?? row.evidence?.currentRole ?? row.label);
   }
   if (group === 'patterns' && closedStates.has(row.state)) return 'history';
-  if (['paths', 'trades', 'invalidations', 'ranges'].includes(group)) return group;
+  if (['paths', 'round', 'invalidations', 'ranges'].includes(group)) return group;
   return 'context';
 };
 
@@ -149,7 +145,7 @@ export const getFocusedChartOverlays = (rankedRows, selectedId) => {
     } else if (group === 'paths') {
       const primary = rows.filter((row) => row.relevance === 'primary');
       representative = preferredKind(primary.length ? primary : rows, projectionKinds);
-    } else if (group === 'trades') {
+    } else if (group === 'round') {
       representative = rows.reduce((latest, row) =>
         row.detectedAt > latest.detectedAt ? row : latest,
       );
@@ -161,12 +157,13 @@ export const getFocusedChartOverlays = (rankedRows, selectedId) => {
 
 // Give distinct evidence its own slot so repeated touches cannot crowd out a
 // resistance level, a preserved opening call, or the two sides of a divergence.
-const getSlot = (row, group) => {
+const getSlot = (row, group, detail) => {
   if (group === 'levels') {
     if (row.kind === 'event-marker') return ['zone events', 2];
-    return [row.evidence?.currentRole ?? row.part ?? row.label, 1];
+    if (detail === 'all') return [row.id, 1];
+    return [row.evidence?.classification ?? row.evidence?.currentRole ?? row.label, 1];
   }
-  if (group === 'trades') return [row.kind, row.kind === 'thesis-transition' ? 3 : 1];
+  if (group === 'round') return [row.kind, row.kind === 'thesis-transition' ? 3 : 1];
   if (group === 'trendlines') return [row.kind + '/' + row.part, 1];
   if (group === 'momentum') return [row.kind + '/' + (row.geometry.panel ?? 'price'), 1];
   if (group === 'structure') return [row.kind, row.kind === 'observed-range' ? 1 : 3];
@@ -179,6 +176,8 @@ const compareCandidates = (left, right) =>
   right.relevance - left.relevance ||
   left.frameDistance - right.frameDistance ||
   right.active - left.active ||
+  right.confirmedZone - left.confirmedZone ||
+  right.zoneStrength - left.zoneStrength ||
   right.geometryAt - left.geometryAt ||
   right.row.availableAt - left.row.availableAt ||
   left.targetDistance - right.targetDistance ||
@@ -217,9 +216,9 @@ export const getVisibleChartOverlays = ({
         continue;
       const points = row.geometry?.points;
       if (!points?.length) continue;
-      const first = points[0].time;
+      const first = Math.min(points[0].time, row.geometry.pivots?.[0]?.time ?? Infinity);
       const last = points.at(-1).time;
-      const reviewedEvent = group === 'trades' && rows === roundRows;
+      const reviewedEvent = group === 'round' && rows === roundRows;
       if (
         !reviewedEvent &&
         (last < startTime || first > (row.basis === 'projected' ? horizon : endTime))
@@ -234,6 +233,8 @@ export const getVisibleChartOverlays = ({
             ? Math.abs(Math.log2(row.intervalSeconds / candleSeconds))
             : 0,
         active: Number(!closed),
+        confirmedZone: Number(row.evidence?.confirmationStatus === 'confirmed'),
+        zoneStrength: row.kind === 'price-zone' ? (row.evidence?.strength?.score ?? 0) : 0,
         geometryAt: Math.min(last, endTime),
         targetDistance: Math.abs(last - endTime),
       };
@@ -247,7 +248,7 @@ export const getVisibleChartOverlays = ({
         formations.get(id).push(candidate);
         continue;
       }
-      const [slot, limit] = getSlot(row, group);
+      const [slot, limit] = getSlot(row, group, settings.detail);
       const key = group + '/' + slot;
       const keep = slots.get(key) ?? [];
       if (keep.length === limit && compareCandidates(candidate, keep.at(-1)) >= 0) continue;

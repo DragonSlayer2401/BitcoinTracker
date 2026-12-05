@@ -19,7 +19,7 @@ const viewOf = (entry, status, side = null) => ({
   round: entry,
   status,
   technical: ['issued', 'awaiting-reference', 'missing-reference'].includes(status)
-    ? { thesis: { outlook: 'bullish' }, series: { sourceId: 'cf-brti' } }
+    ? { thesis: { outlook: 'bullish' }, series: { sourceId: 'coinbase-btc-usd' } }
     : null,
   decision: side && {
     side,
@@ -29,7 +29,7 @@ const viewOf = (entry, status, side = null) => ({
       availableAt: entry === next ? entry.startsAt : entry.startsAt + 10_000,
     },
     expectedSettlement: side === 'PASS' ? null : 50_016,
-    reason: side === 'PASS' ? 'spot_index_basis_unverified' : 'primary_path_closing_average',
+    reason: side === 'PASS' ? 'unavailable_movement_scale' : 'primary_path_closing_average',
   },
 });
 const deferred = () => {
@@ -94,7 +94,7 @@ it('keeps the issued side through a delayed read, observes independently of sele
   expect(openingRegion().queryByText('Official reference available')).toBeNull();
   showDetails();
   expect(openingRegion().getByText('$50,016.00')).toBeVisible();
-  expect(openingRegion().getByText('Bullish · CF Benchmarks BRTI')).toBeVisible();
+  expect(openingRegion().getByText('Bullish · Coinbase BTC–USD')).toBeVisible();
   expect(openingRegion().getByText('Official reference available')).toBeVisible();
   await act(() => firstRead.send(viewOf(round, 'awaiting-reference')));
   expect(openingRegion().getByText('UP')).toBeVisible();
@@ -116,7 +116,7 @@ it('keeps the issued side through a delayed read, observes independently of sele
   showDetails();
   await act(() => slowWarmup.send(viewOf(round, 'issued', 'UP')));
   expect(openingRegion().queryByText('UP')).toBeNull();
-  expect(openingRegion().getByText(/opening used Coinbase prices/)).toBeVisible();
+  expect(openingRegion().getByText(/too little evidence to project a move/)).toBeVisible();
   for (const [url, options] of posts()) {
     expect(url).toBe('/api/research/opening-round');
     expect(options.body).toBeUndefined();

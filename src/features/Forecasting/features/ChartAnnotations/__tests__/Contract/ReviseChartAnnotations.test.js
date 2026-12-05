@@ -82,20 +82,20 @@ it('admits only visible observations and finite price coordinates while retainin
     basis: 'projected',
     geometry: { type: 'band', points: [{ time: 2_000_000, lower: 95, upper: 105 }] },
   };
-  const fill = {
+  const opening = {
     ...zone,
-    kind: 'entry-fill',
+    kind: 'round-opening',
     geometry: { type: 'time-marker', points: [{ time: 1_200_000 }] },
   };
   const rows = snapshot([
     projection,
-    fill,
+    opening,
     { ...zone, availableAt: base.asOf + 1 },
     { ...projection, basis: 'observed' },
     { ...zone, geometry: { type: 'point', points: [{ time: 1_100_000, price: Infinity }] } },
   ]).annotations;
-  expect(rows.map((row) => row.kind).sort()).toEqual(['entry-fill', 'forecast-interval']);
-  expect(rows.find((row) => row.kind === 'entry-fill').geometry.points[0]).toEqual({
+  expect(rows.map((row) => row.kind).sort()).toEqual(['forecast-interval', 'round-opening']);
+  expect(rows.find((row) => row.kind === 'round-opening').geometry.points[0]).toEqual({
     time: 1_200_000,
   });
   expect(JSON.parse(JSON.stringify(rows))).toEqual(rows);
@@ -109,7 +109,11 @@ it('withholds a mismatched chart source and refuses a later issue for an earlier
     provenance: base.provenance,
   };
   for (const override of [
-    { series: { ...series, sourceId: 'cf-brti' } },
+    { series: { ...series, sourceId: 'other-source' } },
+    {
+      issue: { ...issue, series: { ...series, sourceId: 'other-source' } },
+      series: { ...series, sourceId: 'other-source' },
+    },
     { asOf: issue.decisionAt - 1 },
   ]) {
     expect(createMarketChartAnnotations({ issue, ...override })).toMatchObject({

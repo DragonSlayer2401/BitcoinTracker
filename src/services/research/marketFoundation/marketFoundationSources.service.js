@@ -4,7 +4,6 @@ import { lstat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { loadEventDatasetSources } from '../eventDatasets/eventDatasetSources.service';
 import { getSpotRecordingStatus } from '../../coinbase/recording/spotRecording.repository';
-import { getKalshiReferenceRestTransport } from '../../kalshi/ingestion/kalshiReference.utils';
 import { marketRecordingRepository, projectMarketRecord } from './marketRecording.service';
 import { createMarketInventory, isMarketTime } from './marketInventory.service';
 import { readSnapshotArchive } from './snapshotArchive.service';
@@ -19,7 +18,6 @@ const statIfPresent = async (location) => {
 };
 const kinds = {
   'coinbase-btc-usd': ['trade', 'quote', 'depth'],
-  'cf-brti': ['reference'],
   'bybit-btcusdt': ['trade', 'liquidation', 'openInterest', 'quote'],
 };
 const kindOfSpot = {
@@ -30,32 +28,7 @@ const kindOfSpot = {
   snapshot: 'depth',
   l2update: 'depth',
 };
-const referenceGaps = new Set([
-  'connecting',
-  'warming',
-  'reconnecting',
-  'stopped',
-  'unauthorized',
-  'not-configured',
-  'unavailable',
-  'stale',
-]);
-
 const getCaptureGap = ({ sourceKind, input, normalized }) => {
-  if (sourceKind === 'kalshi') {
-    if (input.kind === 'reference-status' && referenceGaps.has(normalized.status))
-      return { sourceId: 'cf-brti', reason: normalized.status };
-    if (input.kind === 'capture-stopped') return { sourceId: 'cf-brti', reason: 'capture_stopped' };
-    if (
-      input.kind === 'read-error' &&
-      normalized.disposition === 'read-unavailable' &&
-      getKalshiReferenceRestTransport(input.resourcePath)
-    )
-      return {
-        sourceId: 'cf-brti',
-        reason: [401, 403].includes(normalized.status) ? 'unauthorized' : 'reference_read_failed',
-      };
-  }
   if (
     sourceKind === 'coinbase' &&
     input.kind === 'connection' &&
@@ -103,7 +76,7 @@ export const loadMarketFoundationSources = async ({
         status: 'missing',
         reason,
         count: 0,
-        interval: kind === 'candle' ? '1m' : kind === 'reference' ? '1s' : 'event',
+        interval: kind === 'candle' ? '1m' : 'event',
       });
   };
   const spotDir = path.resolve(dataDirectory, 'coinbase-spot'),
@@ -140,7 +113,7 @@ export const loadMarketFoundationSources = async ({
       count: 0,
     });
   const hasKalshi = Boolean(await statIfPresent(kalshiDir));
-  if (!hasKalshi) missing('default-recording', 'cf-brti', 'archive_absent');
+  if (!hasKalshi) missing('default-recording', 'kalshi', 'archive_absent');
   const uniquePaths = (locations) =>
     [...new Set(locations.map((location) => path.resolve(location)))].sort();
   const verified = await loadEventDatasetSources({
@@ -196,34 +169,13 @@ export const loadMarketFoundationSources = async ({
           : {}),
       });
     }
-    for (const row of normalized.observations ?? []) {
-      inventory.record({
-        ...inventoryRow,
-        sourceId: 'cf-brti',
-        kind: 'reference',
-        interval: '1s',
-        eventAt: row.sourceCalculatedAt,
-        receiptKind:
-          provenance === 'retrospective-history'
-            ? 'retrospective'
-            : row.transport === 'kalshi-websocket'
-              ? 'per-message'
-              : 'batch',
-        ...(row.repeatOfPreviousValue ? { status: 'excluded', reason: 'repeated_reference' } : {}),
-      });
-    }
     if (
       normalized.gaps?.length ||
       ['duplicate', 'out_of_order', 'invalid', 'partial'].includes(normalized.disposition)
     ) {
       inventory.record({
         ...inventoryRow,
-        sourceId:
-          sourceKind === 'coinbase'
-            ? 'coinbase-btc-usd'
-            : input.kind.startsWith('benchmark')
-              ? 'cf-brti'
-              : 'kalshi',
+        sourceId: sourceKind === 'coinbase' ? 'coinbase-btc-usd' : 'kalshi',
         kind: input.kind,
         status: 'excluded',
         reason: normalized.gaps?.[0]?.kind ?? normalized.disposition,
@@ -233,7 +185,7 @@ export const loadMarketFoundationSources = async ({
   for (const source of verified.sources.filter((source) => source.status === 'excluded'))
     missing(
       source.sourceId,
-      source.sourceKind === 'coinbase' ? 'coinbase-btc-usd' : 'cf-brti',
+      source.sourceKind === 'coinbase' ? 'coinbase-btc-usd' : 'kalshi',
       source.issues[0]?.code ?? 'invalid_archive',
     );
   const rawById = new Map();

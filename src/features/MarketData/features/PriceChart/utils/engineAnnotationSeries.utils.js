@@ -1,17 +1,13 @@
+import { isCoinbaseMinuteSeries } from '../../MarketSnapshots/utils/marketObservations.utils';
 import { getFocusedChartOverlays } from './chartOverlaySelection.utils';
 
 // Geometry comes from the engine. Clip it to the visible time window before
 // choosing representative markings and scaling the matching price or indicator grid.
 export const getDrawableEngineAnnotations = (rows, source, panes) => {
-  const coinbase = source === 'coinbase';
+  if (source !== 'coinbase') return [];
   return (Array.isArray(rows) ? rows : []).filter(
     ({ series, geometry }) =>
-      series?.sourceId === (coinbase ? 'coinbase-btc-usd' : 'cf-brti') &&
-      series.construction === (coinbase ? 'native-minutes' : 'index-seconds') &&
-      series.instrument === (coinbase ? 'BTC-USD' : 'BRTI') &&
-      series.currency === 'USD' &&
-      series.recordingId == null &&
-      series.connectionId == null &&
+      isCoinbaseMinuteSeries(series) &&
       panes.includes(geometry?.panel ?? 'price') &&
       geometry?.points?.length > 0,
   );
@@ -60,7 +56,11 @@ export const getVisibleEngineAnnotations = (rows, range, detail, selectedId) => 
   const available = [];
   for (const row of rows) {
     const points = clipGeometry(row.geometry, range);
-    if (points.length) available.push({ ...row, geometry: { ...row.geometry, points } });
+    const pivots = row.geometry.pivots?.filter(
+      (point) => point.time >= range.startTime && point.time <= range.endTime,
+    );
+    if (points.length || pivots?.length)
+      available.push({ ...row, geometry: { ...row.geometry, points, pivots } });
   }
   const annotations =
     detail === 'focused' ? getFocusedChartOverlays(available, selectedId) : available;
@@ -72,12 +72,15 @@ export const getVisibleEngineAnnotations = (rows, range, detail, selectedId) => 
     for (const key of ordinateKeys(row.geometry)) {
       for (const point of row.geometry.points) values.push(point[key]);
     }
+    for (const pivot of row.geometry.pivots ?? []) price.push(pivot.price);
   }
   return { annotations, availableIds: new Set(available.map((row) => row.id)), price, macd };
 };
 
 export const getChartMarkingColor = (row) => {
-  const role = row.evidence?.currentRole ?? row.evidence?.originalRole;
+  const role = row.evidence?.classification ?? row.evidence?.currentRole;
+  if (role === 'contested') return '#f7ca85';
+  if (['broken', 'invalidated', 'expired'].includes(role)) return '#a8b3ad';
   if (row.kind === 'invalidation-boundary' || role === 'resistance') return '#ff96a5';
   if (role === 'support') return '#6be4b3';
   if (row.basis === 'projected') return row.relevance === 'alternative' ? '#bba5ef' : '#83d5ff';
@@ -110,7 +113,8 @@ const line = (points, style) => ({ type: 'polyline', shape: { points }, style })
 const drawAnnotation = (row, selected) => (params, api) => {
   const { type, points, panel } = row.geometry;
   const color = getChartMarkingColor(row);
-  const provisional = row.state === 'provisional';
+  const provisional =
+    row.state === 'provisional' || row.evidence?.confirmationStatus === 'provisional';
   const projected = row.basis === 'projected';
   const style = {
     stroke: color,
@@ -140,7 +144,7 @@ const drawAnnotation = (row, selected) => (params, api) => {
         { ...style, lineDash: [2, 3] },
       ),
     );
-  } else if (type === 'band') {
+  } else if (type === 'band' && points.length) {
     const upper = pixels('upper');
     const lower = pixels('lower');
     if (points.length === 1 || points.every((p) => p.time === points[0].time)) {
@@ -176,7 +180,7 @@ const drawAnnotation = (row, selected) => (params, api) => {
         style: { ...style, fill: color, fillOpacity: selected ? 0.12 : 0.055 },
       });
     }
-  } else {
+  } else if (points.length) {
     const vertices = pixels(panel === 'price' || !panel ? 'price' : 'value');
     if (vertices.length === 1) {
       children.push(
@@ -190,6 +194,15 @@ const drawAnnotation = (row, selected) => (params, api) => {
     } else {
       children.push(line(vertices, style));
     }
+  }
+
+  for (const pivot of row.geometry.pivots ?? []) {
+    const [cx, cy] = api.coord([pivot.time, pivot.price]);
+    children.push({
+      type: 'circle',
+      shape: { cx, cy, r: selected ? 4 : 3 },
+      style: { fill: '#131d19', stroke: color, lineWidth: 1.75 },
+    });
   }
 
   // All markings share one series layer so any visible shape wins over nearby
@@ -222,7 +235,9 @@ export const getEngineAnnotationSeries = (rows, panes, selectedId, isDrawing) =>
       yAxisIndex: axis,
       dimensions: ['time'],
       encode: { x: 'time', y: [], tooltip: [] },
-      data: [{ value: [row.geometry.points[0].time], annotationId: row.id }],
+      data: [
+        { value: [(row.geometry.points[0] ?? row.geometry.pivots[0]).time], annotationId: row.id },
+      ],
       renderItem: drawAnnotation(row, selected),
       clip: true,
       silent: isDrawing,

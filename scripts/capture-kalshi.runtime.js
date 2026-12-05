@@ -6,19 +6,18 @@ import {
   inspectKalshiArchive,
 } from '../src/services/kalshi/ingestion/kalshiIngestion.service';
 
-const help = `Read-only KXBTC15M market, order-book and official reference capture.
+const help = `Read-only KXBTC15M contract and order-book capture.
 
-pnpm kalshi:capture record [--directory PATH] [--duration-seconds N] [--poll-seconds N] [--reference-only]
+pnpm kalshi:capture record [--directory PATH] [--duration-seconds N] [--poll-seconds N]
   [--max-bytes N] [--freshness-ms N] [--max-pending-records N] [--max-pending-bytes N] [--json]
 pnpm kalshi:capture inspect [--directory PATH] [--json]
 
-Defaults: data/kalshi-market; poll every 30 seconds; quote/reference freshness 5000 ms;
+Defaults: data/kalshi-market; poll every 30 seconds; book freshness 5000 ms;
 256 MiB archive limit; queue 5000 records / 64 MiB; retention disabled.
 These are local operating settings. A full queue stops capture as incomplete.
 Record stops on Ctrl+C or duration. Inspect verifies all saved normalized records by replay.
-Authenticated books/BRTI require server Kalshi credentials and account/channel entitlement.
---reference-only records the official BRTI stream and REST reads for underlying-price studies.
-REST discovery remains public. Official references are never replaced by exchange proxies.
+Authenticated books require server Kalshi credentials and channel access. Contract discovery is public.
+Record Coinbase BTC-USD prices with the separate spot recorder.
 No orders, forecast inputs, research experiments or account-history writes are performed.
 Network reads use the application's shared Kalshi rate-limit store. For an isolated smoke
 check set KALSHI_RATE_LIMIT_DATABASE_URL to an isolated file URL before running.
@@ -67,7 +66,6 @@ export const runKalshiCaptureCommand = async (
       directory: { type: 'string' },
       'duration-seconds': { type: 'string' },
       'poll-seconds': { type: 'string' },
-      'reference-only': { type: 'boolean' },
       'max-bytes': { type: 'string' },
       'freshness-ms': { type: 'string' },
       'max-pending-records': { type: 'string' },
@@ -99,7 +97,6 @@ export const runKalshiCaptureCommand = async (
   if (pollMs < 1000) throw new Error('Polling must be at least one second apart.');
   const recorder = await createRecorder({
     directory,
-    referenceOnly: values['reference-only'] ?? false,
     now,
     maxBytes: integer(values['max-bytes'], 256 * 1024 * 1024),
     freshnessMs: integer(values['freshness-ms'], 5000),

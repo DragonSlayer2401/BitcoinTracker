@@ -1,4 +1,4 @@
-import { compareText } from './marketObservations.utils';
+import { compareText, matchesMarketIdentity } from './marketObservations.utils';
 
 export const marketIntervals = [5, 15, 30, 60, 180, 300, 900, 3600];
 const heartbeatLimitMs = 5000;
@@ -141,22 +141,21 @@ const getBar = ({
   proofAt,
 }) => {
   const endAt = startAt + intervalSeconds * 1000;
-  const isIndex = construction === 'index-seconds';
   const isTape = construction === 'executions';
-  const expectedSampleCount = isTape ? null : isIndex ? intervalSeconds : intervalSeconds / 60;
+  const expectedSampleCount = isTape ? null : intervalSeconds / 60;
   const hasCoverage = isTape ? proofAt !== null : rows.length === expectedSampleCount;
   const state = endAt > decisionAt ? 'forming' : hasCoverage ? 'complete' : 'partial';
   const pricesAvailable = rows.length > 0 && (!isTape || hasCoverage);
   let high = null;
   let low = null;
-  let volume = isIndex || (isTape && !hasCoverage) ? null : 0;
+  let volume = isTape && !hasCoverage ? null : 0;
   let availableAt = proofAt;
   for (const row of rows) {
     availableAt = Math.max(availableAt ?? 0, row.availableAt);
     if (!pricesAvailable) continue;
     high = Math.max(high ?? -Infinity, Number(row.high ?? row.price));
     low = Math.min(low ?? Infinity, Number(row.low ?? row.price));
-    if (!isIndex) volume += Number(row.volume ?? row.size);
+    volume += Number(row.volume ?? row.size);
   }
   return {
     sourceId,
@@ -168,7 +167,7 @@ const getBar = ({
     intervalSeconds,
     startAt,
     endAt,
-    boundary: isIndex ? '(start,end]' : '[start,end)',
+    boundary: '[start,end)',
     state,
     reason:
       isTape && !hasCoverage
@@ -185,7 +184,7 @@ const getBar = ({
     low,
     close: pricesAvailable ? Number(rows.at(-1).close ?? rows.at(-1).price) : null,
     volume,
-    volumeUnit: isIndex ? null : 'BTC',
+    volumeUnit: 'BTC',
     sampleCount: rows.length,
     expectedSampleCount,
     firstEventAt: rows[0]?.eventAt ?? null,
@@ -195,7 +194,10 @@ const getBar = ({
   };
 };
 
-export const buildMarketBars = (rows, startAt, decisionAt) => {
+export const buildMarketBars = (observations, startAt, decisionAt) => {
+  const rows = observations.filter(
+    (row) => row.sourceId === 'coinbase-btc-usd' && matchesMarketIdentity(row, row.sourceId),
+  );
   const bars = Object.fromEntries(marketIntervals.map((interval) => [interval, []]));
   const coverage = getTradeCoverage(rows);
   for (const intervalSeconds of marketIntervals) {
@@ -227,10 +229,7 @@ export const buildMarketBars = (rows, startAt, decisionAt) => {
     };
     for (const row of rows) {
       if (row.eventAt < startAt || row.eventAt > decisionAt) continue;
-      if (row.kind === 'reference') {
-        const bucketAt = (Math.ceil(row.eventAt / width) - 1) * width;
-        if (bucketAt + width > startAt) ensureBucket(row, 'index-seconds', bucketAt).rows.push(row);
-      } else if (row.kind === 'candle' && intervalSeconds >= 60 && row.startAt >= startAt) {
+      if (row.kind === 'candle' && intervalSeconds >= 60 && row.startAt >= startAt) {
         ensureBucket(row, 'native-minutes', Math.floor(row.startAt / width) * width).rows.push(row);
       } else if (row.kind === 'trade' && row.sourceId === 'coinbase-btc-usd') {
         ensureBucket(row, 'executions', Math.floor(row.eventAt / width) * width).rows.push(row);

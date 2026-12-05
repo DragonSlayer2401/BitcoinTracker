@@ -221,7 +221,7 @@ export const loadEventDatasetSources = async ({
         const state = createKalshiIngestionState();
         for (const [index, input] of supplement.captures.entries()) {
           if (
-            !['series', 'market', 'benchmark-rest'].includes(input?.kind) ||
+            !['series', 'market'].includes(input?.kind) ||
             input.provenance !== 'retrospective-history' ||
             input.originalAvailability !== 'unknown'
           )

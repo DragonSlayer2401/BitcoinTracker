@@ -1,5 +1,5 @@
 import { isMarketTime } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
-import { selectRecordedBrtiObservations } from '../../LiveEstimates/utils/kalshi/settlementEvidence.utils';
+import { readOpeningTradeTrend } from './roundTradeTrend.utils';
 import { freezeEvidence } from '../../TechnicalForecast/utils/chartPatterns.utils';
 import { chartPriceSeries } from '../../TechnicalForecast/utils/chartPriceInput.utils';
 import { getPricePathEvidence } from '../../TechnicalForecast/utils/pricePathEvidence.utils';
@@ -8,7 +8,13 @@ import {
   samplePricePath,
 } from '../../TechnicalForecast/utils/pricePaths.utils';
 import { getOpeningRound, nextRoundLeadMs, openingRoundDurationMs } from './roundSchedule.utils';
-import { sameMonitoringSeries } from './roundStructureAssessment.utils';
+import { readCloses, sameMonitoringSeries } from './roundStructureAssessment.utils';
+import { evaluateMidpointApproach, evaluateOpeningChartMove } from './openingSignalEvidence.utils';
+import {
+  INCUMBENT_OPENING_VERSION,
+  SUPPORT_OPENING_VERSION,
+  isRecordedSupportVersion,
+} from './openingModel.config';
 
 const positive = (price) => Number.isFinite(price) && price > 0;
 
@@ -25,39 +31,19 @@ export const isNextRoundCutoff = (round, cutoff) => {
   );
 };
 
-// Exclude an ambiguous second without discarding independent, verified seconds in the batch.
-const readIndexReceipts = (observations, startAt, asOf) => {
-  const groups = new Map();
-  for (const observation of observations ?? []) {
-    const time = observation?.sourceCalculatedAt ?? observation?.eventAt;
-    if (!isMarketTime(time) || time < startAt || time > asOf) continue;
-    if (!groups.has(time)) groups.set(time, []);
-    groups.get(time).push(observation);
-  }
-  return [...groups].map(([eventAt, rows]) => ({
-    eventAt,
-    ...selectRecordedBrtiObservations({
-      observations: rows,
-      asOf,
-      startAt: eventAt,
-      endAt: eventAt,
-    }),
-  }));
-};
-
 const readPrices = (sample, observedPrices) => {
   const { issue } = sample;
   const cutoff = issue.decisionAt;
   const startAt = Math.max(1, cutoff - issue.lookbackMs);
   const supported = chartPriceSeries[issue.series?.sourceId];
   if (
-    !supported ||
+    supported?.sourceId !== 'coinbase-btc-usd' ||
     !sameMonitoringSeries(issue.series, supported) ||
     !isMarketTime(issue.lookbackMs)
   )
     return null;
-  const prices = { 'cf-brti': new Map(), 'coinbase-btc-usd': new Map() };
-  const add = (sourceId, point) => {
+  const prices = new Map();
+  const add = (point) => {
     if (
       !positive(point?.price) ||
       !isMarketTime(point.eventAt) ||
@@ -67,10 +53,9 @@ const readPrices = (sample, observedPrices) => {
       point.availableAt > cutoff
     )
       return;
-    const history = prices[sourceId];
-    const previous = history.get(point.eventAt);
+    const previous = prices.get(point.eventAt);
     if (previous === null) return;
-    if (previous && previous.price !== point.price) history.set(point.eventAt, null);
+    if (previous && previous.price !== point.price) prices.set(point.eventAt, null);
     else if (
       !previous ||
       point.receipt ||
@@ -78,7 +63,7 @@ const readPrices = (sample, observedPrices) => {
       (point.receivedAt && !previous.receivedAt) ||
       point.availableAt < previous.availableAt
     )
-      history.set(point.eventAt, point);
+      prices.set(point.eventAt, point);
   };
   const match =
     observedPrices?.decisionAt === cutoff &&
@@ -86,7 +71,7 @@ const readPrices = (sample, observedPrices) => {
     observedPrices.snapshot.provenance === issue.provenance &&
     sameMonitoringSeries(observedPrices.series, issue.series);
   if (match) {
-    const seconds = supported.sourceId === 'cf-brti' ? 5 : 60;
+    const seconds = 60;
     for (const bar of observedPrices.snapshot.bars?.[seconds] ?? []) {
       if (
         bar.state === 'complete' &&
@@ -96,63 +81,33 @@ const readPrices = (sample, observedPrices) => {
         bar.endAt === bar.startAt + seconds * 1000 &&
         sameMonitoringSeries(bar, issue.series)
       )
-        add(supported.sourceId, {
+        add({
           price: bar.close,
           eventAt: bar.endAt,
           availableAt: bar.availableAt,
-          ...(seconds === 60 && { open: bar.open, barStartsAt: bar.startAt }),
+          open: bar.open,
+          barStartsAt: bar.startAt,
         });
     }
     const underlying = observedPrices.readTrendPrices?.() ?? {};
-    for (const [sourceId, points] of Object.entries(underlying)) {
-      if (Object.hasOwn(prices, sourceId)) for (const point of points) add(sourceId, point);
-    }
+    for (const point of underlying[supported.sourceId] ?? []) add(point);
   }
-  add(supported.sourceId, issue.anchor);
-  for (const { eventAt, knownSlots, reason } of readIndexReceipts(
-    sample.observations,
-    startAt,
-    cutoff,
-  )) {
-    if (reason?.startsWith('conflicting_reference')) prices['cf-brti'].set(eventAt, null);
-    for (const receipt of knownSlots) {
-      add('cf-brti', {
-        price: Number(receipt.value),
-        eventAt: receipt.observedAt,
-        availableAt: receipt.availableAt,
-        receivedAt: receipt.receivedAt,
-        receipt,
-      });
-    }
-  }
-  const candidates = [];
-  const other = supported.sourceId === 'cf-brti' ? 'coinbase-btc-usd' : 'cf-brti';
-  for (const sourceId of [supported.sourceId, other]) {
-    const sorted = [...prices[sourceId].values()]
-      .filter(Boolean)
-      .sort((a, b) => a.eventAt - b.eventAt);
-    const last = sorted.at(-1);
-    if (!last) continue;
-    const { price, eventAt, availableAt, receivedAt } = last;
-    const sourceInterval = sourceId === 'cf-brti' ? 1000 : 60_000;
-    candidates.push({
-      series: chartPriceSeries[sourceId],
+  add(issue.anchor);
+  const sorted = [...prices.values()].filter(Boolean).sort((a, b) => a.eventAt - b.eventAt);
+  const last = sorted.at(-1);
+  if (!last) return [];
+  const { price, eventAt, availableAt, receivedAt } = last;
+  return [
+    {
+      series: supported,
       anchor: { price, eventAt, availableAt, ...(receivedAt && { receivedAt }) },
-      anchorReceipt: last.receipt ?? null,
-      fresh: cutoff - eventAt <= sourceInterval + 5000,
+      fresh: cutoff - eventAt <= 65_000,
       observations: sorted.filter((point) => point.eventAt >= eventAt - openingRoundDurationMs),
-    });
-  }
-  if (
-    candidates.length === 2 &&
-    !candidates[0].fresh &&
-    candidates[1].anchor.eventAt > candidates[0].anchor.eventAt
-  )
-    candidates.reverse();
-  return candidates;
+    },
+  ];
 };
 
-const projectedTrend = (method, points, leadMs) => {
+export const projectedTrend = (method, points, leadMs) => {
   const projectedOpen = samplePricePath({ points }, leadMs);
   const endpoint = points.at(-1);
   if (!positive(projectedOpen) || !positive(endpoint?.price) || endpoint.price === projectedOpen)
@@ -166,34 +121,70 @@ const projectedTrend = (method, points, leadMs) => {
   };
 };
 
-const readTrend = (issue, round, pricePaths, chartHorizon, observations) => {
+const readChartPoints = (issue, chartHorizon) => {
+  if (chartHorizon?.status !== 'issued' || !positive(chartHorizon.expectedPrice)) return [];
+  return [
+    { elapsedMs: 0, price: issue.anchor.price },
+    ...issue.forecasts
+      .filter(
+        (row) =>
+          row.status === 'issued' &&
+          row.mode === chartHorizon.mode &&
+          row.horizonSeconds <= chartHorizon.horizonSeconds &&
+          positive(row.expectedPrice),
+      )
+      .map((row) => ({ elapsedMs: row.horizonSeconds * 1000, price: row.expectedPrice })),
+  ].sort((a, b) => a.elapsedMs - b.elapsedMs);
+};
+
+const readTrend = (issue, round, pricePaths, chartHorizon, observations, guards) => {
   const leadMs = round.startsAt - issue.decisionAt;
-  const chart = () => {
-    if (chartHorizon?.status !== 'issued' || !positive(chartHorizon.expectedPrice)) return null;
-    const points = [
-      { elapsedMs: 0, price: issue.anchor.price },
-      ...issue.forecasts
-        .filter(
-          (row) =>
-            row.status === 'issued' &&
-            row.mode === chartHorizon.mode &&
-            row.horizonSeconds <= chartHorizon.horizonSeconds &&
-            positive(row.expectedPrice),
-        )
-        .map((row) => ({ elapsedMs: row.horizonSeconds * 1000, price: row.expectedPrice })),
-    ].sort((a, b) => a.elapsedMs - b.elapsedMs);
-    return projectedTrend(
-      chartHorizon.mode === 'trained' ? 'trained_chart_trend' : 'chart_trend',
-      points,
-      leadMs,
-    );
-  };
   const primary = pricePaths.paths.find((path) => path.id === pricePaths.primaryPathId);
-  const projected =
-    (chartHorizon?.mode === 'trained' && chart()) ||
-    (primary && projectedTrend('primary_path_trend', primary.points, leadMs)) ||
-    chart();
-  if (projected) return projected;
+  const audit = {};
+  const observed = () => ({ ...readObservedTrend(observations), ...audit });
+  const trained = chartHorizon?.mode === 'trained';
+  for (const source of trained ? ['chart', 'primary'] : ['primary', 'chart']) {
+    if (source === 'primary') {
+      if (!primary) continue;
+      if (guards?.midpoint && ['range_reversion', 'return_to_range'].includes(primary.kind)) {
+        const closes = readCloses(guards.prices, issue, issue.decisionAt - issue.lookbackMs, 60);
+        audit.midpoint = {
+          ...evaluateMidpointApproach(issue.anchor.price, primary.objective, closes),
+          scenario: primary.kind,
+        };
+        if (!audit.midpoint.accepted) continue;
+      }
+      const path = projectedTrend('primary_path_trend', primary.points, leadMs);
+      if (guards?.observedSupport && path?.side === 'UP') {
+        const closes = readCloses(guards.prices, issue, issue.decisionAt - issue.lookbackMs, 60)
+          .slice(-2)
+          .map(({ close, endAt, availableAt }) => ({ close, endAt, availableAt }));
+        const [previous, latest] = closes;
+        const accepted =
+          !!latest && latest.close > previous.close && issue.anchor.price >= latest.close;
+        audit.observedSupport = { accepted, closes, anchorPrice: issue.anchor.price };
+        if (!accepted) continue;
+      }
+      if (path) return { ...path, ...audit };
+      continue;
+    }
+    const points = readChartPoints(issue, chartHorizon);
+    if (!points.length) continue;
+    if (guards?.flat) {
+      audit.chart = {
+        ...evaluateOpeningChartMove(issue.anchor.price, chartHorizon, guards.pathEvidence),
+        projectedOpen: samplePricePath({ points }, leadMs),
+        mode: chartHorizon.mode,
+      };
+      if (!audit.chart.accepted) return observed();
+    }
+    const chart = projectedTrend(trained ? 'trained_chart_trend' : 'chart_trend', points, leadMs);
+    if (chart) return { ...chart, ...audit };
+  }
+  return observed();
+};
+
+export const readObservedTrend = (observations) => {
   const first = observations[0];
   const last = observations.at(-1);
   const previous =
@@ -230,8 +221,8 @@ const readTrend = (issue, round, pricePaths, chartHorizon, observations) => {
 /** Predict the direction from the upcoming open to its close using this actual pre-open cutoff.
  * The 15-minute models stop before the target close. Their direction over the covered part of
  * the target round supplies the call; neither a price nor a probability is extrapolated. */
-const forecastTrend = (round, issue, structure, prices) => {
-  const { series, anchor, anchorReceipt, observations } = prices;
+const prepareTrendForecast = (issue, structure, prices) => {
+  const { series, anchor } = prices;
   const compatible =
     sameMonitoringSeries(series, issue.series) &&
     issue.anchor?.price === anchor.price &&
@@ -245,16 +236,81 @@ const forecastTrend = (round, issue, structure, prices) => {
   const chartHorizon =
     chartIssue.forecasts.find((row) => row.horizonSeconds * 1000 === openingRoundDurationMs) ??
     null;
-  const trend = readTrend(chartIssue, round, pricePaths, chartHorizon, observations);
+  return { chartIssue, prices, evidence, pricePaths, chartHorizon };
+};
+
+const prepareOpeningDecision = (round, sample, structure, observedPrices) => {
+  const issue = sample?.issue;
+  if (
+    !isNextRoundCutoff(round, issue?.decisionAt) ||
+    issue.provenance !== 'original-recording' ||
+    issue.schemaVersion !== 'chart-price-forecast-v2' ||
+    !Array.isArray(issue.forecasts)
+  )
+    return null;
+  const candidates = readPrices(sample, observedPrices) ?? [];
+  const trades = readOpeningTradeTrend(sample.spotTrades, issue.decisionAt);
+  if (trades) {
+    if (candidates.some((candidate) => candidate.fresh)) candidates.push(trades);
+    else candidates.unshift(trades);
+  }
+  const [preferred, ...alternates] = candidates;
+  if (!preferred) return null;
+  const original = prepareTrendForecast(issue, structure, preferred);
+  const others = new Map();
+  const assess = (input, selectTrend, guards) => {
+    const { chartIssue, pricePaths, chartHorizon, prices, evidence } = input;
+    return selectTrend(chartIssue, round, pricePaths, chartHorizon, prices.observations, {
+      ...guards,
+      prices: observedPrices,
+      pathEvidence: evidence,
+    });
+  };
+  return (selectTrend, guards) => {
+    const trend = assess(original, selectTrend, guards);
+    if (trend.method.endsWith('_tie_up'))
+      for (const alternate of alternates) {
+        if (!alternate.fresh && preferred.fresh) continue;
+        if (!others.has(alternate))
+          others.set(alternate, prepareTrendForecast(issue, structure, alternate));
+        const other = others.get(alternate);
+        const fallback = assess(other, selectTrend, guards);
+        if (!fallback.method.endsWith('_tie_up'))
+          return {
+            input: other,
+            trend: fallback,
+            preferredTie: { sourceId: preferred.series.sourceId, ...trend },
+          };
+      }
+    return { input: original, trend };
+  };
+};
+
+export const createNextRoundTechnical = (
+  round,
+  sample,
+  structure,
+  observedPrices,
+  selectTrend = readTrend,
+  modelVersion = INCUMBENT_OPENING_VERSION,
+) => {
+  const select = prepareOpeningDecision(round, sample, structure, observedPrices);
+  if (!select) return null;
+  const { input, trend, preferredTie } = select(selectTrend, {
+    observedSupport: modelVersion === SUPPORT_OPENING_VERSION,
+  });
+  const { chartIssue, prices, pricePaths, chartHorizon, evidence } = input;
+  const { series, anchor, observations } = prices;
+  const { issue } = sample;
   const primary = pricePaths.paths.find((path) => path.id === pricePaths.primaryPathId);
   return freezeEvidence({
     schemaVersion: 'round-opening-technical-v2',
+    modelVersion,
     roundKey: round.key,
     decisionAt: issue.decisionAt,
     provenance: issue.provenance,
     series,
     anchor,
-    anchorReceipt,
     chart: {
       schemaVersion: issue.schemaVersion,
       lookbackMs: issue.lookbackMs,
@@ -265,6 +321,7 @@ const forecastTrend = (round, issue, structure, prices) => {
     ...(!pricePaths.evidence && { observedStructure: evidence }),
     trend: {
       ...trend,
+      ...(preferredTie && { preferredTie }),
       targetStartsAt: round.startsAt,
       targetExpiresAt: round.expiresAt,
       projectedThrough: trend.endpointElapsedMs ? issue.decisionAt + trend.endpointElapsedMs : null,
@@ -290,32 +347,90 @@ const forecastTrend = (round, issue, structure, prices) => {
   });
 };
 
-export const createNextRoundTechnical = (round, sample, structure, observedPrices) => {
-  const issue = sample?.issue;
-  if (
-    !isNextRoundCutoff(round, issue?.decisionAt) ||
-    issue.provenance !== 'original-recording' ||
-    issue.schemaVersion !== 'chart-price-forecast-v2' ||
-    !Array.isArray(issue.forecasts)
-  )
-    return null;
-  const [preferred, alternate] = readPrices(sample, observedPrices) ?? [];
-  if (!preferred) return null;
-  const original = forecastTrend(round, issue, structure, preferred);
-  if (
-    original.trend.method.endsWith('_tie_up') &&
-    alternate &&
-    (alternate.fresh || !preferred.fresh)
-  ) {
-    const other = forecastTrend(round, issue, structure, alternate);
-    if (!other.trend.method.endsWith('_tie_up')) return other;
-  }
-  return original;
+// All four research decisions use the exact chart sample, point receipts, and
+// price paths of this one-hour issuance. Only the live incumbent is published.
+export const createOpeningGuardComparison = (round, sample, structure, observedPrices) => {
+  const select = prepareOpeningDecision(round, sample, structure, observedPrices);
+  if (!select) return null;
+  const compare = (guards) => {
+    const { input, trend, preferredTie } = select(readTrend, guards);
+    const { method, ...details } = trend;
+    const { anchor, series, observations } = input.prices;
+    return {
+      ...details,
+      rule: method,
+      sourceId: series.sourceId,
+      anchor,
+      primaryPathId: input.pricePaths.primaryPathId,
+      observationCount: observations.length,
+      ...(preferredTie && { preferredTie }),
+    };
+  };
+  return freezeEvidence({
+    schemaVersion: 'opening-guards-v1',
+    roundKey: round.key,
+    decisionAt: sample.issue.decisionAt,
+    incumbent: compare({}),
+    midpointOnly: compare({ midpoint: true }),
+    flatOnly: compare({ flat: true }),
+    combined: compare({ midpoint: true, flat: true }),
+    observedSupport: {
+      ...compare({ observedSupport: true }),
+      modelVersion: SUPPORT_OPENING_VERSION,
+    },
+  });
+};
+
+// The stored fallback may contain an entire nested observation receipt. Compare
+// its values independent of object-key ordering during transport or archival.
+const sameRecordedValue = (left, right) => {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && sameRecordedValue(left[key], right[key]))
+  );
+};
+
+export const matchesOpeningGuardIncumbent = (comparison, technical) => {
+  const incumbent = isRecordedSupportVersion(technical?.modelVersion)
+    ? comparison?.observedSupport
+    : comparison?.incumbent;
+  const trend = technical?.trend;
+  return Boolean(
+    comparison?.schemaVersion === 'opening-guards-v1' &&
+    technical?.schemaVersion === 'round-opening-technical-v2' &&
+    technical.provenance === 'original-recording' &&
+    comparison.roundKey === technical.roundKey &&
+    comparison.decisionAt === technical.decisionAt &&
+    ['UP', 'DOWN'].includes(incumbent?.side) &&
+    incumbent.side === trend?.side &&
+    typeof incumbent.rule === 'string' &&
+    incumbent.rule === trend.method &&
+    Object.hasOwn(chartPriceSeries, incumbent.sourceId) &&
+    incumbent.sourceId === technical.series?.sourceId &&
+    incumbent.primaryPathId === technical.pricePaths?.primaryPathId &&
+    positive(technical.anchor?.price) &&
+    sameRecordedValue(incumbent.anchor, technical.anchor) &&
+    Number.isSafeInteger(incumbent.observationCount) &&
+    incumbent.observationCount > 0 &&
+    incumbent.observationCount === trend.observationCount &&
+    ['projectedOpen', 'projectedEndpoint', 'endpointElapsedMs'].every(
+      (key) => incumbent[key] === trend[key],
+    ) &&
+    sameRecordedValue(incumbent.comparison, trend.comparison),
+  );
 };
 
 export const createNextRoundDecision = (round, technical, issuedAt) => {
   if (
     technical?.schemaVersion !== 'round-opening-technical-v2' ||
+    technical.series?.sourceId !== 'coinbase-btc-usd' ||
+    technical.series.instrument !== 'BTC-USD' ||
+    technical.series.currency !== 'USD' ||
+    !['trade-history', 'native-minutes'].includes(technical.series.construction) ||
     technical.roundKey !== round?.key ||
     !isNextRoundCutoff(round, technical.decisionAt) ||
     !isNextRoundCutoff(round, issuedAt) ||
@@ -325,6 +440,7 @@ export const createNextRoundDecision = (round, technical, issuedAt) => {
     return null;
   return freezeEvidence({
     schemaVersion: 'round-opening-decision-v2',
+    modelVersion: technical.modelVersion ?? 'opening-path-v1',
     roundKey: round.key,
     technicalDecisionAt: technical.decisionAt,
     issuedAt,

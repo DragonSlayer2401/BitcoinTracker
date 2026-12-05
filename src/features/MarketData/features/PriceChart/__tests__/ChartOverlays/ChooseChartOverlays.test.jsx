@@ -58,7 +58,7 @@ it('keeps recent swings bounded while reserving both level roles, priority evide
   expect(getChartOverlayIntervals(marketRows, [])).toEqual([60, 300]);
 });
 
-it('preserves an original call and actual fill, checks issue clocks, and bounds future horizon marks', () => {
+it('shows the original call and warning, skips archived trading markers, and bounds future marks', () => {
   const path = (id, at, availableAt) =>
     makeRow(id, 'forecast-endpoint', {
       family: 'forecast',
@@ -81,13 +81,14 @@ it('preserves an original call and actual fill, checks issue clocks, and bounds 
     });
   const roundRows = [
     event('call', 'round-opening', startTime - minute),
-    event('fill', 'entry-fill', startTime),
+    event('warning', 'thesis-transition', startTime),
+    event('legacy sale', 'exit-recommendation', startTime),
     event('official result', 'official-settlement', endTime + minute),
   ];
-  expect(chosenIds({ marketRows, roundRows }).sort()).toEqual(['call', 'fill', 'issued']);
+  expect(chosenIds({ marketRows, roundRows }).sort()).toEqual(['call', 'issued', 'warning']);
   expect(
     chosenIds({ roundRows, asOf: endTime + minute, preferences: { timeframe: '300' } }).sort(),
-  ).toEqual(['call', 'fill', 'official result']);
+  ).toEqual(['call', 'official result', 'warning']);
 });
 
 it('matches the indicator panel to its exact bar duration and keeps price evidence when the pane is hidden', () => {

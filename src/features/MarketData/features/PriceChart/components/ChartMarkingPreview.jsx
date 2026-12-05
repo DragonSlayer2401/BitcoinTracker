@@ -1,6 +1,6 @@
 import { formatChartOverlayInterval } from '../utils/chartOverlaySelection.utils';
 import { getChartMarkingColor } from '../utils/engineAnnotationSeries.utils';
-import { getAnnotationValue } from './ChartAnnotationDetails';
+import { getAnnotationValue, getZoneEvidenceDetails } from './ChartAnnotationDetails';
 
 const ChartMarkingPreview = ({
   row,
@@ -20,6 +20,7 @@ const ChartMarkingPreview = ({
     row.intervalSeconds && formatChartOverlayInterval(row.intervalSeconds),
     getAnnotationValue(row.geometry.points.at(-1)),
   ].filter(Boolean);
+  const zoneDetails = getZoneEvidenceDetails(row);
 
   return (
     <aside
@@ -44,6 +45,16 @@ const ChartMarkingPreview = ({
       </div>
       <div className="chart-preview-meta">{metadata.join(' · ')}</div>
       <p>{row.explanation}</p>
+      {zoneDetails.length > 0 && (
+        <dl className="chart-preview-zone">
+          {zoneDetails.map(([name, value]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       {isPinned && (
         <button
           type="button"

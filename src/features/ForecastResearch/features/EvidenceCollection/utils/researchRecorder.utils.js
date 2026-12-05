@@ -6,12 +6,39 @@ import {
   isVerifiedKalshiOutcome,
 } from '@/features/MarketData/utils/kalshi/contract.utils';
 
+import {
+  isCoinbaseMinuteSeries,
+  matchesMarketIdentity,
+} from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
+
 const stateVersion = 'chart-collector-state-v1';
 export const chartCollectorEventVersion = 'chart-collector-event-v1';
 export const isChartRecorderId = (value) =>
   typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const minute = 60_000;
 const validTime = (value) => Number.isSafeInteger(value) && value > 0;
+const eventFields = [
+  'version',
+  'recorderId',
+  'eventId',
+  'event',
+  'contractTicker',
+  'recordedAt',
+  'contract',
+];
+const outcomeFields = new Set([...eventFields, 'outcome']);
+const forecastFields = new Set([...eventFields, 'chartIssue', 'settlement', 'horizonForecasts']);
+const isCoinbaseSeries = (series) =>
+  isCoinbaseMinuteSeries(series) ||
+  (series?.sourceId === 'coinbase-btc-usd' &&
+    series.instrument === 'BTC-USD' &&
+    series.currency === 'USD' &&
+    series.construction === 'trade-history' &&
+    matchesMarketIdentity(series, 'coinbase-btc-usd'));
+const isCoinbaseForecast = (forecast) =>
+  matchesMarketIdentity(forecast, 'coinbase-btc-usd') &&
+  (forecast.anchor == null || matchesMarketIdentity(forecast.anchor, 'coinbase-btc-usd')) &&
+  (forecast.series == null || isCoinbaseSeries(forecast.series));
 
 export const isChartCollectorEvent = (row, recorderId) => {
   if (
@@ -26,29 +53,50 @@ export const isChartCollectorEvent = (row, recorderId) => {
   const prefix = `chart:${recorderId}:${row.contractTicker}:`;
   if (row.event === 'outcome')
     return (
+      Object.keys(row).every((key) => outcomeFields.has(key)) &&
       row.eventId === prefix + 'outcome' &&
       isVerifiedKalshiOutcome(row.outcome, row.contract, row.recordedAt)
     );
   const { settlement } = row;
-  const validProbabilities =
-    settlement?.status === 'unavailable'
-      ? settlement.probabilityYes === null && settlement.probabilityNo === null
-      : settlement?.status === 'available' &&
+  if (
+    !Object.keys(row).every((key) => forecastFields.has(key)) ||
+    settlement?.version !== 'coinbase-close-estimate-v1' ||
+    settlement.sourceId !== 'coinbase-btc-usd' ||
+    !matchesMarketIdentity(settlement, 'coinbase-btc-usd') ||
+    !isCoinbaseSeries(row.chartIssue?.series) ||
+    !isCoinbaseForecast(row.chartIssue) ||
+    !Array.isArray(row.chartIssue.forecasts) ||
+    !row.chartIssue.forecasts.every(isCoinbaseForecast) ||
+    (row.horizonForecasts !== undefined &&
+      (!Array.isArray(row.horizonForecasts) ||
+        !row.horizonForecasts.every(
+          (forecast) => forecast?.series && isCoinbaseForecast(forecast),
+        )))
+  )
+    return false;
+  const { probabilityYes, probabilityNo } = settlement;
+  const hasNoProbabilities = probabilityYes === null && probabilityNo === null;
+  const hasProbabilities =
+    [probabilityYes, probabilityNo].every((p) => Number.isFinite(p) && p >= 0 && p <= 1) &&
+    Math.abs(probabilityYes + probabilityNo - 1) <= 1e-9;
+  const validEstimate =
+    settlement.status === 'unavailable'
+      ? hasNoProbabilities
+      : settlement.status === 'available' &&
         settlement.contractTicker === row.contractTicker &&
         settlement.target === row.contract.target &&
-        [settlement.probabilityYes, settlement.probabilityNo].every(
-          (p) => Number.isFinite(p) && p >= 0 && p <= 1,
-        ) &&
-        Math.abs(settlement.probabilityYes + settlement.probabilityNo - 1) <= 1e-9;
+        settlement.quality === 'coinbase-close-projection' &&
+        Number.isFinite(settlement.expectedSpotClose) &&
+        settlement.expectedSpotClose > 0 &&
+        (hasProbabilities || hasNoProbabilities);
   return (
     row.event === 'forecast' &&
-    validProbabilities &&
+    validEstimate &&
     row.eventId === prefix + 'forecast:' + Math.floor(row.recordedAt / minute) &&
     row.contract.startsAt <= row.recordedAt &&
     row.recordedAt < row.contract.expiresAt &&
     row.chartIssue?.schemaVersion === 'chart-price-forecast-v2' &&
     row.chartIssue.decisionAt === row.recordedAt &&
-    row.settlement?.version === 'chart-settlement-v1' &&
     row.settlement.cutoff === row.recordedAt &&
     (row.settlement.contractTicker === null || row.settlement.contractTicker === row.contractTicker)
   );
@@ -78,7 +126,14 @@ export const createResearchRecorder = ({ recorderId, state, pendingRows = [] }) 
   )
     throw new Error('Chart recorder state is invalid; the original file was retained.');
   const current = state ?? { version: stateVersion, recorderId, markets: [] };
-  const advance = ({ now, market, chartIssue, settlement, outcomes = [] }) => {
+  const advance = ({
+    now,
+    market,
+    chartIssue,
+    settlement,
+    readHorizonForecasts,
+    outcomes = [],
+  }) => {
     if (!validTime(now)) throw new Error('A valid chart recording time is required.');
     const markets = new Map(current.markets.map((row) => [row.contract.ticker, row]));
     const rows = [];
@@ -112,14 +167,13 @@ export const createResearchRecorder = ({ recorderId, state, pendingRows = [] }) 
       now < contract.expiresAt &&
       chartIssue?.schemaVersion === 'chart-price-forecast-v2' &&
       chartIssue.decisionAt === now &&
-      settlement?.version === 'chart-settlement-v1' &&
+      settlement?.version === 'coinbase-close-estimate-v1' &&
       settlement.cutoff === now &&
       (settlement.contractTicker === null || settlement.contractTicker === contract.ticker)
     ) {
       const saved = markets.get(contract.ticker);
       if (!saved || (isSameKalshiContract(contract, saved.contract) && bucket > saved.lastMinute)) {
-        markets.set(contract.ticker, { contract, lastMinute: bucket });
-        rows.push({
+        const event = {
           version: chartCollectorEventVersion,
           recorderId,
           eventId: `chart:${recorderId}:${contract.ticker}:forecast:${bucket}`,
@@ -128,8 +182,13 @@ export const createResearchRecorder = ({ recorderId, state, pendingRows = [] }) 
           recordedAt: now,
           contract,
           chartIssue,
+          ...(readHorizonForecasts && { horizonForecasts: readHorizonForecasts() }),
           settlement,
-        });
+        };
+        if (isChartCollectorEvent(event, recorderId)) {
+          markets.set(contract.ticker, { contract, lastMinute: bucket });
+          rows.push(event);
+        }
       }
     }
     return {

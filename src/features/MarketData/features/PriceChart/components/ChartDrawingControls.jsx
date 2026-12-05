@@ -55,6 +55,7 @@ function makeEditor(drawing, defaultPrice, defaultTime) {
 }
 
 export default function ChartDrawingControls({
+  sourceLabel,
   drawings = [],
   onAdd,
   onUpdate,
@@ -180,7 +181,7 @@ export default function ChartDrawingControls({
     <>
       {!isEmbedded && (
         <p className="small text-secondary">
-          Saved to this browser’s BRTI chart across events. Times use your local timezone.
+          Saved to this browser’s {sourceLabel} chart across events. Times use your local timezone.
         </p>
       )}
       {error && <Alert variant="warning">{error}</Alert>}

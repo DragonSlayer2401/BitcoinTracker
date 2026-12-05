@@ -151,7 +151,7 @@ const createSnapshotArchive = () => {
   db.exec(
     'PRAGMA journal_mode=WAL; CREATE TABLE evidence_events (sequence INTEGER PRIMARY KEY,event_id TEXT,forecast_id TEXT,recorded_at INTEGER,content_hash TEXT,payload TEXT); CREATE TABLE research_input_snapshots(sequence INTEGER PRIMARY KEY,snapshot_id TEXT,forecast_id TEXT,captured_at INTEGER,content_hash TEXT,payload TEXT)',
   );
-  const appendSnapshot = (sequence, batchAt, price, extra = {}) => {
+  const appendSnapshot = (sequence, batchAt, price, extra = {}, inputFields = {}) => {
     const capturedAt = batchAt + 1000;
     const payload = JSON.stringify({
       version: 'kalshi-input-replay-v1',
@@ -160,12 +160,9 @@ const createSnapshotArchive = () => {
       input: {
         now: capturedAt,
         target: 999,
-        benchmark: {
-          source: 'CF Benchmarks BRTI',
-          receivedAt: batchAt,
-          samples: [{ time: at, price, ...extra }],
-        },
+        ticker: { time: at, receivedAt: batchAt, price, bid: price, ask: price, ...extra },
         candles: [{ time: at - 60000, low: 1, high: 3, open: 2, close: 3, volume: 0 }],
+        ...inputFields,
       },
     });
     const id = 'unrelated-contract-' + sequence;
@@ -198,12 +195,38 @@ const createSnapshotArchive = () => {
   return { db, databasePath, appendSnapshot };
 };
 
+test('a checksummed archive does not change the venue of individually tagged prices', async () => {
+  const { db, appendSnapshot } = createSnapshotArchive();
+  const candle = { time: at - 60000, low: 1, high: 3, open: 2, close: 3, volume: 0 };
+  appendSnapshot(
+    1,
+    at + 100,
+    99,
+    { source: 'foreign-market' },
+    {
+      candlesReceivedAt: at + 100,
+      candles: [{ ...candle, product: 'OTHER-USD' }],
+    },
+  );
+  appendSnapshot(2, at + 200, 98, {}, { sourceId: 'foreign-market', candlesReceivedAt: at + 200 });
+  appendSnapshot(3, at + 300, 12, { source: 'coinbase' }, { candlesReceivedAt: at + 300 });
+  db.close();
+  const report = await loadMarketFoundationSources({
+    dataDirectory: directory,
+    asOf: at + 5000,
+    marketStartAt: at - 60000,
+    marketEndAt: at + 5000,
+  });
+  expect(report.events).toHaveLength(2);
+  expect(report.events.every((row) => row.receivedAt === at + 300)).toBe(true);
+});
+
 test('pins both sequence and clock, admits verifiable fields and retains disputes without inventing revisions', async () => {
   const { db, databasePath, appendSnapshot } = createSnapshotArchive();
   appendSnapshot(1, at + 100, 12);
   appendSnapshot(2, at + 200, 12);
   appendSnapshot(3, at + 300, 15);
-  appendSnapshot(4, at + 400, 13, { sourceReceivedAt: at + 9999 });
+  appendSnapshot(4, at + 400, 13, { time: at + 9999 });
   appendSnapshot(5, at + 9000, 99);
   appendSnapshot(6, at + 550, 543);
   appendSnapshot(7, at + 600, 101);
@@ -221,6 +244,7 @@ test('pins both sequence and clock, admits verifiable fields and retains dispute
   });
   expect(report.events.map((event) => [event.price, event.receivedAt, event.revision])).toEqual([
     [12, at + 100, undefined],
+    [12, at + 200, undefined],
     [15, at + 300, undefined],
   ]);
   expect(report.inventory).toContainEqual(
@@ -231,7 +255,7 @@ test('pins both sequence and clock, admits verifiable fields and retains dispute
     }),
   );
   expect(report.inventory).toContainEqual(
-    expect.objectContaining({ sourceId: 'cf-brti', reason: 'invalid_reference_or_clock' }),
+    expect.objectContaining({ sourceId: 'coinbase-btc-usd', reason: 'invalid_quote_or_clock' }),
   );
   const replay = createMarketReplay({ observations: report.events });
   expect(replay.observationsAsOf(at + 99)).toHaveLength(0);
@@ -243,43 +267,6 @@ test('pins both sequence and clock, admits verifiable fields and retains dispute
   expect(JSON.stringify(report.events)).not.toContain('unrelated-contract');
   expect(await readFile(databasePath)).toEqual(before);
   expect(await readdir(directory)).toEqual(['bitcoin-research.db']);
-});
-
-test('preserves per-reading WebSocket identities across reconnects and accepts older snapshot evidence', async () => {
-  const { db, appendSnapshot } = createSnapshotArchive();
-  const stream = { provenance: 'kalshi-websocket', sourceReceivedAt: at, sequence: 42 };
-  try {
-    appendSnapshot(1, at + 100, 12, { ...stream, receivedAt: at + 100, connectionId: 7 });
-    appendSnapshot(2, at + 200, 12, { ...stream, receivedAt: at + 200, connectionId: 8 });
-    appendSnapshot(3, at + 300, 12, { ...stream, receivedAt: at + 200, connectionId: 8 });
-    appendSnapshot(4, at + 1100, 13, {
-      ...stream,
-      time: at + 1000,
-      sourceReceivedAt: at + 1000,
-      receivedAt: at + 1100,
-    });
-    appendSnapshot(5, at + 2100, 14, { time: at + 2000, sequence: 99, connectionId: 7 });
-  } finally {
-    db.close();
-  }
-  const archive = await loadMarketFoundationSources({
-    dataDirectory: directory,
-    configuredDatabaseUrl: null,
-    asOf: at + 5000,
-    marketStartAt: at,
-    marketEndAt: at + 5000,
-  });
-  expect(archive.events.map(({ sequence, connectionId }) => [sequence, connectionId])).toEqual([
-    [42, 7],
-    [42, 8],
-    [42, undefined],
-    [null, undefined],
-  ]);
-  const replay = createMarketReplay({ observations: archive.events });
-  expect(replay.asOf(at + 100).anchor).toMatchObject({ sequence: '42', connectionId: 7 });
-  expect(replay.asOf(at + 1100).anchor).toMatchObject({ sequence: '42', price: 13 });
-  expect(replay.asOf(at + 1100).anchor).not.toHaveProperty('connectionId');
-  expect(replay.asOf(at + 2100).anchor).toMatchObject({ receiptKind: 'batch', sequence: null });
 });
 
 test('retains public frames, measured zero and the pre-stop live snapshot for replay', async () => {
@@ -377,114 +364,4 @@ test('records native minute responses and keeps a candle open at request time ou
       .observationsAsOf(time - 1)
       .some((row) => row.kind === 'candle'),
   ).toBe(false);
-});
-
-test('dates reference outages and connection resets without attributing other resource failures to BRTI', async () => {
-  const configuration = { freshnessMs: 5000 };
-  const kalshi = await createKalshiRecordingStore({
-    directory: path.join(directory, 'kalshi-market'),
-    now: () => at,
-  });
-  const reference = createKalshiIngestionState(configuration);
-  const inputs = [
-    { kind: 'reference-status', status: 'unauthorized', reason: 'private transport detail' },
-    { kind: 'read-error', resourcePath: '/cfbenchmarks/history/values?id=BRTI', status: 503 },
-    { kind: 'read-error', resourcePath: '/cfbenchmarks/values?id=ETH', status: 403 },
-    { kind: 'read-error', resourcePath: '/markets/example', status: 403 },
-    { kind: 'reference-status', status: 'rest-access-confirmed' },
-    { kind: 'reference-status', status: 'stale' },
-    { kind: 'capture-stopped' },
-  ];
-  for (const [index, fields] of inputs.entries()) {
-    const input = { ...fields, receivedAt: at + index };
-    await kalshi.append({
-      schemaVersion: 'kalshi-market-recording-v1',
-      ordinal: index + 1,
-      configuration,
-      input,
-      normalized: reference.apply(input),
-    });
-  }
-  await kalshi.close();
-  const spot = await createSpotRecordingStore({
-    directory: path.join(directory, 'coinbase-spot'),
-    now: () => at,
-  });
-  const connection = createCoinbaseSpotNormalizer(configuration);
-  for (const [index, state] of ['connected', 'unavailable', 'stopped'].entries()) {
-    const input = { kind: 'connection', state, connectionId: 1, receivedAt: at + index };
-    await spot.append({
-      schemaVersion: 'coinbase-spot-recording-v1',
-      ordinal: index + 1,
-      configuration,
-      input,
-      normalized: connection.apply(input),
-    });
-  }
-  await spot.close();
-  const report = await loadMarketFoundationSources({ dataDirectory: directory, asOf: at + 4 });
-  const gaps = report.inventory.filter((row) => row.status === 'gap');
-  expect(gaps).toHaveLength(4);
-  expect(gaps).toEqual(
-    expect.arrayContaining(
-      [
-        ['cf-brti', 'reference-status', 'unauthorized', at],
-        ['cf-brti', 'read-error', 'reference_read_failed', at + 1],
-        ['coinbase-btc-usd', 'connection', 'unavailable', at + 1],
-        ['coinbase-btc-usd', 'connection', 'stopped', at + 2],
-      ].map(([sourceId, kind, reason, firstReceivedAt]) =>
-        expect.objectContaining({
-          sourceId,
-          kind,
-          reason,
-          count: 1,
-          utcDate: '2026-01-01',
-          receiptKind: 'local-only',
-          firstReceivedAt,
-          firstEventAt: null,
-        }),
-      ),
-    ),
-  );
-  expect(JSON.stringify(report.inventory)).not.toContain('private transport detail');
-});
-
-test.each([
-  ['market-raw', 0, 0],
-  ['explicit-raw', 7.5, 7.5],
-  ['legacy-raw', undefined, null],
-  ['malformed-raw', -1, null],
-])('reports the manifest retention for %s', async (folder, savedHours, expectedHours) => {
-  const store = await marketRecordingRepository.createStore({
-    directory: path.join(directory, folder),
-    retentionHours: expectedHours ?? 0,
-    now: () => at,
-  });
-  for (const [index, kind] of ['started', 'stopped'].entries()) {
-    await store.append({
-      schemaVersion: 'bitcoin-market-raw-v1',
-      sourceId: 'bybit-btcusdt',
-      ordinal: index + 1,
-      kind,
-      receivedAt: at + index,
-    });
-  }
-  const manifest = await store.close();
-  if (expectedHours === null) {
-    const manifestPath = manifest.location.replace(/\.jsonl$/, '.manifest.json');
-    const saved = JSON.parse(await readFile(manifestPath, 'utf8'));
-    await writeFile(manifestPath, JSON.stringify({ ...saved, retentionHours: savedHours }));
-  }
-  const report = await loadMarketFoundationSources({
-    dataDirectory: directory,
-    rawFiles: folder === 'market-raw' ? [] : [manifest.location],
-    asOf: at + 2,
-  });
-  const sourceId = 'market-raw:' + store.captureId;
-  expect(report.sources).toContainEqual(
-    expect.objectContaining({ sourceId, status: 'verified', retentionHours: expectedHours }),
-  );
-  expect(report.issues.filter((issue) => issue.sourceId === sourceId)).toEqual(
-    expectedHours === null ? [{ sourceId, code: 'retention_policy_unknown' }] : [],
-  );
 });

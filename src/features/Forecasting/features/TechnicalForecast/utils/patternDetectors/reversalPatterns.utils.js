@@ -1,5 +1,6 @@
 // @ts-check
 import { getBarTrueRange } from '../structureZones.utils.js';
+import { isDirectionalZone } from '../zonePrediction.utils.js';
 
 const maxLegBars = 16;
 const shapes = [
@@ -155,8 +156,13 @@ const measureFormation = (bars, frame, shape, pivots, stage) => {
   const zoneIds = (frame.levels?.zones ?? [])
     .filter(
       (zone) =>
+        isDirectionalZone(zone) &&
         zone.firstObservableAt <= latest.availableAt &&
-        zone.pivotIds.some((id) => pivotIds.includes(id)),
+        pivots.some(
+          (pivot) =>
+            zone.pivotIds.includes(pivot.id) &&
+            zone.currentRole === (pivot.kind === 'high' ? 'resistance' : 'support'),
+        ),
     )
     .map((zone) => zone.id);
   const conflictingEvidence = [];

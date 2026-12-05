@@ -190,6 +190,26 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .chart-preview-zone {
+    display: grid;
+    gap: 0.125rem;
+    margin: 0.35rem 0 0;
+
+    div {
+      display: grid;
+      grid-template-columns: 7rem 1fr;
+      gap: 0.375rem;
+    }
+
+    dt {
+      color: var(--tracker-muted);
+    }
+
+    dd {
+      margin: 0;
+    }
+  }
+
   p {
     margin: 0.35rem 0 0;
   }

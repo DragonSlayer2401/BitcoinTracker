@@ -1,6 +1,6 @@
 import 'server-only';
 import WebSocket from 'ws';
-import { createKalshiBenchmarkStreamHeaders, hasKalshiCredentials } from '../kalshi.auth';
+import { createKalshiWebSocketHeaders, hasKalshiCredentials } from '../kalshi.auth';
 import { assertKalshiTicker } from '../kalshi.validation';
 
 const endpoint = 'wss://external-api-ws.kalshi.com/trade-api/ws/v2';
@@ -139,7 +139,7 @@ export const createKalshiBookStream = ({
     let connection;
     try {
       connection = new WebSocketImpl(endpoint, {
-        headers: createKalshiBenchmarkStreamHeaders(environment, connectionStartedAt),
+        headers: createKalshiWebSocketHeaders(environment, connectionStartedAt),
         handshakeTimeout: handshakeTimeoutMs,
         maxPayload: maximumPayloadBytes,
         perMessageDeflate: false,

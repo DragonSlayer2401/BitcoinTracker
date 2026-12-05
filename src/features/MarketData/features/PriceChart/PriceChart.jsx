@@ -11,15 +11,11 @@ import {
   GridComponent,
   MarkAreaComponent,
   MarkLineComponent,
-  TooltipComponent,
 } from 'echarts/components';
 import { SVGRenderer } from 'echarts/renderers';
-import { formatDateTime, formatPrice, formatTime } from '@/utils/format.utils';
-import { getBenchmarkSettlement } from '../../utils/benchmarkChart.utils';
+import { formatDateTime, formatPrice } from '@/utils/format.utils';
 import { getCandleDescription, getPriceChartOption } from './utils/priceChart.utils';
 import { aggregateChartCandles, getChartIndicators } from './utils/chartIndicators.utils';
-import { COINBASE_CHART_DRAWINGS_STORAGE_KEY } from './utils/chartDrawings.utils';
-import useBenchmarkChartHistory from './hooks/useBenchmarkChartHistory';
 import useChartDrawings from './hooks/useChartDrawings';
 import useChartDrawingInteraction from './hooks/useChartDrawingInteraction';
 import useChartMarkingInspection from './hooks/useChartMarkingInspection';
@@ -46,7 +42,6 @@ echarts.use([
   GridComponent,
   MarkAreaComponent,
   MarkLineComponent,
-  TooltipComponent,
   SVGRenderer,
 ]);
 const MINUTE = 60_000;
@@ -54,8 +49,7 @@ const CHART_OPTIONS = Object.freeze({ renderer: 'svg' });
 const chartRendererStyle = { height: '100%', width: '100%' };
 const REPLACED_CHART_OPTIONS = ['series', 'grid', 'xAxis', 'yAxis'];
 const EMPTY_READINGS = [];
-const COINBASE_HISTORY_MINUTES = [15, 30, 60, 120, 180];
-const EMPTY_SETTLEMENT = getBenchmarkSettlement([], null, 0);
+const HISTORY_MINUTES = [15, 30, 60, 120, 180, 240];
 
 const nearestObservationIndex = (points, time, maximumDistance) => {
   let best = -1;
@@ -71,7 +65,6 @@ const nearestObservationIndex = (points, time, maximumDistance) => {
 };
 
 const ChartViewport = ({
-  benchmarkData,
   chartData,
   target,
   now = 0,
@@ -86,18 +79,24 @@ const ChartViewport = ({
   setPreferences,
   isExpanded,
   setIsExpanded,
+  historyWindow,
+  onHistoryWindowChange,
+  viewport,
+  onViewportChange,
+  isToolsOpen,
+  setIsToolsOpen,
 }) => {
-  const isCoinbase = chartData?.source === 'coinbase';
-  const source = isCoinbase ? 'coinbase' : 'brti';
-  const sourceLabel = isCoinbase ? 'Coinbase BTC/USD' : 'BRTI';
-  const displayedDeadline = isCoinbase ? null : deadline;
-  const [windowMinutes, setWindowMinutes] = useState(reviewing ? 30 : 60);
-  const [view, setView] = useState('candles');
-  const [candleMinutes, setCandleMinutes] = useState(1);
+  const [localWindow, setLocalWindow] = useState(reviewing ? 30 : 60);
+  const windowMinutes = historyWindow ?? localWindow;
+  const setWindowMinutes = onHistoryWindowChange ?? setLocalWindow;
+  const { view = 'candles', candleMinutes = 1, zoomRange = null } = viewport;
+  const setZoomRange = useCallback(
+    (zoomRange) => onViewportChange({ zoomRange }),
+    [onViewportChange],
+  );
   const [enabledIndicators, setEnabledIndicators] = useState({ macd: true, rsi: true, ema: false });
   const [inspectedTime, setInspectedTime] = useState(null);
   const [comparison, setComparison] = useState(null);
-  const [zoomRange, setZoomRange] = useState(null);
   const [activeTool, setActiveTool] = useState('select');
   const {
     selectedId,
@@ -108,7 +107,6 @@ const ChartViewport = ({
     keepPreview,
     leavePreview,
   } = useChartMarkingInspection(activeTool !== 'select');
-  const [isToolsOpen, setIsToolsOpen] = useState(false);
   const [markingDialog, setMarkingDialog] = useState(null);
   const [chart, setChart] = useState(null);
   const [chartHeight, setChartHeight] = useState(240);
@@ -117,9 +115,7 @@ const ChartViewport = ({
   const wasExpanded = useRef(false);
   const canvasRef = useRef(null);
   const chartId = useId();
-  const drawingState = useChartDrawings(
-    isCoinbase ? COINBASE_CHART_DRAWINGS_STORAGE_KEY : undefined,
-  );
+  const drawingState = useChartDrawings();
   const { draftDrawing, isChoosingEnd } = useChartDrawingInteraction({
     chart,
     activeTool,
@@ -128,14 +124,8 @@ const ChartViewport = ({
   });
   const endTime = Number.isFinite(now) ? now : 0;
   const startTime = endTime - windowMinutes * MINUTE;
-  const history = useBenchmarkChartHistory(
-    isCoinbase ? chartData : benchmarkData,
-    windowMinutes,
-    endTime,
-    !isCoinbase && !reviewing,
-  );
-  const allReadings = history.chartData?.readings || EMPTY_READINGS;
-  const allCandles = history.chartData?.candles || EMPTY_READINGS;
+  const allReadings = chartData?.readings || EMPTY_READINGS;
+  const allCandles = chartData?.candles || EMPTY_READINGS;
   const aggregatedCandles = useMemo(
     () => aggregateChartCandles(allCandles, candleMinutes, endTime),
     [allCandles, candleMinutes, endTime],
@@ -155,10 +145,6 @@ const ChartViewport = ({
         (candle) => candle.time >= startTime && (candle.firstSampleAt ?? candle.time) <= endTime,
       ),
     [aggregatedCandles, startTime, endTime],
-  );
-  const settlement = useMemo(
-    () => (isCoinbase ? EMPTY_SETTLEMENT : getBenchmarkSettlement(allReadings, deadline, endTime)),
-    [allReadings, deadline, endTime, isCoinbase],
   );
   const annotations = useMemo(
     () => (draftDrawing ? [...drawingState.drawings, draftDrawing] : drawingState.drawings),
@@ -210,13 +196,12 @@ const ChartViewport = ({
       getPriceChartOption({
         readings,
         candles,
-        source,
+        source: 'coinbase',
         view,
         target,
         startTime,
         endTime,
-        deadline: displayedDeadline,
-        settlement,
+        deadline,
         zoomRange,
         indicators,
         showMacd: enabledIndicators.macd,
@@ -230,19 +215,17 @@ const ChartViewport = ({
         candleMinutes,
         comparisonTime: comparison?.time ?? null,
         chartHeight,
-        currentReading: history.chartData?.current,
-        currentPriceStatus: history.chartData?.status,
+        currentReading: chartData?.current,
+        currentPriceStatus: chartData?.status,
       }),
     [
       readings,
       candles,
-      source,
       view,
       target,
       startTime,
       endTime,
-      displayedDeadline,
-      settlement,
+      deadline,
       zoomRange,
       indicators,
       enabledIndicators,
@@ -254,8 +237,8 @@ const ChartViewport = ({
       candleMinutes,
       comparison,
       chartHeight,
-      history.chartData?.current,
-      history.chartData?.status,
+      chartData?.current,
+      chartData?.status,
     ],
   );
   const allObservations = view === 'candles' ? candles : readings;
@@ -304,7 +287,7 @@ const ChartViewport = ({
       : nearestObservationIndex(
           observations,
           inspectedTime,
-          view === 'candles' ? (candleMinutes * MINUTE) / 2 : isCoinbase ? MINUTE / 2 : 1000,
+          view === 'candles' ? (candleMinutes * MINUTE) / 2 : MINUTE / 2,
         );
   const inspectedPoint = observations[inspectedIndex];
   const inspectedCandle =
@@ -324,15 +307,13 @@ const ChartViewport = ({
     ? ''
     : view === 'candles'
       ? getCandleDescription(inspectedPoint)
-      : `${formatDateTime(inspectedPoint.time)} · ${formatPrice(inspectedPoint.price)} · ${isCoinbase ? 'Coinbase BTC/USD minute close' : 'CF Benchmarks BRTI'}`;
+      : `${formatDateTime(inspectedPoint.time)} · ${formatPrice(inspectedPoint.price)} · Coinbase BTC/USD minute close`;
   const lastPoint = readings.at(-1);
   const isPriceRising = !lastPoint || lastPoint.price >= readings[0].price;
-  const status = history.chartData?.status || 'unavailable';
+  const status = chartData?.status || 'unavailable';
   const description = reviewing
     ? 'Recorded round. Price history ends at the round close.'
-    : isCoinbase
-      ? `Coinbase spot candles and minute closes. ${status === 'live' ? 'The current-price line shows the latest Coinbase quote.' : 'The last-price line is stale; displayed history is not a live quote.'} Kalshi target ${formatPrice(target)} is a reference level. Kalshi settles using CF Benchmarks BRTI, not Coinbase prices.`
-      : `Latest displayed BRTI ${formatPrice(lastPoint?.price)} at ${formatDateTime(lastPoint?.time)}. Kalshi target ${formatPrice(target)}. ${status === 'live' ? 'Live BRTI readings.' : 'BRTI is unavailable or stale; displayed history is not a live quote.'}`;
+    : `Coinbase BTC/USD spot prices. ${status === 'live' ? 'The price line shows the latest Coinbase quote.' : 'The price line shows the last observed price.'}${Number.isFinite(target) ? ' The Kalshi contract target is ' + formatPrice(target) + '.' : ''}`;
 
   useEffect(() => {
     if (wasExpanded.current && !isExpanded) expandButtonRef.current?.focus();
@@ -376,12 +357,12 @@ const ChartViewport = ({
         if (Number.isFinite(axis?.value)) setInspectedTime(axis.value);
       },
     }),
-    [markingEvents],
+    [markingEvents, setZoomRange],
   );
 
   const showHistoricalPoint = (index) => {
     chartRef.current?.getEchartsInstance()?.dispatchAction({
-      type: 'showTip',
+      type: 'updateAxisPointer',
       seriesIndex: 0,
       dataIndex: inspectionIndexes[visibleIndexes[index]],
     });
@@ -396,12 +377,12 @@ const ChartViewport = ({
     setZoomRange({ startTime: center - (span * scale) / 2, endTime: center + (span * scale) / 2 });
   };
   const changeView = (next) => {
-    setView(next);
+    onViewportChange({ view: next });
     setInspectedTime(null);
     setComparison(null);
   };
   const changeInterval = (minutes) => {
-    setCandleMinutes(minutes);
+    onViewportChange({ candleMinutes: minutes });
     setInspectedTime(null);
     setComparison(null);
   };
@@ -424,6 +405,7 @@ const ChartViewport = ({
   };
 
   const drawingProps = {
+    sourceLabel: 'Coinbase BTC/USD',
     drawings: drawingState.drawings,
     onAdd: drawingState.addDrawing,
     onUpdate: drawingState.updateDrawing,
@@ -503,7 +485,7 @@ const ChartViewport = ({
         candleMinutes={candleMinutes}
         onCandleMinutesChange={changeInterval}
         windowMinutes={windowMinutes}
-        historyMinutes={isCoinbase ? COINBASE_HISTORY_MINUTES : undefined}
+        historyMinutes={HISTORY_MINUTES}
         onWindowMinutesChange={changeHistory}
         showMacd={enabledIndicators.macd}
         showRsi={enabledIndicators.rsi}
@@ -541,29 +523,21 @@ const ChartViewport = ({
       <div className="chart-header d-flex justify-content-between align-items-center gap-2 mb-1">
         <div className="d-flex flex-wrap align-items-baseline gap-2">
           <h2 id={`${chartId}-heading`} className="section-title mb-0">
-            {isCoinbase ? 'Coinbase BTC/USD' : 'BRTI price activity'}
+            Coinbase BTC/USD
           </h2>
           <span
             className={`chart-source ${status === 'live' ? 'text-secondary' : 'text-warning'}`}
-            title={history.chartData?.reason || undefined}
+            title={chartData?.reason || undefined}
           >
-            {isCoinbase ? '' : 'CF Benchmarks · '}
-            {view === 'candles'
-              ? `${candleMinutes}m candles`
-              : isCoinbase
-                ? 'Minute closes'
-                : 'Index readings'}{' '}
-            ·{' '}
-            {status === 'live'
-              ? isCoinbase
+            {view === 'candles' ? `${candleMinutes}m candles` : 'Minute closes'} ·{' '}
+            {reviewing
+              ? 'Recorded round'
+              : status === 'live'
                 ? 'Live quote'
-                : 'Live'
-              : reviewing
-                ? 'Recorded round'
                 : status === 'stale'
-                  ? isCoinbase
-                    ? 'Delayed'
-                    : 'Stale history'
+                  ? chartData?.observationKind === 'candle'
+                    ? 'Last completed minute'
+                    : 'Delayed'
                   : 'Unavailable'}
           </span>
         </div>
@@ -583,7 +557,6 @@ const ChartViewport = ({
             variant="chart"
             size="sm"
             aria-label={isExpanded ? 'Restore chart' : 'Expand chart'}
-            className={isCoinbase ? undefined : 'chart-expand-button'}
             ref={expandButtonRef}
             title={isExpanded ? 'Restore chart' : 'Expand chart'}
             onClick={() => {
@@ -592,7 +565,7 @@ const ChartViewport = ({
               setIsExpanded((value) => !value);
             }}
           >
-            {isCoinbase ? (isExpanded ? 'Restore' : 'Expand') : isExpanded ? '↙' : '⛶'}
+            {isExpanded ? 'Restore' : 'Expand'}
           </Button>
         </div>
       </div>
@@ -616,19 +589,6 @@ const ChartViewport = ({
           {drawingState.warning}
         </p>
       )}
-      {history.notice && (
-        <div
-          className="small text-secondary d-flex align-items-center flex-wrap gap-2"
-          role="status"
-        >
-          <span>{history.notice}</span>
-          {history.canRetry && (
-            <Button variant="outline-secondary" size="sm" onClick={history.retry}>
-              Retry history
-            </Button>
-          )}
-        </div>
-      )}
       {hasPlot ? (
         <figure className="m-0">
           {!hasData && (
@@ -647,7 +607,6 @@ const ChartViewport = ({
               showMacd={enabledIndicators.macd}
               showRsi={enabledIndicators.rsi}
               showEma={enabledIndicators.ema}
-              source={source}
             />
           )}
           <div
@@ -664,7 +623,7 @@ const ChartViewport = ({
               role="img"
               tabIndex={0}
               aria-describedby={`${chartId}-instructions`}
-              aria-label={`Bitcoin ${sourceLabel} ${view === 'candles' ? 'candles' : 'price'} over the last ${windowMinutes} minutes. Visible range ${formatDateTime(visibleRange.startTime)} to ${formatDateTime(visibleRange.endTime)}. ${description}`}
+              aria-label={`Bitcoin Coinbase BTC/USD ${view === 'candles' ? 'candles' : 'price'} over the last ${windowMinutes} minutes. Visible range ${formatDateTime(visibleRange.startTime)} to ${formatDateTime(visibleRange.endTime)}. ${description}`}
               className="price-chart-canvas"
             >
               <ReactEChartsCore
@@ -705,10 +664,8 @@ const ChartViewport = ({
                 value={Math.max(0, inspectedIndex)}
                 aria-label={
                   view === 'candles'
-                    ? `Inspect ${sourceLabel} candles`
-                    : isCoinbase
-                      ? 'Inspect historical Coinbase closes'
-                      : 'Inspect historical BRTI readings'
+                    ? 'Inspect Coinbase BTC/USD candles'
+                    : 'Inspect historical Coinbase closes'
                 }
                 aria-valuetext={pointDescription}
                 aria-describedby={`${chartId}-instructions`}
@@ -720,7 +677,10 @@ const ChartViewport = ({
                   showHistoricalPoint(index);
                 }}
                 onBlur={() =>
-                  chartRef.current?.getEchartsInstance()?.dispatchAction({ type: 'hideTip' })
+                  chartRef.current?.getEchartsInstance()?.dispatchAction({
+                    type: 'updateAxisPointer',
+                    currTrigger: 'leave',
+                  })
                 }
               />
 
@@ -734,13 +694,12 @@ const ChartViewport = ({
           )}
           <figcaption className="chart-legend d-flex flex-wrap align-items-center gap-3 small text-secondary">
             <span>
-              <i className="legend-line" />{' '}
-              {isCoinbase ? 'Coinbase spot · Kalshi settles on BRTI' : 'BRTI'}
+              <i className="legend-line" /> Coinbase BTC/USD spot
               {view === 'candles' ? ' · dim candles are partial' : ''}
             </span>
             {hasTarget && (
               <span>
-                <i className="legend-line target" /> {isCoinbase ? 'Kalshi target' : 'Target'}{' '}
+                <i className="legend-line target" /> Kalshi target
                 {formatPrice(target)}
               </span>
             )}
@@ -749,32 +708,14 @@ const ChartViewport = ({
                 <i className="legend-line projected" /> Projected price
               </span>
             )}
-            {!isCoinbase && Number.isFinite(deadline) && deadline > startTime && (
-              <span title={formatDateTime(deadline)}>
-                <i className="legend-area settlement" /> Final minute · {formatTime(deadline)}
-              </span>
-            )}
             {visibleEngineRows.length > 0 && <span>Hover or tap a marking for details.</span>}
           </figcaption>
-          {settlement.sampleCount > 0 && (
-            <p className="chart-settlement-note small text-secondary mb-0 mt-1">
-              <span className="settlement-average-label">
-                Observed final-minute average {formatPrice(settlement.average)}
-              </span>{' '}
-              · {settlement.sampleCount}/60 samples{!settlement.isComplete ? ' · Incomplete' : ''}.
-              Official settlement is confirmed separately.
-            </p>
-          )}
           <span id={`${chartId}-instructions`} className="visually-hidden">
             Hover or tap the chart to inspect values in the fixed readout above. Use this slider's
             arrow keys to compare each{' '}
             {view === 'candles'
-              ? isCoinbase
-                ? 'candle and its observed minute coverage'
-                : 'candle and its observed sample coverage'
-              : isCoinbase
-                ? 'Coinbase minute close'
-                : 'BRTI reading'}
+              ? 'candle and its observed minute coverage'
+              : 'Coinbase minute close'}
             . Pin one observation to compare it with another. Scroll or pinch to zoom, drag to pan.
             Drawing tools place horizontal and vertical lines with one click, or a trend line with
             two clicks. Tools contains drawing placement, indicators, and comparison controls.
@@ -789,9 +730,7 @@ const ChartViewport = ({
           <div className="chart-empty d-flex align-items-center justify-content-center text-secondary">
             {reviewing
               ? 'No price observations are available for this round.'
-              : isCoinbase
-                ? 'Waiting for Coinbase BTC/USD candles…'
-                : 'Waiting for CF Benchmarks BRTI history…'}
+              : 'Waiting for Coinbase BTC/USD candles…'}
           </div>
           <div className="chart-inspection d-flex justify-content-end">{zoomControls}</div>
         </>
@@ -815,7 +754,7 @@ const ChartViewport = ({
   const chartSize = { '--chart-pane-count': indicatorPanels.length };
   return (
     <section
-      className={`market-chart trading-chart ${isCoinbase ? 'coinbase-price-chart' : ''} ${isPriceRising ? 'trend-up' : 'trend-down'}`}
+      className={`market-chart trading-chart coinbase-price-chart ${isPriceRising ? 'trend-up' : 'trend-down'}`}
       style={chartSize}
       aria-labelledby={`${chartId}-heading`}
       onKeyDown={handleKeyDown}
@@ -832,7 +771,7 @@ const ChartViewport = ({
           >
             <Modal.Body className="bitcoin-tracker p-3" onKeyDown={handleKeyDown}>
               <div
-                className={`market-chart trading-chart expanded-chart ${isCoinbase ? 'coinbase-price-chart' : ''} ${isPriceRising ? 'trend-up' : 'trend-down'}`}
+                className={`market-chart trading-chart expanded-chart coinbase-price-chart ${isPriceRising ? 'trend-up' : 'trend-down'}`}
                 style={chartSize}
               >
                 {content}
@@ -873,13 +812,21 @@ const ChartViewport = ({
 export default function PriceChart(props) {
   const [preferences, setPreferences] = useState(defaultOverlayPreferences);
   const [isExpanded, setIsExpanded] = useState(false);
-  // A source or archive switch resets coordinates, drawings in progress and inspected evidence.
-  const context =
-    (props.chartData?.source ?? 'brti') + '/' + (props.reviewing ? props.now : 'live');
+  const [isToolsOpen, setIsToolsOpen] = useState(false);
+  const [localViewport, setLocalViewport] = useState({});
+  const updateLocal = useCallback(
+    (change) => setLocalViewport((previous) => ({ ...previous, ...change })),
+    [],
+  );
+  const context = props.reviewing ? props.now : 'live';
   return (
     <ChartViewport
       key={context}
       {...props}
+      viewport={props.viewport ?? localViewport}
+      onViewportChange={props.onViewportChange ?? updateLocal}
+      isToolsOpen={isToolsOpen}
+      setIsToolsOpen={setIsToolsOpen}
       preferences={preferences}
       setPreferences={setPreferences}
       isExpanded={isExpanded}

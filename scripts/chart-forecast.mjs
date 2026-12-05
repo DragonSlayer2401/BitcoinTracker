@@ -1,11 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { createChartForecastTracker } from '../src/features/Forecasting/features/TechnicalForecast/utils/chartForecast.utils.js';
-import { createTechnicalStructureTracker } from '../src/features/Forecasting/features/TechnicalForecast/utils/technicalStructure.utils.js';
+import { getHorizonForecasts } from '../src/features/Forecasting/features/TechnicalForecast/utils/chartHorizonReport.utils.js';
 import { assessPricePaths } from '../src/features/Forecasting/features/TechnicalForecast/utils/assessPricePaths.utils.js';
 import { createMarketChartAnnotations } from '../src/features/Forecasting/features/ChartAnnotations/utils/marketChartAnnotations.utils.js';
 import { loadChartModelArtifact } from '../src/features/Forecasting/features/TechnicalForecast/utils/chartModel.utils.js';
 import { fetchCoinbaseCandles } from '../src/services/coinbase/coinbase.service.js';
+import { fetchCoinbaseTradeForecast } from '../src/services/coinbase/coinbaseTradeForecast.service.js';
 
 const { values } = parseArgs({
   options: {
@@ -34,19 +35,27 @@ const readModel = async (file) => {
 };
 
 const observeLiveSpot = async () => {
-  const candles = await fetchCoinbaseCandles().catch(() => {
-    console.error('Public Coinbase candle history is unavailable at this cutoff.');
-    return [];
-  });
-  const asOf = Date.now();
-  return { asOf, sourceId: 'coinbase-btc-usd', candles, candlesAvailableAt: asOf };
+  const [minutes, trades] = await Promise.all([
+    fetchCoinbaseCandles()
+      .then((candles) => ({ candles, candlesAvailableAt: Date.now() }))
+      .catch(() => {
+        console.error('Public Coinbase minute candles are unavailable at this cutoff.');
+        return {};
+      }),
+    fetchCoinbaseTradeForecast().then((tradeForecast) => ({
+      tradeForecast,
+      tradeForecastAvailableAt: Date.now(),
+    })),
+  ]);
+  return { ...minutes, ...trades, asOf: Date.now() };
 };
 
 if (values.help) {
   console.log(
     'pnpm forecast:chart [--input FILE] [--model MODEL.json] [--lookback-minutes 1..180] [--structure] [--paths] [--annotations] [--remaining-ms N]\n' +
-      'Default: fetch recent public Coinbase minute candles and print one chart-only forecast.\n' +
+      'Default: fetch recent public Coinbase minute candles and trades for the short outlooks.\n' +
       'FILE: one receipt-dated price input or a chronological JSON array. Prints one JSON issue per cutoff.\n' +
+      'horizonForecasts: best available forecast for each duration, with its own price source and anchor. forecasts: the single series used for the round and its paths.\n' +
       'MODEL: a chart model exported by research:train-chart. Unsupported horizons retain the heuristic.\n' +
       '--structure: include observed ranges, tracked zones and pattern lifecycles for this price series.\n' +
       '--annotations: include source-matched detector geometry and forecast coordinates known at each cutoff.\n' +
@@ -81,18 +90,18 @@ if (values.help) {
     : await observeLiveSpot();
   const issues = Array.isArray(input) ? input : [input];
   if (!issues.length) throw new Error('Supply at least one receipt-dated chart input.');
-  const structure =
-    values.structure || values.paths || values.annotations
-      ? createTechnicalStructureTracker()
-      : null;
   for (const prices of issues) {
-    const issue = tracker.observe(prices);
-    const observedPrices = tracker.getObservedPrices();
-    const evidence = structure?.observe(observedPrices, prices.structureHistory);
+    const issue = tracker.observe(prices, undefined, prices.structureHistory);
+    const evidence = tracker.getStructure();
     const paths =
       values.paths || values.annotations ? assessPricePaths(issue, evidence, remainingMs) : null;
     const output = {
       ...issue,
+      horizonForecasts: getHorizonForecasts(
+        issue,
+        prices.sourceId ? null : prices.tradeForecast,
+        prices.tradeForecastAvailableAt,
+      ),
       ...(values.structure && { structure: evidence }),
       ...(values.paths && paths),
       ...(values.annotations && {

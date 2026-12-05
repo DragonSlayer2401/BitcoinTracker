@@ -1,9 +1,4 @@
-import {
-  formatDecimalUnits,
-  isValidPriceGrid,
-  parseDecimalUnits,
-  roundRationalUnits,
-} from '@/utils/fixedPoint.utils';
+import { formatDecimalUnits, isValidPriceGrid, parseDecimalUnits } from '@/utils/fixedPoint.utils';
 
 const termsUrl = 'https://assets.kalshi.com/contract_terms/CRYPTO.pdf';
 const apiBaseUrl = 'https://external-api.kalshi.com/trade-api/v2';
@@ -152,7 +147,27 @@ const isReviewedRuleSource = (source, receivedAt) =>
   typeof source.documentVersion === 'string' &&
   source.documentVersion.length > 0;
 
-/** Explicit reviewed evidence is separate from the API payload; no undocumented flag is inferred. */
+// Kalshi made active event markets fractional on April 17 and later removed
+// fractional_trading_enabled. Contract counts are in hundredths (fixed-point API).
+const getActiveQuantityEvidence = (market, receivedAt) =>
+  ['active', 'open'].includes(market?.status) &&
+  market?.fractional_trading_enabled !== false &&
+  receivedAt >= Date.UTC(2026, 3, 18)
+    ? {
+        version: 'kalshi-quantity-rule-evidence-v1',
+        marketTicker: market.ticker,
+        minimum: '0.01',
+        step: '0.01',
+        source: {
+          kind: 'official',
+          id: 'kalshi',
+          url: 'https://docs.kalshi.com/changelog',
+          documentVersion: '2026-04-17 active market fractional quantities',
+          retrievedAt: receivedAt,
+        },
+      }
+    : null;
+
 const readQuantityRules = (evidence, ticker, receivedAt) => {
   const source = evidence?.source;
   const minimum = parseDecimalUnits(evidence?.minimum, 2);
@@ -203,7 +218,7 @@ export const createKalshiMarketSpecification = ({
   market,
   series,
   receivedAt,
-  quantityRuleEvidence = null,
+  quantityRuleEvidence = getActiveQuantityEvidence(market, receivedAt),
   roundingRuleEvidence = null,
 }) => {
   const metadata = series?.specificationMetadata;
@@ -381,147 +396,5 @@ export const createKalshiMarketSpecification = ({
       secondary: market?.rules_secondary ?? null,
     },
     receivedAt,
-  };
-};
-
-/** Compare a 60-reading sum in 10^-18 USD/BTC units. Modeled interpolations
- * can supply a rational sum, retaining fractions until contract rounding. */
-export const compareKalshiSettlementTotal = (total, targetValue, halfway, denominator = 1n) => {
-  if (typeof denominator !== 'bigint' || denominator <= 0n)
-    return { reason: 'invalid_settlement_denominator' };
-  const divisor = 60n * 10n ** 16n * denominator;
-  if ((total % divisor) * 2n === divisor && halfway === 'unspecified')
-    return { reason: 'undocumented_halfway_rounding' };
-  const rounded = roundRationalUnits(
-    total,
-    divisor,
-    halfway === 'unspecified' ? 'half-up' : halfway,
-  );
-  const target = parseDecimalUnits(targetValue, 2);
-  if (rounded === null || target === null || target <= 0n)
-    return { reason: 'invalid_settlement_target' };
-  return {
-    reason: null,
-    roundedAverage: formatDecimalUnits(rounded, 2),
-    localResult: rounded >= target ? 'YES' : 'NO',
-  };
-};
-
-/** Remaining valid BRTI samples are strictly positive. A partial sum reaching
- * the half-cent threshold already secures YES if the recorded readings stand. */
-export const isKalshiYesLockedByKnownTotal = (total, targetValue) => {
-  const targetCents = parseDecimalUnits(targetValue, 2);
-  return targetCents !== null && total >= (2n * targetCents - 1n) * 5n * 10n ** 15n * 60n;
-};
-
-/** Local arithmetic is diagnostic only: neither missing readings nor this result settles an account. */
-export const evaluateKalshiSettlementSamples = ({
-  specification,
-  observations,
-  sourceAgencyStatus = 'unknown',
-}) => {
-  const unavailable = (reason, extra = {}) => ({
-    status: 'awaiting_official_result',
-    reason,
-    localResult: null,
-    officialResult: null,
-    ...extra,
-  });
-  if (
-    specification?.version !== 'kalshi-market-spec-v1' ||
-    specification.currency !== 'USD' ||
-    specification.timestampUnit !== 'unix-ms' ||
-    specification.outcomeRulesVerified !== true ||
-    !specification.closingWindow ||
-    specification.comparison !== 'greater_or_equal' ||
-    specification.tieResult !== 'YES' ||
-    specification.referenceSource?.id !== 'cf-brti' ||
-    specification.referenceSource?.kind !== 'official' ||
-    specification.referenceSource?.index !== 'BRTI' ||
-    specification.referenceSource?.agency !== 'CF Benchmarks' ||
-    specification.referenceSource?.unit !== 'USD/BTC' ||
-    specification.target?.scale !== 2 ||
-    !hasSupportedKalshiSpecificationRuleText(specification) ||
-    specification.rounding?.mode !== 'nearest' ||
-    specification.rounding?.decimalPlaces !== 2 ||
-    !['unspecified', 'half-up', 'half-even'].includes(specification.rounding?.halfway) ||
-    (specification.rounding.halfway !== 'unspecified' &&
-      !isReviewedRuleSource(specification.rounding.source, specification.receivedAt)) ||
-    !Array.isArray(observations) ||
-    observations.length > 5000 ||
-    !['unknown', 'confirmed_available', 'confirmed_outage'].includes(sourceAgencyStatus)
-  )
-    return unavailable('unverified_settlement_rules');
-  const window = specification.closingWindow;
-  const referenceWindow = specification.referenceWindow;
-  if (
-    !isTimestamp(window.startAt) ||
-    !isTimestamp(window.endAt) ||
-    window.endAt - window.startAt !== 60_000 ||
-    window.startInclusive !== false ||
-    window.endInclusive !== true ||
-    window.sampleCount !== 60 ||
-    window.sampleIntervalMs !== 1000 ||
-    window.endAt !== specification.timestamps?.closesAt ||
-    !isTimestamp(referenceWindow?.startAt) ||
-    !isTimestamp(referenceWindow?.endAt) ||
-    referenceWindow.endAt - referenceWindow.startAt !== 60_000 ||
-    referenceWindow.startInclusive !== false ||
-    referenceWindow.endInclusive !== true ||
-    referenceWindow.sampleCount !== 60 ||
-    referenceWindow.sampleIntervalMs !== 1000 ||
-    referenceWindow.endAt !== specification.timestamps?.opensAt ||
-    window.endAt - referenceWindow.endAt !== 900_000
-  )
-    return unavailable('unverified_settlement_window');
-  if (sourceAgencyStatus === 'confirmed_outage')
-    return unavailable('source_agency_outage_subject_to_contract_and_exchange_review');
-  const selected = observations.filter(
-    (observation) =>
-      observation?.observedAt > window.startAt && observation.observedAt <= window.endAt,
-  );
-  const byTime = new Map();
-  for (const observation of selected) {
-    if (
-      observation?.source?.id !== 'cf-brti' ||
-      observation.source.kind !== 'official' ||
-      !isTimestamp(observation.observedAt) ||
-      observation.observedAt % 1000 !== 0 ||
-      !isTimestamp(observation.receivedAt) ||
-      observation.receivedAt < observation.observedAt ||
-      typeof observation.value !== 'string' ||
-      parseDecimalUnits(observation.value, 18) === null ||
-      parseDecimalUnits(observation.value, 18) <= 0n
-    )
-      return unavailable('invalid_local_observation');
-    const existing = byTime.get(observation.observedAt);
-    if (
-      existing !== undefined &&
-      parseDecimalUnits(existing, 18) !== parseDecimalUnits(observation.value, 18)
-    )
-      return unavailable('conflicting_local_observations');
-    byTime.set(observation.observedAt, observation.value);
-  }
-  const times = Array.from({ length: 60 }, (_, index) => window.startAt + (index + 1) * 1000);
-  const missingSampleCount = times.filter((timestamp) => !byTime.has(timestamp)).length;
-  if (missingSampleCount)
-    return unavailable('locally_missing_observations', { missingSampleCount });
-  const total = times.reduce(
-    (sum, timestamp) => sum + parseDecimalUnits(byTime.get(timestamp), 18),
-    0n,
-  );
-  const comparison = compareKalshiSettlementTotal(
-    total,
-    specification.target?.value,
-    specification.rounding.halfway,
-  );
-  if (comparison.reason) return unavailable(comparison.reason);
-  return {
-    status: 'local_comparison_only',
-    localResult: comparison.localResult,
-    officialResult: null,
-    roundedAverage: comparison.roundedAverage,
-    observedSampleCount: 60,
-    sourceAgencyStatus,
   };
 };

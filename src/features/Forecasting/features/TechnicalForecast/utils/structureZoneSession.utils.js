@@ -1,13 +1,18 @@
 import {
   advanceStructureZoneBar,
+  activeZoneLimit,
+  expireZoneStates,
+  limitZoneStates,
   getZoneScale,
   registerZonePivot,
 } from './structureZones.utils.js';
 import { analyzeStructureSwings } from './structureSwings.utils.js';
+import { fitZoneGeometry, getPivotPoints, measureZonePivot } from './zoneGeometry.utils.js';
 import { classifyStructureRegime } from './structureRegimes.utils.js';
 import { describeZoneContext, discoverRangeBoundaries } from './zoneBoundaries.utils.js';
 import {
   appendZoneEvidence,
+  classifyStructureZones,
   describeZoneStrength,
   registerZoneEvidence,
   updateZoneEvidence,
@@ -15,8 +20,7 @@ import {
   zoneInactivityBars,
 } from './zoneEvidence.utils.js';
 
-const schemaVersion = 'structure-zone-session-v1';
-const activeLimit = 64;
+const schemaVersion = 'structure-zone-session-v2';
 const retirementLimit = 12;
 const eventLimit = 256;
 const contextBars = 30;
@@ -70,17 +74,26 @@ const observedRange = (bars) => {
 
 const retire = (record, state, reason, at) => {
   const { zone } = state;
+  const strength = describeZoneStrength(zone, record.endAt ?? zone.lastEvidenceAt);
+  const classification =
+    reason === 'history_revised' || zone.status === 'invalidated' ? 'invalidated' : 'expired';
   record.totalRetired++;
   appendZoneEvidence(
     record.retired,
     {
       ...zone,
       entityVersion: zone.entityVersion + 1,
-      lifecycleState: reason === 'history_revised' ? 'invalidated' : 'expired',
+      lifecycleState: classification,
+      classification,
+      classificationReason:
+        reason === 'history_revised'
+          ? 'A source revision replaced this evidence.'
+          : 'The detector retired this price level.',
+      confirmationStatus: strength.independentTouches >= 2 ? 'confirmed' : 'provisional',
       currentRole: null,
       reason,
       retiredAt: at,
-      strength: describeZoneStrength(zone, record.endAt ?? zone.lastEvidenceAt),
+      strength,
     },
     retirementLimit,
   );
@@ -109,6 +122,7 @@ const interruption = (record, bars, frame) => {
 // observed episodes. Introduce only still-intact, newly supported bands at THIS receipt.
 const admitEarlierAnchors = (record, frame, bars, decisionAt, source) => {
   const current = bars.at(-1);
+  const currentScale = getZoneScale(bars, bars.length - 1);
   const width = frame.intervalSeconds * 1000;
   for (const pivot of frame.swings.pivots) {
     if (pivot.status !== 'confirmed' || pivot.pivotAt >= record.firstAt + 2 * width) continue;
@@ -116,42 +130,47 @@ const admitEarlierAnchors = (record, frame, bars, decisionAt, source) => {
     if (current.endAt - confirmed.endAt >= zoneInactivityBars * width) continue;
     const scale = getZoneScale(bars, pivot.confirmedBarIndex);
     if (!scale || record.states.some(({ zone }) => zone.pivotIds.includes(pivot.id))) continue;
-    const halfWidth = scale.atr / 4;
+    scale.maximumWidth = Math.min(
+      scale.maximumWidth,
+      currentScale?.maximumWidth ?? scale.maximumWidth,
+    );
+    const measured = measureZonePivot(pivot, bars, pivot.confirmedBarIndex, scale);
+    if (!measured) continue;
+    const geometry = fitZoneGeometry(getPivotPoints(measured), scale);
+    if (!geometry) continue;
     const brokenSince = bars
       .slice(pivot.confirmedBarIndex + 1)
       .some((bar) =>
-        pivot.kind === 'high'
-          ? bar.close > pivot.price + halfWidth
-          : bar.close < pivot.price - halfWidth,
+        pivot.kind === 'high' ? bar.close > geometry.upper : bar.close < geometry.lower,
       );
-    if (brokenSince || record.states.length >= activeLimit) continue;
+    if (brokenSince || record.states.length >= activeZoneLimit) continue;
     const evidenceBar = { ...confirmed, availableAt: decisionAt };
-    const state = registerZonePivot(record.states, pivot, scale, evidenceBar, record.position - 1);
-    if (state)
+    const state = registerZonePivot(
+      record.states,
+      measured,
+      scale,
+      evidenceBar,
+      record.position - 1,
+    );
+    if (state) {
+      const lastMeaningfulAt = state.zone.lastMeaningfulAt ?? confirmed.endAt;
       registerZoneEvidence(
         state,
-        pivot,
+        measured,
         { ...current, availableAt: decisionAt },
         decisionAt,
         source,
         record.vintage,
         null,
       );
+      state.zone.lastMeaningfulAt = Math.max(lastMeaningfulAt, confirmed.endAt);
+    }
   }
   // The new prefix can extend a short range while earlier published ranges stay frozen.
   const oldTail = record.tail.filter((bar) => bar.startAt < bars[0].startAt);
   record.tail = [...oldTail, ...bars.filter((bar) => bar.endAt <= record.endAt)].slice(
     -contextBars,
   );
-};
-
-const volumeRelativeToHistory = (bars, index) => {
-  const bar = bars[index];
-  if (bar.volume == null || index < 5) return null;
-  const previous = bars.slice(Math.max(0, index - 20), index);
-  if (previous.some((row) => row.volumeUnit !== bar.volumeUnit || row.volume == null)) return null;
-  const mean = previous.reduce((value, row, i) => value + (row.volume - value) / (i + 1), 0);
-  return mean > 0 && Number.isFinite(bar.volume / mean) ? bar.volume / mean : null;
 };
 
 const applyNewBars = (record, bars, frame, decisionAt, source, superseded) => {
@@ -176,11 +195,8 @@ const applyNewBars = (record, bars, frame, decisionAt, source, superseded) => {
   }
   for (let index = old.length; index < history.length; index++) {
     const bar = history[index];
-    record.states = record.states.filter((state) => {
-      if (bar.startAt < state.zone.expiresAt) return true;
-      retire(record, state, 'no_recent_interaction', decisionAt);
-      return false;
-    });
+    const onRetire = (state, reason) => retire(record, state, reason, decisionAt);
+    record.states = expireZoneStates(record.states, bar.startAt, onRetire);
     const events = [];
     const pivotsAtBar = confirmations.get(index) ?? [];
     const candidates = discoverRangeBoundaries(history, index, record.states, pivotsAtBar);
@@ -203,24 +219,12 @@ const applyNewBars = (record, bars, frame, decisionAt, source, superseded) => {
           superseded.get(pivot.id),
         ),
     );
-    const byZone = new Map();
-    for (const event of events) {
-      // A batch of older bars can reveal a touch after its candle was received.
+    // A batch of older bars can reveal a touch after its candle was received.
+    for (const event of events)
       appendZoneEvidence(record.events, { ...event, decisionAt }, eventLimit);
-      if (!byZone.has(event.zoneId)) byZone.set(event.zoneId, []);
-      byZone.get(event.zoneId).push(event);
-    }
-    const relativeVolume = volumeRelativeToHistory(history, index);
-    for (const { zone } of record.states)
-      updateZoneEvidence(zone, byZone.get(zone.id) ?? [], bar, relativeVolume, decisionAt);
+    updateZoneEvidence(record.states, events, history, index, decisionAt);
     // Explicitly retire the least recently evidenced zone at capacity.
-    while (record.states.length > activeLimit) {
-      const oldest = record.states.reduce((a, b) =>
-        a.zone.lastEvidenceAt <= b.zone.lastEvidenceAt ? a : b,
-      );
-      retire(record, oldest, 'zone_capacity', decisionAt);
-      record.states.splice(record.states.indexOf(oldest), 1);
-    }
+    limitZoneStates(record.states, onRetire);
     record.endAt = bar.endAt;
   }
   record.tail = history.slice(-contextBars);
@@ -230,9 +234,8 @@ const publish = (record, frame) => {
   const range = observedRange(record.tail);
   return freeze(
     copy({
-      zones: record.states.map(({ zone }) => ({
+      zones: classifyStructureZones(record.states, record.endAt).map((zone) => ({
         ...zone,
-        strength: describeZoneStrength(zone, record.endAt),
         context: describeZoneContext(zone, frame, range, record.tail.at(-1)),
       })),
       // Geometry has the same market meaning across per-bar and batched observations.
@@ -293,14 +296,18 @@ const isValidZone = (zone, source, cutoff, retired) => {
     zone.anchors.every(validAnchor) &&
     Object.keys(source).every((k) => zone.source?.[k] === source[k]) &&
     ['support', 'resistance'].includes(zone.side) &&
-    ['active', 'broken'].includes(zone.status) &&
-    (zone.currentRole === null || ['support', 'resistance'].includes(zone.currentRole)) &&
+    ['active', 'broken', 'invalidated'].includes(zone.status) &&
+    (retired || zone.status !== 'active'
+      ? zone.currentRole === null
+      : ['support', 'resistance'].includes(zone.currentRole)) &&
     (retired
       ? ['invalidated', 'expired']
-      : ['active', 'reclaimed', 'role_reversed', 'broken']
+      : ['active', 'reclaimed', 'role_reversed', 'broken', 'invalidated']
     ).includes(zone.lifecycleState) &&
     observed(zone.detectedAt) &&
     observed(zone.firstObservableAt) &&
+    observed(zone.geometryKnownAt) &&
+    observed(zone.roleKnownAt) &&
     observed(zone.versionIssuedAt) &&
     observed(zone.latestObservationAt) &&
     observed(zone.lastEvidenceAt) &&
@@ -309,10 +316,28 @@ const isValidZone = (zone, source, cutoff, retired) => {
     positivePrice(zone.upper) &&
     zone.lower < zone.upper &&
     positivePrice(zone.atr) &&
+    positivePrice(zone.maximumWidth) &&
+    positivePrice(zone.localRange) &&
+    Number.isFinite(zone.localVolatility) &&
+    zone.localVolatility >= 0 &&
+    isBoundedList(zone.pivotPoints, zoneEvidenceLimit) &&
+    zone.pivotPoints.length > 0 &&
+    zone.pivotPoints.every(
+      (point) =>
+        observed(point.time) &&
+        positivePrice(point.price) &&
+        [point.wick, point.reactionAtr, point.rejectionAtr].every(
+          (value) => Number.isFinite(value) && value >= 0,
+        ),
+    ) &&
+    observed(zone.lastMeaningfulAt) &&
     isBoundedList(zone.interactions, zoneEvidenceLimit) &&
     zone.interactions.every(
       (interaction) =>
         observed(interaction.startAt) &&
+        observed(interaction.lastContactAt) &&
+        interaction.lastContactAt >= interaction.startAt &&
+        ['support', 'resistance'].includes(interaction.side) &&
         observed(interaction.observedAt) &&
         observed(interaction.decisionAt) &&
         Number.isFinite(interaction.reactionAtr) &&
@@ -328,9 +353,14 @@ const isValidZone = (zone, source, cutoff, retired) => {
     ) &&
     isBoundedList(zone.pivotIds, zoneEvidenceLimit + 1) &&
     zone.pivotIds[0] === zone.originalAnchor.id &&
-    [zone.touchCount, zone.rejectionCount, zone.breakCount, zone.retestCount].every(
-      (n) => Number.isSafeInteger(n) && n >= 0,
-    )
+    [
+      zone.touchCount,
+      zone.rejectionCount,
+      zone.breakCount,
+      zone.retestCount,
+      zone.reversalCount,
+      zone.unrespectedBreaks,
+    ].every((n) => Number.isSafeInteger(n) && n >= 0)
   );
 };
 
@@ -369,7 +399,7 @@ const readCheckpoint = (checkpoint) => {
     if (
       ![5, 15, 30, 60, 180, 300, 900, 3600].includes(Number(interval)) ||
       !Array.isArray(record.states) ||
-      record.states.length > activeLimit ||
+      record.states.length > activeZoneLimit ||
       !Array.isArray(record.tail) ||
       record.tail.length > contextBars ||
       !Array.isArray(record.retired) ||
@@ -392,6 +422,11 @@ const readCheckpoint = (checkpoint) => {
       !record.states.every(
         (state) =>
           isValidZone(state.zone, source, saved.decisionAt, false) &&
+          (state.zone.status !== 'broken' ||
+            (['support', 'resistance'].includes(state.brokenRole) &&
+              typeof state.breakId === 'string')) &&
+          (state.unobservedCloses === undefined ||
+            (Number.isSafeInteger(state.unobservedCloses) && state.unobservedCloses >= 0)) &&
           time(state.stateKnownAt) &&
           state.stateKnownAt <= saved.decisionAt,
       ) ||

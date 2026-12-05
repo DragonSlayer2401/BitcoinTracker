@@ -32,7 +32,7 @@ export const useTechnicalStructure = () => {
     };
   }, []);
 
-  return useCallback((prices, history) => {
+  const observe = useCallback((prices, history) => {
     const active = session.current;
     const source = prices?.series?.sourceId;
     if (!active || !source || active.failedSources.has(source)) return null;
@@ -58,4 +58,7 @@ export const useTechnicalStructure = () => {
     active.previous = evidence;
     return evidence;
   }, []);
+  observe.readSavedPriceHistory = (sourceId, provenance, cutoff) =>
+    session.current?.tracker.observe.readSavedPriceHistory(sourceId, provenance, cutoff);
+  return observe;
 };

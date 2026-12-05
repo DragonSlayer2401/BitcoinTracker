@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { matchesObservedPriceSeries } from '../../../features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 import { parseCandles } from '../../coinbase/coinbase.service';
 import { isMarketTime } from './marketInventory.service';
 
@@ -73,7 +74,7 @@ export const readSnapshotArchive = ({
     time <= marketEndAt &&
     receivedAt <= marketEndAt;
   const keep = (sourceId, kind, eventAt, receivedAt, fields, pointer, receiptKind) => {
-    const instrument = sourceId === 'cf-brti' ? 'BRTI' : 'BTC-USD';
+    const instrument = 'BTC-USD';
     const event = {
       kind,
       sourceId,
@@ -88,20 +89,7 @@ export const readSnapshotArchive = ({
       ...fields,
     };
     // Overlapping snapshots repeat the same receipt. Preserve different values/clocks and their raw locator.
-    const identity =
-      kind === 'reference'
-        ? JSON.stringify([
-            sourceId,
-            kind,
-            eventAt,
-            fields.price,
-            fields.amendedAt,
-            fields.repeatOfPreviousValue,
-            receiptKind,
-            receiptKind === 'per-message' ? fields.sequence : null,
-            fields.connectionId ?? null,
-          ])
-        : JSON.stringify(event);
+    const identity = JSON.stringify(event);
     if ((candidates.get(identity)?.receivedAt ?? Infinity) <= receivedAt) return;
     candidates.set(identity, { ...event, id: hash(JSON.stringify(event)), rawRecordId: pointer });
   };
@@ -197,74 +185,16 @@ export const readSnapshotArchive = ({
         continue;
       }
       const input = snapshot.input;
+      const provenance = synthetic ? 'synthetic-fixture' : 'original-recording';
+      const matchesSpot = (value, construction) =>
+        matchesObservedPriceSeries(value, 'coinbase-btc-usd', construction, provenance);
+      const spotEnvelope = matchesSpot(snapshot) && matchesSpot(input);
       const prefix = String(row.sequence);
-      const benchmark = input.benchmark;
-      if (benchmark?.source === 'CF Benchmarks BRTI' && Array.isArray(benchmark.samples)) {
-        for (const [i, sample] of benchmark.samples.entries()) {
-          const time = sample?.time;
-          const isStream = sample?.provenance === 'kalshi-websocket';
-          const isSeed = sample?.provenance === 'rest-history';
-          const isBatch =
-            sample?.provenance == null &&
-            [null, undefined, 'kalshi-rest'].includes(benchmark.transport) &&
-            sample?.receivedAt == null;
-          const receiptKind = isStream
-            ? 'per-message'
-            : isSeed
-              ? 'history-batch'
-              : isBatch
-                ? 'batch'
-                : 'unknown';
-          const receipt = isStream || isSeed ? sample.receivedAt : benchmark.receivedAt;
-          let reason = null;
-          if (!isStream && !isSeed && !isBatch) reason = 'unverified_provenance';
-          else if (
-            !clock(time, receipt, capturedAt) ||
-            time % 1000 ||
-            !price(sample.price) ||
-            (sample.repeatOfPreviousValue != null &&
-              typeof sample.repeatOfPreviousValue !== 'boolean') ||
-            (sample.amendTime != null && !clock(time, sample.amendTime, receipt)) ||
-            (sample.sourceReceivedAt != null && !clock(time, sample.sourceReceivedAt, receipt)) ||
-            (isStream &&
-              (!isMarketTime(sample.sourceReceivedAt) ||
-                !Number.isSafeInteger(sample.sequence) ||
-                sample.sequence < 0))
-          )
-            reason = 'invalid_reference_or_clock';
-          add(
-            'cf-brti',
-            'reference',
-            '1s',
-            time,
-            receipt,
-            receiptKind,
-            reason ?? (sample?.repeatOfPreviousValue === true ? 'repeated_reference' : null),
-          );
-          if (!reason && inWindow(time, receipt))
-            keep(
-              'cf-brti',
-              'reference',
-              time,
-              receipt,
-              {
-                price: sample.price,
-                sequence: isStream ? sample.sequence : null,
-                ...(isStream && Number.isSafeInteger(sample.connectionId) && sample.connectionId > 0
-                  ? { connectionId: sample.connectionId }
-                  : {}),
-                amendedAt: sample.amendTime ?? null,
-                sourceReceivedAt: sample.sourceReceivedAt ?? null,
-                repeatOfPreviousValue: sample.repeatOfPreviousValue === true,
-              },
-              prefix + '/benchmark.samples/' + i,
-              receiptKind,
-            );
-        }
-      }
       const ticker = input.ticker;
       if (ticker) {
         const valid =
+          spotEnvelope &&
+          matchesSpot(ticker) &&
           clock(ticker.time, ticker.receivedAt, capturedAt) &&
           [ticker.price, ticker.bid, ticker.ask].every(price) &&
           ticker.bid <= ticker.ask;
@@ -293,7 +223,9 @@ export const readSnapshotArchive = ({
         const endAt = isMarketTime(time) ? time + 60000 : null;
         const receipt = input.candlesReceivedAt;
         let reason = null;
-        if (!isMarketTime(receipt)) reason = 'missing_batch_receipt';
+        if (!spotEnvelope || !matchesSpot(candle, 'native-minutes'))
+          reason = 'unsupported_candle_source';
+        else if (!isMarketTime(receipt)) reason = 'missing_batch_receipt';
         else if (!clock(endAt, receipt, capturedAt)) reason = 'open_bar_or_invalid_clock';
         else {
           try {

@@ -1,28 +1,19 @@
 import assert from 'node:assert/strict';
 import { createClient } from '@libsql/client/node';
+import { exerciseSupportTrial } from './exerciseSupportTrial.mjs';
 import { createResearchRepository } from '@/services/research/research.repository';
 import { createRoundMonitor } from '@/services/research/roundMonitoring/roundMonitor.service';
 import { getRoundAnnotations } from '@/features/Forecasting/features/ChartAnnotations/utils/roundAnnotations.utils';
 import { createNextRoundTechnical } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
-import { marketStart } from '@/features/SimulatedTrading/features/TradingAdvisor/__tests__/helpers/marketRulesFixtures';
+import { marketStart } from '@/features/MarketData/features/MarketFeeds/__tests__/helpers/marketRulesFixtures';
+import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import {
-  createOpeningTechnical,
-  createOpeningDecision,
-  getOpeningRound,
-  openingGraceMs,
-} from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
-import {
-  indexFeeds,
   coinbaseFeeds,
   observe,
   marketAt,
 } from '@/features/Forecasting/features/RoundForecast/__tests__/helpers/openingFixtures';
 
 const round = getOpeningRound(marketStart);
-const snapshot = (feeds) => {
-  const { sample, structure } = observe(feeds);
-  return createOpeningTechnical(round, sample, structure);
-};
 const url = process.argv[3];
 let clients = [];
 let time = marketStart + 200;
@@ -31,165 +22,9 @@ const connect = () => {
   clients.push(client);
   return createResearchRepository({ client, now: () => time });
 };
-const race = async () => {
-  const first = connect();
-  const second = connect();
-  const originalChart = snapshot(indexFeeds(marketStart));
-  const spotChart = snapshot(coinbaseFeeds(marketStart));
-  assert.notEqual(originalChart.series.sourceId, spotChart.series.sourceId);
-  const submit = (store, technical) =>
-    store.observeOpeningRound({ round, technical, observedAt: time });
-  // Before an observer submits evidence, selecting a round has no write side effect.
-  assert.equal(await first.readOpeningRound(round), null);
-  const tables = await clients[0].execute(
-    "SELECT name FROM sqlite_master WHERE name LIKE 'round_opening%'",
-  );
-  assert.equal(tables.rows.length, 0);
-  const [a, b] = await Promise.all([submit(first, originalChart), submit(second, spotChart)]);
-  assert.deepEqual(a, b);
-  assert.partialDeepStrictEqual(a, {
-    status: 'awaiting-reference',
-    technicalIssuedAt: time,
-    decision: null,
-  });
-  assert(
-    [originalChart.series.sourceId, spotChart.series.sourceId].includes(
-      a.technical.series.sourceId,
-    ),
-  );
-  const beforeReference = time;
-  assert.equal(await first.readOpeningRound(round, time - 1), null);
-  await Promise.all([submit(first, originalChart), submit(second, spotChart)]);
-  time += 90_000;
-  const low = marketAt(time, 49_900);
-  const high = marketAt(time, 50_100);
-  const bind = (store, market) =>
-    store.observeOpeningRound({ round, market, marketAvailableAt: time, observedAt: time });
-  const [left, right] = await Promise.all([bind(first, low), bind(second, high)]);
-  assert.equal(JSON.stringify(left), JSON.stringify(right));
-  assert.equal(left.status, 'issued');
-  const winner = left.decision.reference.target === low.target ? low : high;
-  assert.deepEqual(left.decision, createOpeningDecision(round, a.technical, winner, time, time));
-  assert.deepEqual(await second.readOpeningRound(round, beforeReference), a);
-  time += 10_000;
-  // A refresh of losing evidence with new receipt/availability times is the same conflict.
-  for (const strike of [49_900, 50_100])
-    assert.deepEqual(await bind(second, marketAt(time, strike)), left);
-  const audit = await clients[0].execute(
-    'SELECT kind,COUNT(*) AS n FROM round_opening_conflicts GROUP BY kind ORDER BY kind',
-  );
-  assert.deepEqual(
-    audit.rows.map(({ kind, n }) => [kind, n]),
-    [
-      ['reference', 1],
-      ['technical', 1],
-    ],
-  );
-  const assess = (store, reason) =>
-    store.appendRoundAssessment({
-      opening: left,
-      observedAt: time,
-      assess: (previous, issuedAt) => ({
-        id: String(time),
-        observedAt: time,
-        issuedAt,
-        previousAssessmentId: previous?.id ?? null,
-        openingDecisionAt: left.decision.issuedAt,
-        thesis: { status: 'viable', reason },
-        positions: [],
-        outcome: null,
-      }),
-    });
-  const [web, collector] = await Promise.all([assess(first, 'web'), assess(second, 'collector')]);
-  assert.deepEqual(web, collector);
-  for (const client of clients) client.close();
-  clients = [];
-  const restarted = connect();
-  time = round.expiresAt + 100;
-  assert.deepEqual((await restarted.readRoundAssessmentHistory(round)).rows, [web]);
-  assert.equal(JSON.stringify(await restarted.readOpeningRound(round)), JSON.stringify(left));
-  assert.deepEqual(await bind(restarted, high), left);
-  assert.equal(await restarted.readOpeningRound(getOpeningRound(round.expiresAt)), null);
-};
-const keepSide = async (side, strike, feeds) => {
-  const store = connect();
-  const technical = snapshot(feeds(marketStart));
-  const args = {
-    round,
-    technical,
-    market: marketAt(time, strike),
-    marketAvailableAt: time,
-    observedAt: time,
-  };
-  const original = await store.observeOpeningRound(args);
-  assert.equal(original.decision.side, side);
-  time += 60_000;
-  const later = {
-    ...args,
-    market: marketAt(time, 51_000),
-    technical: snapshot(indexFeeds(marketStart, 51_000)),
-    marketAvailableAt: time,
-    observedAt: time,
-  };
-  assert.deepEqual(await store.observeOpeningRound(later), original);
-  const nextRound = getOpeningRound(round.expiresAt);
-  time = nextRound.startsAt + 200;
-  const next = await store.observeOpeningRound({
-    round: nextRound,
-    market: args.market,
-    marketAvailableAt: args.marketAvailableAt,
-    observedAt: time,
-  });
-  assert.partialDeepStrictEqual(next, {
-    round: nextRound,
-    status: 'awaiting-opening',
-    technical: null,
-    decision: null,
-  });
-  assert.deepEqual(await store.readOpeningRound(round), original);
-};
-const delayedWrite = async () => {
-  const store = connect();
-  const technical = snapshot(indexFeeds(marketStart));
-  const timely = marketStart + openingGraceMs - 1;
-  const market = marketAt(timely, 49_900);
-  time = marketStart + openingGraceMs;
-  const missed = await store.observeOpeningRound({ round, technical, observedAt: time });
-  assert.partialDeepStrictEqual(missed, {
-    status: 'missed-opening',
-    technical: null,
-    decision: null,
-    missedAt: time,
-  });
-  time += 100;
-  assert.deepEqual(
-    await store.observeOpeningRound({
-      round,
-      technical,
-      market,
-      marketAvailableAt: timely,
-      observedAt: time,
-    }),
-    missed,
-  );
-  time = round.expiresAt;
-  const delayed = await store.observeOpeningRound({
-    round,
-    technical,
-    market,
-    marketAvailableAt: timely,
-    observedAt: timely,
-  });
-  assert.partialDeepStrictEqual(delayed, {
-    status: 'missing-reference',
-    technical,
-    technicalObservedAt: timely,
-    technicalIssuedAt: time,
-    missedAt: missed.missedAt,
-    decision: null,
-  });
-  assert.deepEqual(await store.readOpeningRound(round, round.expiresAt - 1), missed);
-  assert.deepEqual(await connect().readOpeningRound(round), delayed);
+const technicalAt = (tick, price, sign, targetRound = round) => {
+  const { sample, structure } = observe(coinbaseFeeds(tick, price, sign), tick);
+  return createNextRoundTechnical(targetRound, sample, structure);
 };
 const warmup = async () => {
   const writer = connect();
@@ -199,60 +34,67 @@ const warmup = async () => {
   const oldAt = recentAt - 10000;
   const save = (store, slot, at, evidence) =>
     store.saveOpeningWarmup({ round: slot, observedAt: at, evidence });
-  const index = (at, status = 'live') => ({
+  const trade = (at, price = 50_000) => ({
     marketData: {
-      presentationBenchmark: { status },
-      benchmarkAvailableAt: at,
-      chartReferenceBatch: { receivedAt: at, rows: [] },
+      spotTicker: {
+        price,
+        time: at,
+        receivedAt: at,
+        availableAt: at,
+        sourceId: 'coinbase-btc-usd',
+        instrument: 'BTC-USD',
+      },
+      spotTickerAvailableAt: at,
+      spotTrades: [],
     },
   });
   const spot = (at) => ({ marketData: { candles: [{ close: 50100 }], candlesAvailableAt: at } });
   const checkpoint = (at) => ({
     version: 'technical-structure-checkpoint-v1',
-    sourceId: 'cf-brti',
+    sourceId: 'coinbase-btc-usd',
     provenance: 'original-recording',
     decisionAt: at,
   });
-  const lateIndex = recentAt - 2000;
+  const tradeAt = recentAt - 2000;
   assert.equal(await reader.readOpeningWarmup(round), null);
-  // A worker with only spot and a worker with only BRTI may complete in either order.
+  // A worker with only candles and a worker with only trades may complete in either order.
   await Promise.all([
     save(writer, round, recentAt, spot(recentAt)),
-    save(reader, round, lateIndex, index(lateIndex)),
+    save(reader, round, tradeAt, trade(tradeAt)),
   ]);
   const original = await reader.readOpeningWarmup(round);
   assert.partialDeepStrictEqual(original, {
     observedAt: recentAt,
     evidence: {
       marketData: {
-        presentationBenchmark: { status: 'live' },
-        benchmarkAvailableAt: lateIndex,
+        spotTicker: { price: 50_000 },
+        spotTickerAvailableAt: tradeAt,
         candlesAvailableAt: recentAt,
         candles: [{ close: 50100 }],
       },
     },
   });
-  assert.deepEqual(await save(reader, round, oldAt, index(oldAt, 'stale')), { written: false });
+  assert.deepEqual(await save(reader, round, oldAt, trade(oldAt, 49_000)), { written: false });
   // Independent sources at an identical heartbeat time are both admitted.
   await save(reader, round, recentAt, {
     model: { id: 'prior' },
     modelAvailableAt: recentAt,
     structureCheckpoint: checkpoint(oldAt),
   });
-  await save(writer, round, recentAt, { structureCheckpoint: checkpoint(lateIndex) });
+  await save(writer, round, recentAt, { structureCheckpoint: checkpoint(tradeAt) });
   assert.deepEqual(
     await save(writer, round, recentAt, { structureCheckpoint: checkpoint(round.startsAt + 1000) }),
     { written: false },
   );
-  await save(reader, round, recentAt, index(recentAt, 'unavailable'));
+  await save(reader, round, recentAt, trade(recentAt, 51_000));
   assert.partialDeepStrictEqual(await reader.readOpeningWarmup(round), {
     observedAt: recentAt,
     evidence: {
-      structureCheckpoint: checkpoint(lateIndex),
+      structureCheckpoint: checkpoint(tradeAt),
       model: { id: 'prior' },
       marketData: {
-        presentationBenchmark: { status: 'unavailable' },
-        benchmarkAvailableAt: recentAt,
+        spotTicker: { price: 51_000 },
+        spotTickerAvailableAt: recentAt,
         candlesAvailableAt: recentAt,
       },
     },
@@ -261,11 +103,11 @@ const warmup = async () => {
   const next = getOpeningRound(round.expiresAt);
   time = next.startsAt - 20000;
   assert.deepEqual(await save(reader, next, time, spot(time)), { written: true });
-  assert.deepEqual(await save(writer, round, oldAt, index(oldAt)), { written: false });
+  assert.deepEqual(await save(writer, round, oldAt, trade(oldAt)), { written: false });
   assert.equal(await reader.readOpeningWarmup(round), null);
   const stored = await connect().readOpeningWarmup(next);
   assert.equal(stored.observedAt, time);
-  assert.equal(stored.evidence.marketData.benchmarkAvailableAt, undefined);
+  assert.equal(stored.evidence.marketData.spotTickerAvailableAt, undefined);
   assert.equal(stored.evidence.marketData.candlesAvailableAt, time);
   await assert.rejects(save(writer, next, next.startsAt - 20001, {}), { status: 400 });
   await assert.rejects(save(writer, next, next.startsAt, {}), { status: 400 });
@@ -329,9 +171,10 @@ const upgrade = async () => {
     );
   }
 
+  time = marketStart - 60_000;
   const observation = {
     round,
-    technical: snapshot(indexFeeds(marketStart)),
+    technical: technicalAt(time, 50_000, 1),
     observedAt: time,
     market: marketAt(time, 49_900),
     marketAvailableAt: time,
@@ -358,21 +201,17 @@ const upgrade = async () => {
     archiveRows.map((entry, index) => [
       index + 1,
       Number(Boolean(entry.outcome)),
-      index === 0 ? 1 : 0,
+      Number(Boolean(entry.outcome)),
       JSON.stringify(entry),
     ]),
   );
-  assert.deepEqual(await restarted.nextRoundForSettlement(marketStart), archivedRounds[1]);
+  assert.deepEqual(await restarted.nextRoundForSettlement(marketStart), archivedRounds[3]);
 };
 const preRound = async () => {
   const writer = connect();
   const peer = connect();
   const cutoff = marketStart - 60_000;
   time = cutoff + 60;
-  const technicalAt = (tick, price, sign, targetRound = round) => {
-    const { sample, structure } = observe(indexFeeds(tick, price, sign * 0.02), tick);
-    return createNextRoundTechnical(targetRound, sample, structure);
-  };
   const publish = (store, technical) =>
     store.observeOpeningRound({ round, observedAt: cutoff, technical });
   const [first, competing] = await Promise.all([
@@ -412,12 +251,12 @@ const preRound = async () => {
     loadMarket: () => market,
   });
   const assess = async (opening) => {
-    const { sample, structure } = observe(indexFeeds(time), time);
+    const { sample, structure } = observe(coinbaseFeeds(time), time);
     return monitor.observe({ opening, sample, structure, market, marketAvailableAt: time });
   };
   const unbound = await assess(first);
   assert.equal(unbound.thesis.side, first.decision.side);
-  assert.equal(unbound.positions[0].evidenceStatus, 'unavailable');
+  assert.ok(!Object.hasOwn(unbound, 'positions'));
   time += 100;
   const attach = (store, terms) =>
     store.observeOpeningRound({
@@ -448,9 +287,13 @@ const preRound = async () => {
     annotate(bound, time).find((row) => row.kind === 'round-opening'),
     openingMarker,
   );
-  assert.equal(
-    annotate(bound, time).find((row) => row.kind === 'contract-target').availableAt,
-    time,
+  assert.partialDeepStrictEqual(
+    annotate(bound, time).find((row) => row.kind === 'contract-target'),
+    {
+      availableAt: time,
+      label: 'Kalshi target',
+      geometry: { type: 'point', points: [{ time, price: bound.decision.reference.target }] },
+    },
   );
   assert.equal(await peer.nextRoundForSettlement(time), null);
   assert.equal(await savedDecision(), immutablePayload);
@@ -506,11 +349,7 @@ const preRound = async () => {
   assert.equal(missed.status, 'missed-opening');
 };
 const scenarios = {
-  race,
-  UP: () => keepSide('UP', 49900, indexFeeds),
-  DOWN: () => keepSide('DOWN', 50100, indexFeeds),
-  PASS: () => keepSide('PASS', 49900, coinbaseFeeds),
-  delayedWrite,
+  supportTrial: () => exerciseSupportTrial(url),
   warmup,
   upgrade,
   preRound,

@@ -37,29 +37,12 @@ export const minuteCandles = (shapes) =>
     };
   });
 
-export const indexReadings = (prices) =>
-  prices.map((price, index) => {
-    const eventAt = start + (index + 1) * 1000;
-    return {
-      kind: 'reference',
-      sourceId: 'cf-brti',
-      instrument: 'BRTI',
-      currency: 'USD',
-      recordingId: 'index-chart-fixture',
-      provenance,
-      id: 'second-' + index,
-      eventAt,
-      receivedAt: eventAt,
-      price,
-    };
-  });
-
 export const priceReplay = (observations) => createMarketReplay({ observations, provenance });
 
 export const observeAt = (observations, cutoffs, transform = (input) => input) => {
   const replay = priceReplay(observations);
   const tracker = createChartForecastTracker();
-  const sourceId = observations[0]?.sourceId ?? 'cf-brti';
+  const sourceId = observations[0]?.sourceId ?? 'coinbase-btc-usd';
   return cutoffs.map((asOf) =>
     tracker.observe(transform({ sourceId, snapshot: replay.asOf(asOf) })),
   );

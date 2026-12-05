@@ -6,10 +6,10 @@ import path from 'node:path';
 import { ResearchDataError } from '../research.validation';
 
 const messages = {
-  stopped: 'Collection is stopped. Start it to record research and paper-trading decisions.',
-  starting: 'Starting research and paper-trading collection.',
+  stopped: 'Collection is stopped. Start it to record chart forecasts and outcomes.',
+  starting: 'Starting chart evidence collection.',
   running: 'Collection is running on this computer.',
-  stopping: 'Finishing pending work before stopping. Saved research and positions are retained.',
+  stopping: 'Finishing pending work before stopping. Saved forecasts are retained.',
   external:
     'A collector was started outside this app session. Stop it in its original terminal before starting one here.',
   blocked:

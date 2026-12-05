@@ -57,6 +57,51 @@
     font-size: 0.82rem;
     margin: 0.55rem 0 0;
   }
+  .round-recovery-requirement {
+    margin-bottom: 0.55rem;
+    h4 {
+      margin: 0;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .chart-note {
+      margin: 0.15rem 0 0;
+    }
+    &[data-warning='true'] {
+      padding: 0.45rem 0.65rem;
+      border-inline-start: 3px solid var(--tracker-red);
+      background-color: #301e22;
+      h4 {
+        color: var(--tracker-red);
+        font-size: 1rem;
+      }
+    }
+  }
+  .round-call-status {
+    padding-inline-start: 0.65rem;
+    margin-bottom: 0.55rem;
+    border-inline-start: 3px solid var(--tracker-muted);
+    &[data-status='confirmed-reversal'] {
+      border-color: var(--tracker-red);
+      .round-status-label {
+        color: var(--tracker-red);
+      }
+    }
+    &[data-status='weakening'] {
+      border-color: #f6c77d;
+      .round-status-label {
+        color: #f6c77d;
+      }
+    }
+    .round-status-label {
+      margin: 0;
+      font-weight: 600;
+    }
+    .chart-note {
+      margin: 0.15rem 0 0;
+      overflow-wrap: anywhere;
+    }
+  }
 
   .forecast-overview {
     .forecast-round-readings {
@@ -83,50 +128,14 @@
       margin: 0.2rem 0 0;
       font-weight: 600;
     }
-    .position-guidance {
+    .live-round-warnings {
       flex: 1 0 100%;
       min-width: 0;
       padding: 0.55rem 0.75rem;
       background: var(--tracker-surface);
       border-radius: 0.35rem;
-      h3 {
-        margin: 0;
-        font-size: 0.82rem;
-        color: var(--tracker-muted);
-      }
-    }
-    .position-guidance-heading {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 0.2rem 0.65rem;
-      .position-picker {
-        min-width: min(100%, 13rem);
-        max-width: 100%;
-        font-size: 0.8rem;
-      }
-    }
-    .position-readings {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
-      gap: 0.4rem 1rem;
-    }
-    .position-reading {
-      margin-top: 0.18rem;
-      &[data-elevated='true'] .round-action {
-        color: #f6c77d;
-      }
-    }
-    .position-reading-heading {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.1rem 0.75rem;
-      span {
-        font-size: 0.8rem;
-        color: var(--tracker-muted);
+      > :last-child {
+        margin-bottom: 0;
       }
     }
     .chart-live-estimates {

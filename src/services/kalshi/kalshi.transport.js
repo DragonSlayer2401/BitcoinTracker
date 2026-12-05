@@ -77,13 +77,10 @@ export function createKalshiTransport({
   const requestsInFlight = new Map();
 
   async function send(path, { repository, environment, bootstrap = false, policy } = {}) {
-    const resource = getKalshiReadResource(path);
+    getKalshiReadResource(path);
     const fingerprint = getKalshiCredentialFingerprint(environment);
     // Validate the key before touching the limiter; sign again only after admission.
     if (hasKalshiCredentials(environment)) createKalshiReadHeaders(path, environment, now());
-    if (resource.isBenchmark && !hasKalshiCredentials(environment)) {
-      throw new KalshiDataError('Configure server-side Kalshi credentials for BRTI access.', 503);
-    }
     const startedAt = monotonicNow();
     let waitedMs = 0;
     let admissionStartedAt;

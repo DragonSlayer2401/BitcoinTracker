@@ -8,6 +8,7 @@ import {
   directionalBenchmarkPolicy,
   summarizeDirectionalBenchmarks,
   validateMarketGrid,
+  validateMarketSnapshotSources,
 } from '@/features/ForecastResearch/features/EventDatasets/utils/directionalBenchmarks.utils';
 import { getCanonicalResearchJson } from '../research.validation';
 
@@ -16,7 +17,6 @@ const hash = (value) => createHash('sha256').update(value).digest('hex');
 
 const createBarCoverage = () =>
   [
-    ['cf-brti', 'index-seconds'],
     ['coinbase-btc-usd', 'native-minutes'],
     ['coinbase-btc-usd', 'executions'],
     ['bybit-btcusdt', 'executions'],
@@ -122,6 +122,7 @@ export const buildMarketBenchmarkReport = ({
       decisionAt += directionalBenchmarkPolicy.gridMs
     ) {
       const snapshot = replay.asOf(decisionAt);
+      validateMarketSnapshotSources(snapshot);
       countBarCoverage(barCoverage, snapshot);
       const serialized = canonical(snapshot);
       const snapshotId = hash(serialized);

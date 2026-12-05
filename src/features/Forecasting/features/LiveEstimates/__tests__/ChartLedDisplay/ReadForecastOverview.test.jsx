@@ -1,6 +1,27 @@
 import { act, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+import { useTradeHorizonForecast } from '../../hooks/useTradeHorizonForecast';
 import Forecasting from '../../../../Forecasting';
+import { useGetCoinbaseTradeForecastQuery } from '@/services/coinbase/coinbase.api';
+
+jest.mock('@/services/coinbase/coinbase.api', () => ({
+  useGetCoinbaseTradeForecastQuery: jest.fn(),
+}));
+
+const TradeDashboard = ({ now, chartIssue }) => {
+  const [selectedHorizon, onHorizonChange] = useState(null);
+  const tradeForecast = useTradeHorizonForecast(chartIssue, selectedHorizon, null, now);
+  return (
+    <Forecasting
+      now={now}
+      marketData={{}}
+      estimates={{ chartIssue, tradeForecast }}
+      selectedHorizon={selectedHorizon}
+      onHorizonChange={onHorizonChange}
+    />
+  );
+};
 
 const forecasts = [
   {
@@ -29,6 +50,142 @@ const forecasts = [
     limitations: ['insufficient_contiguous_price_history'],
   },
 ];
+
+it.each([
+  [15, null],
+  [30, { forecasts: [forecasts[0]] }],
+  [60, null],
+])(
+  'selects %i seconds on a first visit before its primary chart forecast exists',
+  async (seconds, primary) => {
+    const at = Date.UTC(2026, 11, 1, 12);
+    const user = userEvent.setup();
+    useGetCoinbaseTradeForecastQuery.mockReset().mockReturnValue({ isLoading: true });
+    const dashboard = (now) => <TradeDashboard now={now} chartIssue={primary} />;
+    const view = render(dashboard(at));
+    const panel = within(screen.getByRole('region', { name: 'Independent BTC price forecast' }));
+    expect(panel.getByText('1 min')).toBeVisible();
+    expect(useGetCoinbaseTradeForecastQuery).toHaveBeenLastCalledWith(
+      undefined,
+      expect.objectContaining({ skip: Boolean(primary) }),
+    );
+    if (seconds !== 60)
+      await user.type(
+        panel.getByRole('combobox', { name: 'Price horizon' }),
+        seconds + ' sec{Enter}',
+      );
+    expect(panel.getByText('Waiting for recent Coinbase trades.')).toBeVisible();
+    expect(panel.getByText('Insufficient chart evidence')).toBeVisible();
+    expect(panel.queryByText('Bullish')).toBeNull();
+    useGetCoinbaseTradeForecastQuery.mockReturnValue({
+      data: { issue: null, reason: 'Coinbase trade history is rate limited.' },
+    });
+    view.rerender(dashboard(at + 1000));
+    expect(panel.getByText('Coinbase trade history is rate limited.')).toBeVisible();
+    useGetCoinbaseTradeForecastQuery.mockReturnValue({ isError: true });
+    view.rerender(dashboard(at + 2000));
+    expect(panel.getByText('The recent Coinbase trade request failed.')).toBeVisible();
+    const issue = {
+      provenance: 'original-recording',
+      decisionAt: at + 2000,
+      series: {
+        sourceId: 'coinbase-btc-usd',
+        instrument: 'BTC-USD',
+        construction: 'trade-history',
+        currency: 'USD',
+      },
+      anchor: { eventAt: at + 1000, availableAt: at + 2000, price: 50040 },
+      forecasts: [{ ...forecasts[0], horizonSeconds: seconds, intervalSeconds: 5 }],
+    };
+    useGetCoinbaseTradeForecastQuery.mockReturnValue({
+      fulfilledTimeStamp: at + 2000,
+      data: { issue, validUntil: at + 11000 },
+    });
+    view.rerender(dashboard(at + 3000));
+    expect(panel.getByText(/Coinbase BTC-USD trades/)).toHaveTextContent('$50,040.00');
+    expect(panel.getByText(/overlays use a separate series/)).toHaveTextContent(
+      '5 sec trade candles',
+    );
+    expect(panel.getByText('Bullish')).toBeVisible();
+    view.rerender(dashboard(at + 11000));
+    expect(panel.getByText('A fresh, verified Coinbase trade price is unavailable.')).toBeVisible();
+    expect(panel.queryByText('Bullish')).toBeNull();
+  },
+);
+
+it.each([15, 30])(
+  'shows a fresh %i-second Coinbase trade forecast, then independently labeled minute context at expiry',
+  async (seconds) => {
+    const at = Date.UTC(2026, 11, 1, 12);
+    const native = {
+      series: {
+        sourceId: 'coinbase-btc-usd',
+        instrument: 'BTC-USD',
+        construction: 'native-minutes',
+      },
+      anchor: { eventAt: at - 6000, price: 50000 },
+      forecasts: [{ horizonSeconds: seconds, status: 'insufficient_evidence' }, forecasts[0]],
+    };
+    const trade = {
+      provenance: 'original-recording',
+      series: {
+        sourceId: 'coinbase-btc-usd',
+        instrument: 'BTC-USD',
+        construction: 'trade-history',
+        currency: 'USD',
+      },
+      anchor: { eventAt: at - 1000, availableAt: at, price: 50100 },
+      decisionAt: at,
+      forecasts: [
+        {
+          horizonSeconds: seconds,
+          intervalSeconds: 5,
+          status: 'issued',
+          outlook: 'bearish',
+          expectedDisplacement: -10,
+          expectedPrice: 50090,
+          range: { lower: 50080, upper: 50120 },
+          primaryPattern: { type: 'double_top', state: 'developing' },
+        },
+      ],
+    };
+    useGetCoinbaseTradeForecastQuery.mockReturnValue({
+      fulfilledTimeStamp: at,
+      data: { issue: trade, validUntil: at + 9000 },
+    });
+    const user = userEvent.setup();
+    const dashboard = (now, chartIssue = native) => (
+      <TradeDashboard now={now} chartIssue={chartIssue} />
+    );
+    const view = render(dashboard(at));
+    const panel = within(screen.getByRole('region', { name: 'Independent BTC price forecast' }));
+    await user.click(panel.getByRole('combobox', { name: 'Price horizon' }));
+    await user.click(await screen.findByRole('option', { name: seconds + ' sec' }));
+    expect(panel.getByText(/Coinbase BTC-USD trades/)).toHaveTextContent('$50,100.00');
+    expect(panel.getByText('Bearish')).toBeVisible();
+    expect(panel.getByText('Double top')).toBeVisible();
+    expect(panel.getByText('Price range').nextElementSibling).toHaveTextContent('$50,080.00');
+    view.rerender(dashboard(at + 9000));
+    expect(panel.queryByText(/Coinbase BTC-USD trades/)).toBeNull();
+    expect(panel.getByText('Insufficient chart evidence')).toBeVisible();
+    expect(panel.getByText(/Coinbase 1-minute candle context/)).toHaveTextContent('Bullish');
+    useGetCoinbaseTradeForecastQuery.mockClear();
+    const independent = {
+      ...native,
+      series: { sourceId: 'unknown-source' },
+      forecasts: [
+        { ...trade.forecasts[0], status: 'uncertain', outlook: 'uncertain' },
+        forecasts[0],
+      ],
+    };
+    view.rerender(dashboard(at + 2000, independent));
+    expect(panel.getByText('Conflicting chart evidence')).toBeVisible();
+    expect(useGetCoinbaseTradeForecastQuery).toHaveBeenLastCalledWith(
+      undefined,
+      expect.objectContaining({ skip: true }),
+    );
+  },
+);
 
 it('reads direction, expected move, price, and chart evidence for the chosen horizon', async () => {
   const user = userEvent.setup();

@@ -16,10 +16,6 @@ export const tradingDomainVersions = Object.freeze({
   observation: 'timestamped-observation-v1',
   forecast: 'outcome-forecast-v1',
   quote: 'market-quote-v1',
-  order: 'trading-order-v1',
-  fill: 'trading-fill-v1',
-  position: 'trading-position-v1',
-  decision: 'trading-decision-v1',
 });
 
 export const tradingDomainUnits = Object.freeze({
@@ -32,12 +28,9 @@ export const tradingDomainUnits = Object.freeze({
 
 export const tradingDomainSources = Object.freeze({
   kalshi: 'official',
-  'cf-brti': 'official',
   'coinbase-btc-usd': 'proxy',
   'bybit-btcusdt': 'proxy',
   'forecast-model': 'model',
-  'paper-simulator': 'paper',
-  'kalshi-demo': 'demo',
   'synthetic-fixture': 'synthetic',
 });
 
@@ -172,6 +165,7 @@ const getMarketSpecificationErrors = (specification) => {
       timestamps.closesAt - timestamps.opensAt !== 900_000 ||
       timestamps.expectedExpirationAt < timestamps.closesAt ||
       timestamps.expirationAt < timestamps.closesAt ||
+      timestamps.latestExpirationAt < timestamps.closesAt ||
       timestamps.latestExpirationAt < timestamps.expirationAt ||
       (timestamps.settledAt !== null &&
         (!isTime(timestamps.settledAt) || timestamps.settledAt < timestamps.closesAt)) ||
@@ -222,10 +216,9 @@ export const isTradableMarketSpecification = (specification) =>
   specification?.actionable === true && getMarketSpecificationErrors(specification).length === 0;
 
 /** Price metadata describes the YES book; the opposite outcome mirrors its legal grid. */
-export const isValidVenuePrice = (priceUnits, specification, side = 'YES') => {
+export const isPriceOnVenueGrid = (priceUnits, specification, side = 'YES') => {
   const price = parseIntegerUnits(priceUnits);
   return Boolean(
-    isTradableMarketSpecification(specification) &&
     isSide(side) &&
     price !== null &&
     price > 0n &&
@@ -234,9 +227,9 @@ export const isValidVenuePrice = (priceUnits, specification, side = 'YES') => {
   );
 };
 
-export const isValidVenueQuantity = (quantityUnits, specification) => {
+export const isQuantityOnVenueGrid = (quantityUnits, specification) => {
   const quantity = parseIntegerUnits(quantityUnits);
-  if (!isTradableMarketSpecification(specification) || quantity === null) return false;
+  if (!specification?.quantityRules || quantity === null) return false;
   const { minimum, step, maximum } = specification.quantityRules;
   return (
     quantity >= BigInt(minimum) &&
@@ -244,6 +237,13 @@ export const isValidVenueQuantity = (quantityUnits, specification) => {
     (maximum == null || quantity <= BigInt(maximum))
   );
 };
+
+export const isValidVenuePrice = (priceUnits, specification, side = 'YES') =>
+  isTradableMarketSpecification(specification) &&
+  isPriceOnVenueGrid(priceUnits, specification, side);
+export const isValidVenueQuantity = (quantityUnits, specification) =>
+  isTradableMarketSpecification(specification) &&
+  isQuantityOnVenueGrid(quantityUnits, specification);
 
 const getRecordErrors = (record, specification) => {
   const errors = [];
@@ -277,11 +277,11 @@ const getRecordErrors = (record, specification) => {
         record.validUntil <= specification?.timestamps?.closesAt,
       'invalid_valid_until',
     );
-  const venueAmount = (priceField = 'priceUnits') => {
+  const venueAmount = () => {
     add(isSide(record.side), 'invalid_side');
     add(
-      isUnits(record[priceField], { positive: true }) &&
-        isValidVenuePrice(record[priceField], specification, record.side),
+      isUnits(record.priceUnits, { positive: true }) &&
+        isValidVenuePrice(record.priceUnits, specification, record.side),
       'invalid_price_increment',
     );
     add(
@@ -304,7 +304,7 @@ const getRecordErrors = (record, specification) => {
     else add(record.value === null, 'missing_observation_has_value');
     if (record.status === 'source-agency-outage')
       add(
-        ['cf-brti', 'synthetic-fixture'].includes(record.source?.id) &&
+        record.source?.id === 'synthetic-fixture' &&
           isSourceEvidence(record.sourceEvidence) &&
           record.sourceEvidence.retrievedAt <= record.receivedAt,
         'source_outage_requires_source_evidence',
@@ -326,78 +326,6 @@ const getRecordErrors = (record, specification) => {
   } else if (record.kind === 'quote') {
     venueAmount();
     add(['bid', 'ask'].includes(record.bookSide), 'invalid_book_side');
-    validUntil();
-  } else if (record.kind === 'order') {
-    venueAmount('limitPriceUnits');
-    add(['paper', 'demo'].includes(record.mode), 'production_execution_disabled');
-    add(
-      record.source?.kind === 'synthetic' || record.source?.kind === record.mode,
-      'invalid_execution_source',
-    );
-    add(['BUY', 'SELL'].includes(record.action), 'invalid_order_action');
-    const quantity = parseIntegerUnits(record.quantityUnits);
-    const filled =
-      typeof record.filledQuantityUnits === 'string'
-        ? parseIntegerUnits(record.filledQuantityUnits)
-        : null;
-    add(
-      quantity !== null && filled !== null && filled >= 0n && filled <= quantity,
-      'invalid_filled_quantity',
-    );
-    const statusIsConsistent =
-      filled !== null &&
-      quantity !== null &&
-      ((record.status === 'pending' && filled === 0n) ||
-        (record.status === 'partially-filled' && filled > 0n && filled < quantity) ||
-        (record.status === 'filled' && filled === quantity) ||
-        record.status === 'canceled' ||
-        (record.status === 'rejected' && filled === 0n));
-    add(statusIsConsistent, 'invalid_order_state');
-  } else if (record.kind === 'fill') {
-    venueAmount();
-    add(['paper', 'demo'].includes(record.mode), 'production_execution_disabled');
-    add(
-      record.source?.kind === 'synthetic' || record.source?.kind === record.mode,
-      'invalid_execution_source',
-    );
-    add(['BUY', 'SELL'].includes(record.action), 'invalid_fill_action');
-    add(isText(record.orderId), 'missing_order_id');
-    add(isUnits(record.feeUnits), 'invalid_fee');
-  } else if (record.kind === 'position') {
-    add(isSide(record.side), 'invalid_side');
-    add(
-      isUnits(record.quantityUnits, { positive: true }) &&
-        isValidVenueQuantity(record.quantityUnits, specification),
-      'invalid_quantity_increment',
-    );
-    add(isUnits(record.costBasisUnits), 'invalid_cost_basis');
-  } else if (record.kind === 'decision') {
-    const held = record.position?.state === 'held';
-    const flat = record.position?.state === 'flat';
-    add(['BUY', 'HOLD', 'SELL'].includes(record.action), 'invalid_decision_action');
-    add(isText(record.reason), 'missing_decision_reason');
-    add(
-      (flat && record.position.positionId === null && record.position.quantityUnits === '0') ||
-        (held &&
-          isText(record.position.positionId) &&
-          isUnits(record.position.quantityUnits, { positive: true })),
-      'invalid_position_context',
-    );
-    if (record.action === 'HOLD') {
-      add(record.quantityUnits === '0' && record.limitPriceUnits === null, 'hold_must_not_order');
-      add(flat ? record.side === null : isSide(record.side), 'invalid_side');
-    } else {
-      venueAmount('limitPriceUnits');
-      add(isTradableMarketSpecification(specification), 'market_rules_not_actionable');
-      if (record.action === 'SELL')
-        add(
-          held &&
-            isUnits(record.quantityUnits, { positive: true }) &&
-            isUnits(record.position?.quantityUnits, { positive: true }) &&
-            BigInt(record.quantityUnits) <= BigInt(record.position.quantityUnits),
-          'sell_exceeds_position',
-        );
-    }
     validUntil();
   }
   return errors;

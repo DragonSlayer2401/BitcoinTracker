@@ -141,11 +141,23 @@ async function fetchCoinbaseResource(path, parseResponse) {
   }
 
   if (!response.ok) {
-    throw new MarketDataError('Coinbase market data is temporarily unavailable. Please retry.');
+    const error = new MarketDataError(
+      'Coinbase market data is temporarily unavailable. Please retry.',
+      response.status === 429 ? 429 : 502,
+    );
+    if (response.status === 429) {
+      const header = response.headers?.get('retry-after');
+      const delay = /^\d+$/.test(header ?? '')
+        ? Number(header) * 1000
+        : Date.parse(header) - Date.now();
+      if (Number.isSafeInteger(delay) && delay > 0) error.retryAfterMs = delay;
+    }
+    throw error;
   }
 
   try {
-    return parseResponse(await response.json());
+    const payload = await response.json();
+    return parseResponse(payload, Date.now(), response.headers);
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
       throw new MarketDataError('Coinbase took too long to respond. Please retry.', 504);
@@ -159,73 +171,134 @@ export function fetchCoinbaseTicker() {
   return fetchCoinbaseResource('/products/BTC-USD/ticker', parseTicker);
 }
 
-export function fetchCoinbaseCandles() {
-  const requestStartedAt = Date.now();
-  const completedThrough = Math.floor(requestStartedAt / 60_000) * 60_000;
-  // The default upstream window can be cached for five minutes. An explicit rolling
-  // window requests the current completed history and has a stable key each minute.
-  const parameters = new URLSearchParams({
-    granularity: '60',
-    start: new Date(completedThrough - 180 * 60_000).toISOString(),
-    end: new Date(completedThrough).toISOString(),
-  });
-
-  return fetchCoinbaseResource(`/products/BTC-USD/candles?${parameters}`, (payload) =>
-    // A partial snapshot must never become a completed candle just because time passes.
-    // Use request start so crossing a minute boundary during the fetch cannot include it.
-    parseCandles(payload).filter((candle) => candle.time + 60_000 <= requestStartedAt),
+export function fetchCoinbaseTradePage(after) {
+  const query = new URLSearchParams({ limit: '1000' });
+  if (after) query.set('after', after);
+  return fetchCoinbaseResource(
+    '/products/BTC-USD/trades?' + query,
+    (trades, receivedAt, headers) => ({
+      trades,
+      receivedAt,
+      after: headers.get('cb-after'),
+    }),
   );
 }
 
-// Fixed UTC windows keep a second dashboard from repeating the same historical reads.
-// The ordinary live minute request continues to supply the currently open UTC hour.
-export const createCoinbaseStructureHistory = () => {
-  const hour = 3_600_000;
-  let pending = null;
-  let cached = null;
-  return async () => {
-    const startedAt = Date.now();
-    const endAt = Math.floor(startedAt / hour) * hour;
-    if (cached?.endAt === endAt && cached.batch.receivedAt <= startedAt) return cached.batch;
-    if (pending?.endAt === endAt) return pending.request;
-    const request = (async () => {
-      const minutes = [];
-      const coverage = [];
-      // Each four-hour page contains at most 240 requested one-minute buckets (limit 300).
-      for (let start = endAt - 12 * hour; start < endAt; start += 4 * hour) {
-        const end = start + 4 * hour;
-        const parameters = new URLSearchParams({
-          granularity: '60',
-          start: new Date(start).toISOString(),
-          end: new Date(end).toISOString(),
-        });
-        const candles = await fetchCoinbaseResource(
-          `/products/BTC-USD/candles?${parameters}`,
-          parseCandles,
-        );
-        const receivedAt = Date.now();
-        coverage.push({ startAt: start, endAt: end, receivedAt });
-        for (const row of candles) {
-          if (row.time >= start && row.time < end) minutes.push({ ...row, receivedAt });
-        }
+export async function fetchCoinbaseCandles() {
+  const completedThrough = Math.floor(Date.now() / 60_000) * 60_000;
+  const { minutes, conflicts } = await fetchCoinbaseRecoveryCandles(
+    completedThrough - 180 * 60_000,
+    completedThrough,
+  );
+  if (!minutes.length && conflicts.length)
+    throw new MarketDataError('Coinbase returned invalid market data. Please retry.');
+  return minutes;
+}
+
+// Chart structure and recovery use the same completed BTC-USD ranges. Share
+// the original response and its receipt, including an in-flight request.
+export const createCoinbaseCandleRangeReader = () => {
+  const cached = new Map();
+  const pending = new Map();
+  return async (startsAt, endsAt) => {
+    const requestedAt = Date.now();
+    if (
+      ![startsAt, endsAt].every(
+        (time) => Number.isSafeInteger(time) && time > 0 && time % 60_000 === 0,
+      ) ||
+      startsAt >= endsAt ||
+      endsAt > requestedAt ||
+      endsAt - startsAt > 300 * 60_000
+    )
+      throw new RangeError('Invalid Coinbase historical candle range.');
+    const key = startsAt + '/' + endsAt;
+    const prior = cached.get(key);
+    if (prior && prior.receivedAt <= requestedAt && requestedAt - prior.receivedAt < 3_600_000)
+      return prior;
+    if (pending.has(key)) return pending.get(key);
+    const parameters = new URLSearchParams({
+      granularity: '60',
+      start: new Date(startsAt).toISOString(),
+      end: new Date(endsAt).toISOString(),
+    });
+    const request = fetchCoinbaseResource(`/products/BTC-USD/candles?${parameters}`, (payload) => {
+      const receivedAt = Date.now();
+      if (!Array.isArray(payload) || payload.length > 300) throw new Error('Invalid candle range.');
+      let parsed = null;
+      try {
+        parsed = parseCandles(payload, receivedAt);
+      } catch {
+        // Recovery can still identify valid buckets individually in a partial page.
       }
-      const batch = {
-        sourceId: 'coinbase-btc-usd',
-        status: 'available',
-        receivedAt: Date.now(),
-        coverage,
-        minutes,
-      };
-      if (pending?.endAt === endAt) cached = { endAt, batch };
-      return batch;
-    })();
-    pending = { endAt, request };
-    try {
-      return await request;
-    } finally {
-      if (pending?.request === request) pending = null;
-    }
+      const result = { payload, parsed, receivedAt, requestedAt };
+      const valid = parsed?.filter(
+        (row) => row.time >= startsAt && row.time < endsAt && row.volume > 0,
+      );
+      if (
+        endsAt <= Math.floor(requestedAt / 3_600_000) * 3_600_000 &&
+        valid?.length === (endsAt - startsAt) / 60_000
+      ) {
+        cached.set(key, result);
+        if (cached.size > 12) cached.delete(cached.keys().next().value);
+      }
+      return result;
+    }).finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
   };
 };
+const readHistoricalCandles = createCoinbaseCandleRangeReader();
 
-export const fetchCoinbaseStructureHistory = createCoinbaseStructureHistory();
+// Preserve holes and flag conflicted buckets so an overlapping live page
+// cannot fill a dispute.
+export const fetchCoinbaseRecoveryCandles = async (
+  startsAt,
+  endsAt,
+  readRange = readHistoricalCandles,
+) => {
+  const { payload, parsed, receivedAt, requestedAt } = await readRange(startsAt, endsAt);
+  if (parsed) {
+    const covered = parsed.filter((row) => row.time >= startsAt && row.time < endsAt);
+    return {
+      startsAt,
+      endsAt,
+      receivedAt,
+      availableAt: Date.now(),
+      minutes: covered.filter((row) => row.volume > 0).map((row) => Object.freeze(row)),
+      conflicts: covered.filter((row) => !row.volume).map((row) => row.time),
+    };
+  }
+  const candles = new Map();
+  for (const tuple of payload) {
+    const time = tuple?.[0] * 1000;
+    if (!Number.isSafeInteger(time) || time <= 0 || time % 60_000)
+      throw new Error('Invalid bucket clock.');
+    // Coinbase can return additional ticks preceding the requested range.
+    if (time < startsAt || time >= endsAt || time + 60_000 > requestedAt) continue;
+    let current;
+    try {
+      [current] = parseCandles([tuple], receivedAt);
+    } catch {
+      current = null;
+    }
+    const previous = candles.get(time);
+    if (
+      !current ||
+      !current.volume ||
+      (previous !== undefined &&
+        (!previous ||
+          ['open', 'close', 'high', 'low', 'volume'].some(
+            (field) => previous[field] !== current[field],
+          )))
+    )
+      candles.set(time, null);
+    else candles.set(time, current);
+  }
+  const minutes = [];
+  const conflicts = [];
+  for (const [time, candle] of [...candles].sort(([a], [b]) => a - b)) {
+    if (candle) minutes.push(Object.freeze(candle));
+    else conflicts.push(time);
+  }
+  return { startsAt, endsAt, receivedAt, availableAt: Date.now(), minutes, conflicts };
+};

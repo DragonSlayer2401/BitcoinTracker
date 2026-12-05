@@ -1,3 +1,4 @@
+import { matchesObservedPriceSeries } from '../../src/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils.js';
 import { directionalBenchmarkPolicy } from '../../src/features/ForecastResearch/features/EventDatasets/utils/directionalBenchmarks.utils.js';
 
 const { momentumSeconds, labelWaitMs, gridMs } = directionalBenchmarkPolicy;
@@ -74,18 +75,20 @@ export const createFormationFollowUp = () => {
 };
 
 // Input is the frozen, conflict-resolved snapshot for this exact vintage.
-export const indexSeconds = (snapshot) => {
-  const seconds = new Map();
+export const minuteCloses = (snapshot) => {
+  const closes = new Map();
   for (const row of snapshot.observations) {
     if (
-      row.kind !== 'reference' ||
-      row.sourceId !== 'cf-brti' ||
-      row.instrument !== 'BRTI' ||
+      !matchesObservedPriceSeries(row, 'coinbase-btc-usd', 'native-minutes', snapshot.provenance) ||
+      row.kind !== 'candle' ||
+      row.endAt !== row.eventAt ||
+      row.startAt !== row.endAt - gridMs ||
+      row.sourceId !== 'coinbase-btc-usd' ||
+      row.instrument !== 'BTC-USD' ||
       row.currency !== 'USD' ||
       row.provenance !== snapshot.provenance ||
-      row.repeatOfPreviousValue === true ||
       !Number.isSafeInteger(row.eventAt) ||
-      row.eventAt % 1000 ||
+      row.eventAt % gridMs ||
       !Number.isSafeInteger(row.receivedAt) ||
       !Number.isSafeInteger(row.availableAt) ||
       row.eventAt > row.receivedAt ||
@@ -93,21 +96,24 @@ export const indexSeconds = (snapshot) => {
       row.availableAt > snapshot.decisionAt
     )
       continue;
-    const price = Number(row.price);
+    const price = row.close;
     if (!Number.isFinite(price) || price <= 0) continue;
-    if (seconds.has(row.eventAt) && seconds.get(row.eventAt) !== price)
-      seconds.set(row.eventAt, null);
-    else seconds.set(row.eventAt, price);
+    if (closes.has(row.eventAt) && closes.get(row.eventAt) !== price) closes.set(row.eventAt, null);
+    else closes.set(row.eventAt, price);
   }
-  return seconds;
+  return closes;
 };
 
-export const priorPriceRange = (seconds, anchor) => {
-  if (!anchor || seconds.get(anchor.eventAt) !== anchor.price) return null;
+export const priorPriceRange = (closes, anchor) => {
+  if (!anchor || closes.get(anchor.eventAt) !== anchor.price) return null;
   let low = Infinity,
     high = -Infinity;
-  for (let at = anchor.eventAt - (momentumSeconds - 1) * 1000; at <= anchor.eventAt; at += 1000) {
-    const price = seconds.get(at);
+  for (
+    let at = anchor.eventAt - momentumSeconds * 1000 + gridMs;
+    at <= anchor.eventAt;
+    at += gridMs
+  ) {
+    const price = closes.get(at);
     if (!Number.isFinite(price)) return null;
     low = Math.min(low, price);
     high = Math.max(high, price);
@@ -118,13 +124,18 @@ export const priorPriceRange = (seconds, anchor) => {
 // Finalize the path at the first frozen grid tick at or after the endpoint's revision cutoff.
 export const breakoutVintage = (decisionAt, horizonSeconds) =>
   decisionAt + Math.ceil((horizonSeconds * 1000) / gridMs) * gridMs + labelWaitMs;
-export const labelRangeBreak = (row, seconds) => {
+export const labelRangeBreak = (row, closes) => {
+  if ((row.horizonSeconds * 1000) % gridMs) return { reason: 'below_native_resolution' };
   if (!row.priorRange) return { reason: 'prior_window_unavailable' };
   const { low, high } = row.priorRange;
   let direction = 0,
     firstAt = null;
-  for (let at = row.anchorAt + 1000; at <= row.decisionAt + row.horizonSeconds * 1000; at += 1000) {
-    const price = seconds.get(at);
+  for (
+    let at = row.anchorAt + gridMs;
+    at <= row.decisionAt + row.horizonSeconds * 1000;
+    at += gridMs
+  ) {
+    const price = closes.get(at);
     if (!Number.isFinite(price)) return { reason: 'future_window_incomplete' };
     const side = price > high ? 1 : price < low ? -1 : 0;
     if (side && at <= row.decisionAt) return { reason: 'crossing_already_occurred_at_issue' };
@@ -243,7 +254,6 @@ export const summarizeChartEvaluation = (rows, gridStart) => {
     scheduled: rows.length,
     issued: rows.filter((row) => row.status === 'issued').length,
     status: counts(rows.map((row) => row.status)),
-    spotStatus: counts(rows.map((row) => row.spotStatus)),
     direction: counts(rows.filter((row) => row.status === 'issued').map((row) => row.outlook)),
     exclusions: counts(rows.flatMap((row) => (row.paired ? [] : [row.exclusion]))),
     chartsWithEndpoints: rows.filter((row) => row.chart !== null && row.realized !== null).length,

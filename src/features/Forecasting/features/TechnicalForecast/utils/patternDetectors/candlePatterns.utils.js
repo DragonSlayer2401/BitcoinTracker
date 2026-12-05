@@ -1,5 +1,6 @@
 // @ts-check
 import { getBarTrueRange } from '../structureZones.utils.js';
+import { eventMatchesZoneRole, isDirectionalZone } from '../zonePrediction.utils.js';
 
 const measureCandle = (bar) => {
   const range = bar.high - bar.low;
@@ -148,20 +149,24 @@ const getEventBias = (event) => {
   if (['breakdown', 'failed-breakout'].includes(event.type)) return 'bearish';
   if (['rejection', 'repeated-rejection', 'candidate-liquidity-sweep'].includes(event.type))
     return event.side === 'support' ? 'bullish' : 'bearish';
-  if (event.type === 'retest') return event.side === 'resistance' ? 'bullish' : 'bearish';
+  if (event.type === 'retest' || event.type === 'acceptance')
+    return event.side === 'resistance' ? 'bullish' : 'bearish';
   return 'neutral';
 };
 
-// Seeded zone boundaries stay fixed even after a break. Report signed distance
-// to the nearest previously observable band of each side. Only dated interactions
-// can corroborate a rejection; proximity by itself has no directional weight.
+// Distance describes the current location. Only dated interactions can corroborate a rejection.
 const getZoneLocation = (zones, first, latest) => {
   const distances = {};
   const zoneIds = [];
   for (const side of ['support', 'resistance']) {
     let nearest = null;
     for (const zone of zones) {
-      if (zone.side !== side || zone.firstObservableAt > first.startAt) continue;
+      if (
+        !isDirectionalZone(zone) ||
+        zone.currentRole !== side ||
+        zone.firstObservableAt > first.startAt
+      )
+        continue;
       const distance = latest.close - Math.min(zone.upper, Math.max(zone.lower, latest.close));
       if (!nearest || Math.abs(distance) < Math.abs(nearest.distance)) nearest = { zone, distance };
     }
@@ -248,7 +253,11 @@ export const detectCandlePatterns = ({ bars, frame }) => {
       (event) =>
         event.barStartAt >= first.startAt &&
         event.barEndAt <= latest.endAt &&
-        event.observedAt <= latest.availableAt,
+        event.observedAt <= latest.availableAt &&
+        eventMatchesZoneRole(
+          event,
+          frame.levels.zones.find((zone) => zone.id === event.zoneId),
+        ),
     );
     const shapes =
       count === 1

@@ -119,27 +119,29 @@ it('issues an upward target when the final minute rejects support', () => {
     106.4, 107, 105.8, 107, 107.8, 108, 109.4, 109.9, 109.9, 109.6, 111.1, 111.1, 111.8, 112, 110.7,
     109.7,
   ];
-  const { observed, without } = compareForecasts(
-    closes.map((price) => candleAt(price * 600, 60)),
-    60,
-    ({ frame, ...input }) => ({
-      ...input,
-      frame: {
-        ...frame,
-        levels: {
-          ...frame.levels,
-          zoneEvents: frame.levels.zoneEvents.filter(
-            (event) =>
-              !(
-                event.barEndAt === frame.endAt &&
-                event.type === 'rejection' &&
-                event.side === 'support'
-              ),
-          ),
-        },
+  const shapes = closes.map((price) => candleAt(price * 600, 60));
+  const touchRows = minuteCandles(shapes);
+  analyzeChartHypothesis.mockImplementation(actualHypothesis);
+  const touchOnly = atHorizon(observeAt(touchRows, [touchRows.at(-1).receivedAt])[0], 60);
+  expect(touchOnly.outlook).toBe('uncertain');
+  shapes[shapes.length - 1] = [109.8, 110.2, 109.45, 109.85].map((price) => price * 600);
+  const { observed, without } = compareForecasts(shapes, 60, ({ frame, ...input }) => ({
+    ...input,
+    frame: {
+      ...frame,
+      levels: {
+        ...frame.levels,
+        zoneEvents: frame.levels.zoneEvents.filter(
+          (event) =>
+            !(
+              event.barEndAt === frame.endAt &&
+              event.type === 'rejection' &&
+              event.side === 'support'
+            ),
+        ),
       },
-    }),
-  );
+    },
+  }));
   expect(observed).toMatchObject({ status: 'issued', outlook: 'bullish', hypothesis: 'rejection' });
   expect(observed.supportingEvidence).toContainEqual(
     expect.stringMatching(/rejection at the issued support zone/),

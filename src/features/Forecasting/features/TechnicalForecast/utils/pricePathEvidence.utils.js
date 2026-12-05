@@ -1,3 +1,16 @@
+import {
+  isCoinbaseMinuteSeries,
+  matchesMarketIdentity,
+} from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
+import {
+  getZoneReaction,
+  hasRejectionZone,
+  isDirectionalZone,
+  isNearContestedZone,
+  zoneDistance,
+  zoneRelevance,
+} from './zonePrediction.utils.js';
+
 // Select one working timeframe for the whole path. Slower frames can supply levels
 // and a contrary trend. All clocks are checked at issuance before reading a value.
 const positive = (value) => Number.isFinite(value) && value > 0;
@@ -13,6 +26,7 @@ const availableFrame = (frame, series, cutoff) => {
   const width = frame.intervalSeconds * 1000;
   const end = Math.floor(cutoff / width) * width;
   return (
+    matchesMarketIdentity(frame, 'coinbase-btc-usd') &&
     sameSeries(frame, series) &&
     frame.status === 'observed' &&
     timeBy(frame.availableAt, cutoff) &&
@@ -25,6 +39,17 @@ const availableFrame = (frame, series, cutoff) => {
   );
 };
 
+const availableZone = (zone, parent, structure, cutoff) =>
+  sameSeries(zone.source, parent) &&
+  zone.source.provenance === structure.provenance &&
+  zone.source.intervalSeconds === parent.intervalSeconds &&
+  timeBy(zone.versionIssuedAt, structure.decisionAt) &&
+  timeBy(zone.latestObservationAt, structure.decisionAt) &&
+  zone.expiresAt > cutoff &&
+  positive(zone.lower) &&
+  positive(zone.upper) &&
+  zone.upper >= zone.lower;
+
 const readBoundaries = (frames, frame, observedRange, anchor, structure, cutoff) => {
   const sides = ['support', 'resistance'];
   return sides.map((role) => {
@@ -34,33 +59,35 @@ const readBoundaries = (frames, frame, observedRange, anchor, structure, cutoff)
       if (parent.intervalSeconds < frame.intervalSeconds) continue;
       for (const zone of parent.levels.zones) {
         if (
+          !isDirectionalZone(zone) ||
           zone.currentRole !== role ||
-          !sameSeries(zone.source, parent) ||
-          zone.source.provenance !== structure.provenance ||
-          zone.source.intervalSeconds !== parent.intervalSeconds ||
-          !timeBy(zone.versionIssuedAt, structure.decisionAt) ||
-          !timeBy(zone.latestObservationAt, structure.decisionAt) ||
-          zone.expiresAt <= cutoff ||
-          !positive(zone.lower) ||
-          !positive(zone.upper) ||
-          zone.upper <= zone.lower ||
+          !availableZone(zone, parent, structure, cutoff) ||
+          zone.upper === zone.lower ||
           (isSupport ? zone.lower > anchor : zone.upper < anchor)
         )
           continue;
-        const distance = Math.max(0, isSupport ? anchor - zone.upper : zone.lower - anchor);
-        candidates.push({ distance, zone, parent });
+        const distance = zoneDistance(zone, anchor);
+        const relevance = zoneRelevance(zone, anchor);
+        candidates.push({ distance, relevance, zone, parent });
       }
     }
     candidates.sort(
       (left, right) =>
-        left.distance - right.distance ||
-        right.zone.touchCount - left.zone.touchCount ||
+        left.distance / (1 + left.relevance) - right.distance / (1 + right.relevance) ||
+        right.relevance - left.relevance ||
         left.parent.intervalSeconds - right.parent.intervalSeconds ||
         (left.zone.id < right.zone.id ? -1 : left.zone.id > right.zone.id ? 1 : 0),
     );
     const match = candidates[0];
     if (match) {
-      const { zone, parent } = match;
+      const { zone, parent, relevance, distance } = match;
+      const reaction = getZoneReaction(
+        zone,
+        parent.levels.zoneEvents,
+        parent.endAt,
+        anchor,
+        structure.decisionAt,
+      );
       return {
         id: zone.id,
         version: zone.entityVersion,
@@ -72,7 +99,12 @@ const readBoundaries = (frames, frame, observedRange, anchor, structure, cutoff)
         availableAt: zone.versionIssuedAt,
         atr: zone.atr,
         strength: zone.strength.assessment,
-        distinctTests: zone.touchCount,
+        strengthScore: zone.strength.score,
+        confirmationStatus: zone.confirmationStatus,
+        distinctTests: zone.strength.independentTouches,
+        distance,
+        relevance,
+        reaction: reaction?.event.type ?? null,
         typicalRejectionAtr: zone.strength.typicalRejectionAtr,
         typicalTestSpacingMs: zone.strength.typicalTestSpacingMs,
         alignedHigherLevels: parent.levels.zoneConfluence
@@ -122,6 +154,7 @@ const readFormation = (frame, cutoff, structure, anchor) => {
   const actionable = frame.formations.filter(
     (pattern) =>
       ['formed', 'confirmed'].includes(pattern.state) &&
+      hasRejectionZone(pattern, frame.levels) &&
       sameSeries(pattern.source, frame) &&
       pattern.source.provenance === structure.provenance &&
       pattern.intervalSeconds === frame.intervalSeconds &&
@@ -186,18 +219,17 @@ export const getPricePathEvidence = (issue, structure) => {
   const anchor = issue.anchor;
   if (
     !anchor ||
+    !matchesMarketIdentity(anchor, 'coinbase-btc-usd') ||
     !positive(anchor.price) ||
     !timeBy(anchor.availableAt, cutoff) ||
     !timeBy(anchor.eventAt, anchor.availableAt)
   )
     return { reason: 'missing_price_anchor' };
-  const anchorWidth = issue.series?.construction === 'native-minutes' ? 60_000 : 1000;
-  const expectedAnchor = Math.floor(cutoff / anchorWidth) * anchorWidth;
+  if (!isCoinbaseMinuteSeries(issue.series)) return { reason: 'invalid_price_issue' };
+  const expectedAnchor = Math.floor(cutoff / 60_000) * 60_000;
   const isCurrentAnchor =
-    anchorWidth === 1000
-      ? cutoff - anchor.eventAt <= 5000
-      : anchor.eventAt === expectedAnchor ||
-        (anchor.eventAt === expectedAnchor - anchorWidth && cutoff - expectedAnchor < 5000);
+    anchor.eventAt === expectedAnchor ||
+    (anchor.eventAt === expectedAnchor - 60_000 && cutoff - expectedAnchor < 5000);
   if (!isCurrentAnchor) return { reason: 'stale_price_anchor' };
   if (
     structure?.schemaVersion !== 'technical-structure-v1' ||
@@ -257,6 +289,15 @@ export const getPricePathEvidence = (issue, structure) => {
     reason: positive(scale) ? null : 'unavailable_movement_scale',
     observedRange,
     boundaries,
+    contestedLevelNearby: frames.some(
+      (entry) =>
+        entry.intervalSeconds >= frame.intervalSeconds &&
+        entry.levels.zones.some(
+          (zone) =>
+            isNearContestedZone(zone, anchor.price) &&
+            availableZone(zone, entry, structure, cutoff),
+        ),
+    ),
     formation,
     frameIntervalSeconds: frame.intervalSeconds,
     resolutionMs: frames[0].intervalSeconds * 1000,

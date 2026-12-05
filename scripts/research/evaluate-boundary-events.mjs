@@ -3,7 +3,6 @@ import { parseArgs } from 'node:util';
 import { createDistinctBoundaryEvaluation } from '../../src/features/ForecastResearch/features/EventDatasets/utils/distinctBoundaryEvaluation.utils.js';
 import { readMarketManifest, visitMarketSnapshots } from './frozenMarketPanel.mjs';
 import { createChartForecastTracker } from '../../src/features/Forecasting/features/TechnicalForecast/utils/chartForecast.utils.js';
-import { createTechnicalStructureTracker } from '../../src/features/Forecasting/features/TechnicalForecast/utils/technicalStructure.utils.js';
 import { createPricePathForecast } from '../../src/features/Forecasting/features/TechnicalForecast/utils/pricePaths.utils.js';
 import {
   evaluatePricePathEvents,
@@ -28,8 +27,7 @@ const { gridMs, labelWaitMs, sourceId } = manifest.configuration.direction;
 assert.equal(manifest.configuration.provenance, 'original-recording');
 assert.equal(gridMs, minute);
 assert(Number.isSafeInteger(labelWaitMs) && labelWaitMs >= 0 && labelWaitMs % gridMs === 0);
-const prices = createChartForecastTracker(),
-  structures = createTechnicalStructureTracker();
+const prices = createChartForecastTracker();
 const pending = new Map(),
   distinct = new Set();
 const metric = () => ({
@@ -75,8 +73,7 @@ const score = (entry, truth, forecast, flat) => {
 await visitMarketSnapshots(directory, manifest, (snapshot) => {
   report.snapshots++;
   const issue = prices.observe({ sourceId, snapshot });
-  const observedPrices = prices.getObservedPrices();
-  const structure = structures.observe(observedPrices);
+  const structure = prices.getStructure();
   const waiting = pending.get(snapshot.decisionAt);
   if (waiting) {
     const { forecast, primary, flat } = waiting;

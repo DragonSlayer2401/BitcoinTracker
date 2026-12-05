@@ -62,15 +62,6 @@ export const roundDecimalUnits = (value, scale, mode) => {
   return roundRationalUnits(units, 10n ** BigInt(sourceScale - scale), mode);
 };
 
-export const getPriceQuantityMoneyUnits = (priceUnits, quantityUnits) => {
-  const price = parseIntegerUnits(priceUnits);
-  const quantity = parseIntegerUnits(quantityUnits);
-  // 10^-4 USD/contract × 10^-2 contracts = 10^-6 USD.
-  return price === null || quantity === null || price < 0n || quantity < 0n
-    ? null
-    : (price * quantity).toString();
-};
-
 const readPriceRanges = (ranges) => {
   if (!Array.isArray(ranges) || ranges.length === 0 || ranges.length > 100) return null;
   const parsed = [];
@@ -108,38 +99,4 @@ export const isOnPriceGrid = (priceUnits, ranges) => {
       ({ start, end, step }) => price >= start && price <= end && (price - start) % step === 0n,
     ),
   );
-};
-
-/** The returned price is an actual point in metadata, never a guessed global tick. */
-export const snapPriceToGrid = (priceUnits, ranges, direction) => {
-  const price = parseIntegerUnits(priceUnits);
-  const parsed = readPriceRanges(ranges);
-  if (price === null || !parsed || !['up', 'down'].includes(direction)) return null;
-  let selected = null;
-  for (const { start, end, step } of parsed) {
-    if ((direction === 'up' && price > end) || (direction === 'down' && price < start)) continue;
-    const bounded = price < start ? start : price > end ? end : price;
-    const offset = bounded - start;
-    const remainder = offset % step;
-    const candidate =
-      start + (offset / step + (direction === 'up' && remainder > 0n ? 1n : 0n)) * step;
-    if (candidate < start || candidate > end) continue;
-    if (selected === null || (direction === 'up' ? candidate < selected : candidate > selected))
-      selected = candidate;
-  }
-  return selected?.toString() ?? null;
-};
-
-export const getPriceGridPoints = (ranges, { minimum = '1', maximum = '9999' } = {}) => {
-  const parsed = readPriceRanges(ranges);
-  const lower = parseIntegerUnits(minimum);
-  const upper = parseIntegerUnits(maximum);
-  if (!parsed || lower === null || upper === null || lower > upper) return [];
-  const prices = new Set();
-  for (const { start, end, step } of parsed) {
-    for (let price = start; price <= end; price += step) {
-      if (price >= lower && price <= upper) prices.add(price.toString());
-    }
-  }
-  return [...prices].sort((first, second) => (BigInt(first) < BigInt(second) ? -1 : 1));
 };

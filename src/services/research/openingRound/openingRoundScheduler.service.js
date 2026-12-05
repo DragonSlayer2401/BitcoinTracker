@@ -5,34 +5,73 @@ import {
 } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import { openingPrefetchMs } from './openingRoundInputs.service';
 import { needsRoundReference } from './openingRoundObserver.service';
-import { prepareScheduledOpening, captureScheduledOpening } from './openingRound.service';
+import {
+  prepareScheduledOpening,
+  captureScheduledOpening,
+  drainScheduledOpeningFeeds,
+} from './openingRound.service';
+import {
+  checkScheduledRoundSettlement,
+  observeScheduledRound,
+} from '../roundMonitoring/roundMonitoring.service';
+import {
+  checkForecastJournalPrices,
+  recordScheduledReviews,
+} from '../forecastJournal/forecastJournalRecording.service';
+import { startRoundPressureCapture } from '@/services/coinbase/roundPressure.service';
+import { startOwnedRoundRecorder } from './openingRoundOwnership.service';
+import { refreshCoinbaseRecoveryHistory } from '@/services/coinbase/coinbaseRecoveryHistory.service';
 
 export const startOpeningRoundScheduler = ({
   prepare = prepareScheduledOpening,
   capture = captureScheduledOpening,
+  settle = checkScheduledRoundSettlement,
+  checkPrices = checkForecastJournalPrices,
+  monitor = observeScheduledRound,
+  review = recordScheduledReviews,
+  startPressure = startRoundPressureCapture,
+  drainFeeds = drainScheduledOpeningFeeds,
   now = Date.now,
   schedule = setTimeout,
   cancel = clearTimeout,
   report = console.error,
 } = {}) => {
   const pending = new Map();
+  const background = new Set();
+  const stopPressure = startPressure();
+  const runInBackground = (work) => {
+    const job = Promise.resolve()
+      .then(work)
+      .catch(() => {})
+      .finally(() => background.delete(job));
+    background.add(job);
+  };
+  let lastMonitorAt = null;
   let completedRound = null;
   let predictedRound = null;
-  let reportedRound = null;
+  let historyRound = null;
+  const reportedRounds = new Map();
   let timer;
   const run = (phase, round, work) => {
-    if (pending.get(phase) === round.key) return;
-    pending.set(phase, round.key);
-    Promise.resolve()
+    const key = phase + '/' + round.key;
+    if (pending.has(key)) return;
+    const job = Promise.resolve()
       .then(work)
       .catch(() => {
-        if (reportedRound === round.key) return;
-        reportedRound = round.key;
-        report('Opening prediction recording failed for ' + new Date(round.startsAt).toISOString());
+        const task =
+          {
+            settlement: 'Round settlement check',
+            prices: 'Journal price check',
+            history: 'Recovery history refresh',
+            monitor: 'Round monitoring',
+            review: 'Round learning review',
+          }[phase] ?? 'Opening prediction recording';
+        if (reportedRounds.get(task) === round.key) return;
+        reportedRounds.set(task, round.key);
+        report(task + ' failed at ' + new Date(now()).toISOString());
       })
-      .finally(() => {
-        if (pending.get(phase) === round.key) pending.delete(phase);
-      });
+      .finally(() => pending.delete(key));
+    pending.set(key, job);
   };
   const tick = () => {
     const at = now();
@@ -56,6 +95,22 @@ export const startOpeningRoundScheduler = ({
         )
           completedRound = round.key;
       });
+    if (lastMonitorAt == null || at - lastMonitorAt >= 10_000) {
+      lastMonitorAt = at;
+      run('monitor', round, () => monitor(runInBackground));
+    }
+    // Verify past outcomes even with the dashboard closed. The monitor shares its
+    // rate limit and in-flight lookup with web heartbeats.
+    if (!nearOpen) {
+      run('settlement', round, settle);
+      run('prices', round, checkPrices);
+      run('review', round, review);
+      // Keep the shared cache ready for a first visit while the recorder is running.
+      if (historyRound !== round.key) {
+        historyRound = round.key;
+        run('history', round, () => refreshCoinbaseRecoveryHistory(12));
+      }
+    }
     const interval = nearOpen ? 1000 : 10_000;
     const delay = interval - (at % interval);
     timer = schedule(
@@ -65,7 +120,13 @@ export const startOpeningRoundScheduler = ({
     timer.unref?.();
   };
   tick();
-  return () => cancel(timer);
+  return async () => {
+    cancel(timer);
+    await stopPressure?.();
+    await Promise.allSettled(pending.values());
+    while (background.size) await Promise.allSettled(background);
+    await drainFeeds();
+  };
 };
 
 export const startLocalOpeningRecorder = () => {
@@ -79,13 +140,29 @@ export const startLocalOpeningRecorder = () => {
     return;
   // Next can load this hook more than once during local development.
   const key = Symbol.for('bitcointracker.openingRoundScheduler');
-  if (typeof globalThis[key] === 'function') {
-    globalThis[key]();
-    delete globalThis[key];
-  }
-  if (process[key]?.protocol === 'next-round-v2') return;
-  // A running dev worker may still own the earlier at-open timer after a hot reload.
-  process[key]?.();
-  const stop = startOpeningRoundScheduler();
-  process[key] = Object.assign(stop, { protocol: 'next-round-v2' });
+  // A long-running dev server can own the timer even while the standalone recorder is open.
+  const protocol = 'owned-round-recorder-coinbase-v1';
+  if (process[key]?.protocol === protocol) return;
+  const previous = new Set(
+    [globalThis[key], process[key]].filter((stop) => typeof stop === 'function'),
+  );
+  delete globalThis[key];
+  let stopped = false;
+  let stopOwner;
+  // Older versions could still be draining in-flight writes when Next hot reloads.
+  const ready = Promise.allSettled([...previous].map(async (stop) => stop()))
+    .then(() => {
+      if (!stopped) stopOwner = startOwnedRoundRecorder({ start: startOpeningRoundScheduler });
+    })
+    .catch(() => {
+      console.error(
+        'The local round recorder could not start. Check the research database configuration.',
+      );
+    });
+  const stop = async () => {
+    stopped = true;
+    await ready;
+    await stopOwner?.();
+  };
+  process[key] = Object.assign(stop, { protocol });
 };

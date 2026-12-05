@@ -1,11 +1,9 @@
 import { useMemo } from 'react';
-import {
-  useGetKalshiChartBenchmarkQuery,
-  useGetKalshiMarketsQuery,
-} from '@/services/kalshi/kalshi.api';
+import { useGetKalshiMarketsQuery } from '@/services/kalshi/kalshi.api';
 import useCoinbaseMarketData from '../features/MarketFeeds/hooks/useCoinbaseMarketData';
 import { useStructureHistory } from '@/services/marketStructureHistory/marketStructureHistory.api';
-import { getBenchmarkChartData } from '../utils/benchmarkChart.utils';
+import { getCoinbaseChartData } from '../features/PriceChart/utils/coinbaseChart.utils';
+import { selectDashboardPrice } from '../utils/dashboardPrice.utils';
 
 const EMPTY_MARKETS = [];
 
@@ -23,37 +21,39 @@ const useMarketData = ({ now, preferredTicker }) => {
     currentMarket ??
     kalshiMarkets.find((market) => market.expiresAt > now) ??
     null;
-  const benchmarkQuery = useGetKalshiChartBenchmarkQuery(undefined, {
-    pollingInterval: 2000,
-    refetchOnFocus: true,
-    refetchOnReconnect: true,
-  });
-  const benchmark = benchmarkQuery.data?.benchmark;
-  const benchmarkData = useMemo(() => getBenchmarkChartData(benchmark, now), [benchmark, now]);
+  const evaluatedAt = now > 0 ? Math.max(now, Date.now()) : now;
   const coinbase = useCoinbaseMarketData(now);
   const spotHistory = useStructureHistory('coinbase-btc-usd');
-  const indexHistory = useStructureHistory(
-    'cf-brti',
-    ['live', 'stale'].includes(benchmark?.status),
-  );
   const structureHistory = useMemo(
     () => ({
       'coinbase-btc-usd': spotHistory.currentData && {
         ...spotHistory.currentData,
         availableAt: spotHistory.fulfilledTimeStamp,
       },
-      'cf-brti': indexHistory.currentData && {
-        ...indexHistory.currentData,
-        availableAt: indexHistory.fulfilledTimeStamp,
-      },
     }),
+    [spotHistory.currentData, spotHistory.fulfilledTimeStamp],
+  );
+  const coinbaseData = useMemo(
+    () =>
+      getCoinbaseChartData({
+        ...coinbase,
+        now: evaluatedAt,
+        isQuoteFresh: coinbase.isQuoteFresh && !coinbase.hasQuoteError,
+        history: structureHistory['coinbase-btc-usd'],
+      }),
     [
-      spotHistory.currentData,
-      spotHistory.fulfilledTimeStamp,
-      indexHistory.currentData,
-      indexHistory.fulfilledTimeStamp,
+      coinbase.candles,
+      coinbase.ticker,
+      coinbase.tickerSource,
+      coinbase.tickerAvailableAt,
+      coinbase.candlesAvailableAt,
+      coinbase.isQuoteFresh,
+      coinbase.hasQuoteError,
+      structureHistory,
+      evaluatedAt,
     ],
   );
+  const dashboardPrice = selectDashboardPrice(coinbaseData);
 
   return {
     ...coinbase,
@@ -63,12 +63,9 @@ const useMarketData = ({ now, preferredTicker }) => {
     selectedMarket,
     hasContractError: marketsQuery.isError,
     marketAvailableAt: marketsQuery.fulfilledTimeStamp,
-    presentationBenchmark: benchmarkQuery.currentData?.benchmark,
-    chartReferenceBatch: benchmarkQuery.currentData?.chartReferenceBatch,
-    benchmarkAvailableAt: benchmarkQuery.fulfilledTimeStamp,
-    hasBenchmarkError: benchmarkQuery.isError,
-    benchmark,
-    benchmarkData,
+    coinbaseData,
+    dashboardPrice,
+    evaluatedAt,
   };
 };
 

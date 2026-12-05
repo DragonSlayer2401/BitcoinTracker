@@ -1,37 +1,42 @@
 import { getKalshiOutcome } from '@/features/MarketData/utils/kalshi/contract.utils';
 import {
-  createOpeningTechnical,
-  createOpeningDecision,
+  createOpeningReference,
   getOpeningRound,
 } from '../../../RoundForecast/utils/roundOpening.utils';
 import {
   observe,
-  indexFeeds,
+  coinbaseFeeds,
   marketStart,
   marketAt,
 } from '../../../RoundForecast/__tests__/helpers/openingFixtures';
+import {
+  createNextRoundTechnical,
+  createNextRoundDecision,
+} from '../../../RoundForecast/utils/nextRoundTrend.utils';
 import { getForecastAnnotations } from '../../utils/forecastAnnotations.utils';
 import { getRoundAnnotations } from '../../utils/roundAnnotations.utils';
 import { buildChartAnnotationSet } from '../../utils/chartAnnotationContract.utils';
 
 const round = getOpeningRound(marketStart);
-const { sample, structure } = observe(indexFeeds(marketStart, 50000, -0.02));
+const cutoff = marketStart - 60_000;
+const { sample, structure, observedPrices } = observe(coinbaseFeeds(cutoff, 50000, -1), cutoff);
 const issue = sample.issue;
-const technical = createOpeningTechnical(round, sample, structure);
+const technical = createNextRoundTechnical(round, sample, structure, observedPrices);
 const pricePaths = technical.pricePaths;
-const technicalIssuedAt = marketStart + 200;
+const technicalIssuedAt = cutoff + 200;
 const market = marketAt(marketStart + 3000, 50100);
-const decision = createOpeningDecision(
-  round,
-  technical,
-  market,
-  market.receivedAt,
-  marketStart + 4500,
-);
+const referenceAt = marketStart + 4500;
+const decision = {
+  ...createNextRoundDecision(round, technical, technicalIssuedAt),
+  reference: {
+    ...createOpeningReference(round, market, market.receivedAt, referenceAt),
+    recordedAt: referenceAt,
+  },
+};
 const opening = { round, technical, technicalIssuedAt, decision };
 const context = { series: issue.series, provenance: issue.provenance };
 const readPrice = (overrides = {}) =>
-  getForecastAnnotations({ ...context, asOf: marketStart, issue, pricePaths, ...overrides });
+  getForecastAnnotations({ ...context, asOf: cutoff, issue, pricePaths, ...overrides });
 const rowsAt = (asOf, assessments = [], overrides = {}) => {
   const groups = {
     round: getRoundAnnotations({ ...context, opening, assessments, asOf, ...overrides }),
@@ -63,15 +68,15 @@ it('reproduces each issued scenario knot and both types of range from the actual
     if (path.objectiveElapsedMs === null) expect(objective.geometry.type).toBe('line');
     else
       expect(objective.geometry.points).toEqual([
-        { time: marketStart + path.objectiveElapsedMs, price: path.objective },
+        { time: cutoff + path.objectiveElapsedMs, price: path.objective },
       ]);
     if (path.invalidation != null)
       expect(
         rows.find((row) => row.kind === 'invalidation-boundary' && row.entityId === path.id)
           .geometry.points,
       ).toEqual([
-        { time: marketStart, price: path.invalidation },
-        { time: marketStart + pricePaths.durationMs, price: path.invalidation },
+        { time: cutoff, price: path.invalidation },
+        { time: cutoff + pricePaths.durationMs, price: path.invalidation },
       ]);
   }
   for (const field of ['range', 'terminalRange']) {
@@ -80,7 +85,7 @@ it('reproduces each issued scenario knot and both types of range from the actual
       pricePaths.horizons
         .filter((h) => h[field])
         .map((h) => ({
-          time: marketStart + h.elapsedMs,
+          time: cutoff + h.elapsedMs,
           lower: h[field].lower,
           upper: h[field].upper,
         })),
@@ -92,14 +97,14 @@ it('reproduces each issued scenario knot and both types of range from the actual
     expect.objectContaining({
       geometry: {
         type: 'point',
-        points: [{ time: marketStart + h.horizonSeconds * 1000, price: h.expectedPrice }],
+        points: [{ time: cutoff + h.horizonSeconds * 1000, price: h.expectedPrice }],
       },
     }),
   );
 });
 
 it('excludes forecasts before receipt and mismatched sources, issue anchors and recording identities', () => {
-  expect(readPrice({ asOf: marketStart - 1 })).toEqual([]);
+  expect(readPrice({ asOf: cutoff - 1 })).toEqual([]);
   expect(readPrice({ provenance: 'synthetic-fixture' })).toEqual([]);
   expect(readPrice({ series: { ...issue.series, construction: 'other' } })).toEqual([]);
   const taped = { ...issue.series, recordingId: 'another-tape' };
@@ -111,7 +116,7 @@ it('excludes forecasts before receipt and mismatched sources, issue anchors and 
       readPrice({
         pricePaths: {
           ...pricePaths,
-          anchor: { ...pricePaths.anchor, availableAt: marketStart - 1 },
+          anchor: { ...pricePaths.anchor, availableAt: cutoff - 1 },
         },
       }),
       'forecast-path',
@@ -124,13 +129,13 @@ it('excludes forecasts before receipt and mismatched sources, issue anchors and 
   expect(abstention).toEqual([]);
 });
 
-it('makes frozen paths available when the original is saved and pins a delayed side to its exact issuance', () => {
+it('makes frozen paths available when the original is saved and pins the call and its later Kalshi target to their own receipts', () => {
   expect(rowsAt(technicalIssuedAt - 1)).toEqual([]);
   const first = rowsAt(technicalIssuedAt);
   expect(ofKind(first, 'forecast-path')).toHaveLength(pricePaths.paths.length);
   expect(first.every((entry) => entry.availableAt === technicalIssuedAt)).toBe(true);
-  expect(ofKind(first, 'round-opening')).toEqual([]);
-  const later = rowsAt(decision.issuedAt);
+  expect(ofKind(first, 'contract-target')).toEqual([]);
+  const later = rowsAt(referenceAt);
   expect(ofKind(later, 'forecast-path')).toEqual(ofKind(first, 'forecast-path'));
   expect(ofKind(later, 'round-opening')[0]).toMatchObject({
     state: 'issued',
@@ -139,7 +144,7 @@ it('makes frozen paths available when the original is saved and pins a delayed s
     availableAt: decision.issuedAt,
   });
   expect(ofKind(later, 'contract-target')[0].geometry.points).toEqual([
-    { time: decision.issuedAt, price: market.target },
+    { time: referenceAt, price: market.target },
   ]);
 });
 
@@ -154,11 +159,10 @@ const assessmentAt = (observedAt, status = 'viable', previousStatus = null) => {
     observedAt,
     issuedAt: observedAt + 5,
     outcome: null,
-    positions: [],
     thesis: {
       schemaVersion: 'round-thesis-v1',
       roundKey: round.key,
-      technicalDecisionAt: marketStart,
+      technicalDecisionAt: cutoff,
       openingDecisionAt: decision.issuedAt,
       sourceId: issue.series.sourceId,
       observedAt,
@@ -172,31 +176,44 @@ const assessmentAt = (observedAt, status = 'viable', previousStatus = null) => {
     },
   };
 };
-const simulated = (row, overrides = {}) => ({
-  schemaVersion: 'round-position-v1',
-  basis: 'simulated',
-  account: 'advisor',
-  positionId: 'example-position',
-  holdingStatus: 'held',
-  recommendationId: row.id + '/recommendation/0',
-  observedAt: row.observedAt,
-  side: decision.side,
-  action: 'HOLD DOWN',
-  evidenceStatus: 'available',
-  fillId: 'entry',
-  fillAt: decision.issuedAt + 500,
-  entryQuantity: 2,
-  ...overrides,
+
+it('marks the change in settlement risk even when the original chart has already been invalidated', () => {
+  const first = assessmentAt(marketStart + 8000, 'invalidated');
+  const second = assessmentAt(marketStart + 10_000, 'invalidated', 'invalidated');
+  const third = assessmentAt(marketStart + 12_000, 'deteriorating', 'invalidated');
+  for (const assessment of [first, second, third]) {
+    assessment.thesis.settlementRisk = {
+      version: 'coinbase-minute-close-risk-v1',
+      sourceId: 'coinbase-btc-usd',
+      sampleCount: 50,
+      side: decision.side,
+      status: 'available',
+      reason: 'comparable_coinbase_closes',
+      adverseProbability: 0.9,
+      adverseProbabilityLowerBound: 0.8,
+    };
+  }
+  first.thesis.settlementRisk.adverseProbabilityLowerBound = 0.01;
+  first.thesis.previousCallStatus = null;
+  second.thesis.previousCallStatus = 'supported';
+  third.thesis.previousCallStatus = 'confirmed-reversal';
+  const markers = ofKind(rowsAt(third.issuedAt, [first, second, third]), 'thesis-transition');
+  expect(markers.map((item) => [item.availableAt, item.label])).toEqual([
+    [first.issuedAt, 'Locked call · supported'],
+    [second.issuedAt, 'Locked call · confirmed reversal'],
+  ]);
 });
 
-it('preserves the opening through risk, a hypothetical recommendation, a recorded sale fill and settlement across pages', () => {
-  // The round store can contain a mix of ledger-backed rows and a later hypothetical recommendation.
+it('shows the original call, warnings and settlement across pages and ignores legacy position records', () => {
   const a = assessmentAt(marketStart + 8000);
-  a.positions = [simulated(a)];
   const b = assessmentAt(round.expiresAt - 800, 'invalidated', 'viable');
-  b.thesis.recovery.status = 'locked-loss';
   b.positions = [
-    simulated(b, {
+    {
+      schemaVersion: 'round-position-v1',
+      recommendationId: b.id + '/recommendation/0',
+      observedAt: b.observedAt,
+      side: decision.side,
+      evidenceStatus: 'available',
       basis: 'hypothetical',
       account: null,
       positionId: null,
@@ -206,16 +223,24 @@ it('preserves the opening through risk, a hypothetical recommendation, a recorde
       quantity: 1,
       reason: 'net_exit_exceeds_locked_payout_and_reserve',
       economics: {
+        version: 'round-position-economics-v1',
+        reason: null,
+        quantity: 1,
+        holdBasis: 'positive-remaining-price-bound',
+        fees: 0.02,
+        grossExitProceeds: 0.52,
+        slippagePerContract: 0.01,
+        fills: [{ price: 0.52, quantity: 1 }],
+        bookReceivedAt: b.observedAt,
+        feeCheckedAt: b.observedAt,
         netExitProceeds: 0.5,
         holdValue: 0,
         requiredAdvantage: 0.06,
         validUntil: b.issuedAt + 500,
       },
-    }),
+    },
   ];
   const c = assessmentAt(round.expiresAt - 150, 'invalidated', 'invalidated');
-  const exitAt = b.issuedAt + 240;
-  c.positions = [simulated(c, { action: 'EXITED', exitFillId: 'exit', exitFillAt: exitAt })];
   const d = assessmentAt(round.expiresAt + 1000, 'unavailable', null);
   const official = getKalshiOutcome(
     {
@@ -229,22 +254,13 @@ it('preserves the opening through risk, a hypothetical recommendation, a recorde
     d.observedAt,
   );
   d.outcome = official;
-  d.positions = [simulated(d, { action: 'EXITED', exitFillId: 'exit', exitFillAt: exitAt })];
+  d.thesis = null;
   const completed = rowsAt(d.issuedAt, [a, b, c, d]);
   expect(ofKind(completed, 'round-opening')).toEqual(
     ofKind(rowsAt(decision.issuedAt), 'round-opening'),
   );
   expect(ofKind(completed, 'thesis-transition')).toHaveLength(2);
-  const sale = ofKind(completed, 'exit-recommendation');
-  expect(sale).toHaveLength(1);
-  expect(sale[0]).toMatchObject({
-    availableAt: b.issuedAt,
-    geometry: { type: 'time-marker', points: [{ time: b.issuedAt }] },
-    evidence: { basis: 'hypothetical', quoteValidUntil: b.issuedAt + 500 },
-  });
-  expect(ofKind(completed, 'exit-fill')).toHaveLength(1);
-  expect(ofKind(completed, 'exit-fill')[0].geometry.points).toEqual([{ time: exitAt }]);
-  expect(ofKind(completed, 'entry-fill')).toHaveLength(1);
+  expect(ofKind(completed, 'exit-recommendation')).toEqual([]);
   expect(ofKind(completed, 'official-settlement')[0]).toMatchObject({
     availableAt: official.confirmedThrough,
     evidence: { settlementAverage: 51023.45 },
@@ -257,7 +273,7 @@ it('preserves the opening through risk, a hypothetical recommendation, a recorde
   expect([...combined.values()].sort((l, r) => l.id.localeCompare(r.id))).toEqual(
     [...completed].sort((l, r) => l.id.localeCompare(r.id)),
   );
-  expect(ofKind(rowsAt(b.issuedAt - 1, [a, b, c, d]), 'exit-recommendation')).toEqual([]);
+  expect(ofKind(rowsAt(b.issuedAt - 1, [a, b, c, d]), 'thesis-transition')).toHaveLength(1);
   expect(
     ofKind(
       rowsAt(d.issuedAt, [{ ...d, openingIssuedAt: technicalIssuedAt + 1 }]),

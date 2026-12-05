@@ -1,5 +1,15 @@
 import { assessChartConfirmation } from './chartConfirmation.utils.js';
+import { ZONE_PREDICTION } from '../zoneDetection.config.js';
 import { getProjectedLevels } from './patternLifecycle.utils.js';
+import {
+  getZoneReaction,
+  getPatternZone,
+  hasRejectionZone,
+  isDirectionalZone,
+  isZoneRejection,
+  isNearContestedZone,
+  zoneRelevance,
+} from './zonePrediction.utils.js';
 
 const stages = ['emerging', 'developing', 'formed', 'confirmed'];
 const directional = (side) => side === 'bullish' || side === 'bearish';
@@ -29,6 +39,7 @@ const selectPatterns = (formations, frame, cutoff) => {
     (item) =>
       item.intervalSeconds === frame.intervalSeconds &&
       sameChart(item.source, frame) &&
+      hasRejectionZone(item, frame.levels) &&
       stages.includes(item.state) &&
       item.geometryIssuedAt <= cutoff &&
       item.expiresAt > cutoff,
@@ -70,43 +81,33 @@ const selectPatterns = (formations, frame, cutoff) => {
   return { primary, rival };
 };
 
-const getZoneAction = (frame) => {
+const getPriceAction = (frame, price, decisionAt) => {
   const events = (frame.levels?.zoneEvents ?? []).filter((event) => event.barEndAt === frame.endAt);
-  for (const family of [
-    ['failed-breakout', 'failed-breakdown'],
-    ['breakout', 'breakdown'],
-    ['retest', 'repeated-rejection', 'rejection'],
-  ]) {
-    const relevant = events.filter((event) => family.includes(event.type));
-    if (relevant.length) {
-      const sides = new Set(
-        relevant.map(({ type, side }) => {
-          if (type === 'breakout' || type === 'failed-breakdown') return 'bullish';
-          if (type === 'breakdown' || type === 'failed-breakout') return 'bearish';
-          if (type === 'retest') return side === 'resistance' ? 'bullish' : 'bearish';
-          return side === 'support' ? 'bullish' : 'bearish';
-        }),
-      );
-      return { event: relevant[0], side: sides.size === 1 ? [...sides][0] : 'uncertain' };
-    }
-  }
-  return null;
-};
-
-const getPriceAction = (frame) => {
-  const zone = getZoneAction(frame);
+  const reactions = (frame.levels?.zones ?? [])
+    .map((zone) => getZoneReaction(zone, events, frame.endAt, price, decisionAt))
+    .filter(Boolean)
+    .sort((left, right) => right.weight - left.weight);
+  const strongest = reactions[0];
+  // Repeated events at one boundary and overlapping correlated levels cannot add votes.
+  const zone = strongest && {
+    ...strongest,
+    side: reactions.some((reaction) => reaction.side !== strongest.side)
+      ? 'uncertain'
+      : strongest.side,
+  };
   const swingBreak = frame.swings?.breaks.findLast(
     (event) => event.barIndex === frame.consecutiveBars - 1 && event.kind === 'change-of-character',
   );
-  if (!swingBreak || zone?.event.type.startsWith('failed-')) return zone;
+  if (!swingBreak || zone?.side === swingBreak.direction || zone?.event.type.startsWith('failed-'))
+    return zone;
   const event = {
     type: swingBreak.kind,
     side: 'swing',
-    lower: swingBreak.level,
-    upper: swingBreak.level,
   };
   return {
     event,
+    lower: swingBreak.level,
+    upper: swingBreak.level,
     side: zone && zone.side !== swingBreak.direction ? 'uncertain' : swingBreak.direction,
   };
 };
@@ -123,10 +124,8 @@ const collectLevels = (frames, anchor) => {
         resistance.push(boundary.price);
     }
     for (const zone of frame.levels?.zones ?? []) {
-      const broken = zone.status === 'broken';
-      if (broken && !zone.retestCount) continue;
-      if (zone.status !== 'active' && !broken) continue;
-      const floor = broken ? zone.side === 'resistance' : zone.side === 'support';
+      if (!isDirectionalZone(zone)) continue;
+      const floor = zone.currentRole === 'support';
       if (floor && zone.lower <= anchor)
         support.push(zone.upper <= anchor ? zone.upper : zone.lower);
       if (!floor && zone.upper >= anchor)
@@ -217,8 +216,11 @@ export const analyzeChartHypothesis = ({
   const parentLevels = collectLevels(parentFrames, anchorPrice);
   const supportingEvidence = [];
   const contradictoryEvidence = [];
-  const action = getPriceAction(frame);
-  const failedBreak = action?.event.type.startsWith('failed-');
+  const action = getPriceAction(frame, anchorPrice, decisionAt);
+  const canLeadAgainstTrend =
+    action?.event.side === 'swing' ||
+    (action?.confirmed && action.weight >= ZONE_PREDICTION.minimumReversalWeight);
+  const failedBreak = canLeadAgainstTrend && action?.event.type.startsWith('failed-');
   const smallIndecision =
     primary?.category === 'candlestick' &&
     !directional(biasOf(primary)) &&
@@ -235,11 +237,16 @@ export const analyzeChartHypothesis = ({
     geometryQuality: pattern.geometryQuality,
   };
   const structuralBreak =
-    action && ['breakout', 'breakdown', 'change-of-character'].includes(action.event.type);
+    action && ['acceptance', 'retest', 'change-of-character'].includes(action.event.type);
   const zoneLeads =
     action &&
+    (canLeadAgainstTrend ||
+      !directional(regime?.direction) ||
+      !directional(action.side) ||
+      regime.direction === action.side) &&
     (!pattern ||
       (structuralBreak &&
+        (canLeadAgainstTrend || !directional(biasOf(pattern)) || biasOf(pattern) === action.side) &&
         (pattern.category === 'candlestick' ||
           (pattern.bias === 'neutral' && pattern.state !== 'confirmed'))));
   const side = zoneLeads
@@ -266,16 +273,25 @@ export const analyzeChartHypothesis = ({
     contradictoryEvidence.push(
       'The latest bar tested structural levels with opposing implications.',
     );
+  if (
+    [frame, ...parentFrames].some((entry) =>
+      entry.levels?.zones.some((zone) => isNearContestedZone(zone, anchorPrice)),
+    )
+  ) {
+    contested = true;
+    contradictoryEvidence.push('Price is at a contested level with reactions on both sides.');
+  }
   if (zoneLeads) {
     hypothesis = action.event.type;
-    supportingEvidence.push(
-      'The latest close recorded a ' +
-        hypothesis +
-        ' at the issued ' +
-        action.event.side +
-        ' zone.',
-    );
-    invalidation = sign > 0 ? action.event.lower : sign < 0 ? action.event.upper : null;
+    if (directional(action.side))
+      supportingEvidence.push(
+        'The latest close recorded a ' +
+          hypothesis +
+          ' at the issued ' +
+          action.event.side +
+          ' zone.',
+      );
+    invalidation = sign > 0 ? action.lower : sign < 0 ? action.upper : null;
     if (primary && directional(biasOf(primary)) && biasOf(primary) !== side)
       contradictoryEvidence.push(
         'The ' + primary.type + ' still points against this structural transition.',
@@ -291,6 +307,14 @@ export const analyzeChartHypothesis = ({
         frame.intervalSeconds +
         '-second chart.',
     );
+    if (pattern.state === 'confirmed' && directional(pattern.breakDirection))
+      supportingEvidence.push(
+        'A closing ' +
+          (pattern.breakDirection === 'bullish' ? 'breakout' : 'breakdown') +
+          ' confirmed the ' +
+          pattern.type +
+          '.',
+      );
     if (pattern.category === 'reversal' && pattern.state !== 'confirmed') {
       supportingEvidence.push('The reversal geometry is visible before a confirmed closing break.');
       if (regime?.direction !== side && directional(regime?.direction))
@@ -346,7 +370,13 @@ export const analyzeChartHypothesis = ({
         'Confirmed swing structure and the recent close path point in different directions.',
       );
   }
-  if (pattern && action && !zoneLeads && directional(action.side)) {
+  if (
+    action &&
+    !zoneLeads &&
+    directional(action.side) &&
+    (pattern || action.side !== side) &&
+    (action.side !== side || !pattern?.zoneIds?.includes(action.event.zoneId))
+  ) {
     const evidence = action.side === side ? supportingEvidence : contradictoryEvidence;
     evidence.push(
       'The latest ' +
@@ -357,7 +387,8 @@ export const analyzeChartHypothesis = ({
         action.side +
         ' move.',
     );
-    if (directional(side) && side !== action.side && structuralBreak) contested = true;
+    if (directional(side) && side !== action.side && structuralBreak && canLeadAgainstTrend)
+      contested = true;
   }
   if (sign && !zoneLeads && !pattern && regime?.descriptors.includes('exhaustion')) {
     contested = true;
@@ -455,6 +486,12 @@ export const analyzeChartHypothesis = ({
       : confirmation.followsThrough
         ? 'supported'
         : 'unconfirmed';
+  const zoneReactionWeight =
+    zoneLeads && directional(action.side)
+      ? action.weight
+      : isZoneRejection(pattern)
+        ? zoneRelevance(getPatternZone(pattern, frame.levels), anchorPrice)
+        : null;
   return /** @type {const} */ ({
     outlook,
     hypothesis,
@@ -467,6 +504,7 @@ export const analyzeChartHypothesis = ({
       isPrice(invalidation) && (anchorPrice - invalidation) * sign > 0 ? [invalidation] : [],
     confirmationStatus,
     projectionStrength,
+    zoneReactionWeight: zoneReactionWeight ?? null,
     confirmations: confirmation.measurements,
     supportingEvidence,
     contradictoryEvidence,

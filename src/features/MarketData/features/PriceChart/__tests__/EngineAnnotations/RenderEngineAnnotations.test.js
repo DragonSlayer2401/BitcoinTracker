@@ -7,10 +7,10 @@ const start = Date.UTC(2026, 3, 1, 18);
 const at = (offset) => start + offset * minute;
 const price = (offset, value) => ({ time: at(offset), price: value });
 const series = {
-  sourceId: 'cf-brti',
-  instrument: 'BRTI',
+  sourceId: 'coinbase-btc-usd',
+  instrument: 'BTC-USD',
   currency: 'USD',
-  construction: 'index-seconds',
+  construction: 'native-minutes',
 };
 const row = (id, type, points, options = {}) => ({
   id,
@@ -27,6 +27,7 @@ const options = (engineAnnotations, overrides = {}) =>
     readings: [price(0, 100), price(1, 102)],
     candles: [],
     view: 'line',
+    source: 'coinbase',
     startTime: start,
     endTime: at(5),
     engineAnnotations,
@@ -128,7 +129,10 @@ test('zoom scales only the visible segment and keeps time-only and off-chart val
       row('irrelevant peak', 'point', [price(-1, 50_000)]),
       row('issued', 'time-marker', [{ time: at(3) }]),
     ],
-    { zoomRange: { startTime: at(2), endTime: at(3) } },
+    {
+      readings: [price(0, 100), price(1, 102), price(4, 104)],
+      zoomRange: { startTime: at(2), endTime: at(3) },
+    },
   );
   expect(visibleRange).toEqual({ startTime: at(2), endTime: at(3) });
   expect(option.series.map((s) => s.id)).toEqual([
@@ -139,6 +143,93 @@ test('zoom scales only the visible segment and keeps time-only and off-chart val
   expect(option.yAxis[0].min).toBeCloseTo(102.85);
   expect(option.yAxis[0].max).toBeCloseTo(104.15);
 });
+
+test.each([
+  ['line', at(3)],
+  ['candles', at(2)],
+])(
+  'a zoomed %s chart limits every pane to the last plotted price plus a small margin',
+  (view, latestTime) => {
+    const forecast = row('Projected path', 'polyline', [price(2, 103), price(30, 110)], {
+      basis: 'projected',
+      relevance: 'primary',
+    });
+    const props = {
+      view,
+      readings: [price(0, 100), price(3, 103)],
+      candles: [{ time: at(2), endTime: at(3), open: 101, close: 103, low: 100, high: 104 }],
+      currentReading: price(5, 109),
+      deadline: at(20),
+      showMacd: true,
+      showRsi: true,
+    };
+    expect(options([forecast], props).visibleRange.endTime).toBe(at(30));
+    const { option, visibleRange } = options([forecast], {
+      ...props,
+      zoomRange: { startTime: at(25), endTime: at(26) },
+    });
+    // At the closest zoom, three seconds of margin occupy five percent of the pane.
+    const rightEdge = latestTime + 3_000;
+    expect(visibleRange).toEqual({ startTime: rightEdge - minute, endTime: rightEdge });
+    expect(option.xAxis.map((axis) => axis.max)).toEqual([rightEdge, rightEdge, rightEdge]);
+    expect(option.dataZoom[0].endValue).toBe(rightEdge);
+  },
+);
+
+test.each([360, 1100])(
+  'paints the issued zone classifications and their actual price pivots at %i px',
+  (width) => {
+    const pivots = [price(0, 99), price(2, 100)];
+    const band = (id, classification, confirmationStatus) =>
+      row(id, 'band', [], {
+        kind: 'price-zone',
+        state: 'active',
+        evidence: { classification, confirmationStatus, originalRole: 'resistance' },
+        geometry: {
+          type: 'band',
+          points: [
+            { time: at(3), lower: 99.5, upper: 100.5 },
+            { time: at(5), lower: 99.5, upper: 100.5 },
+          ],
+          pivots,
+        },
+      });
+    const zones = [
+      band('lower', 'support', 'confirmed'),
+      band('upper', 'resistance', 'provisional'),
+      band('shared', 'contested', 'confirmed'),
+      band('lost', 'invalidated', 'confirmed'),
+    ];
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width, height: 400 });
+    try {
+      chart.setOption(options(zones).option);
+      const shapes = (id) =>
+        chart
+          .getModel()
+          .getSeries()
+          .find((s) => s.id === 'engine:' + id)
+          .getData()
+          .getItemGraphicEl(0)
+          .children()
+          .filter((el) => !el.invisible);
+      expect(shapes('lower')[0].style).toMatchObject({ fill: '#6be4b3', lineDash: null });
+      expect(shapes('upper')[0].style).toMatchObject({ fill: '#ff96a5', lineDash: [2, 3] });
+      expect(shapes('shared')[0].style.fill).toBe('#f7ca85');
+      expect(shapes('lost')[0].style.fill).toBe('#a8b3ad');
+      const markers = shapes('shared').filter((el) => el.type === 'circle');
+      expect(markers.map((el) => [el.shape.cx, el.shape.cy])).toEqual(
+        pivots.map((p) => chart.convertToPixel({ gridIndex: 0 }, [p.time, p.price])),
+      );
+      chart.setOption(
+        options(zones, { zoomRange: { startTime: at(0), endTime: at(1) } }).option,
+        true,
+      );
+      expect(shapes('shared').map((el) => el.type)).toEqual(['circle']);
+    } finally {
+      chart.dispose();
+    }
+  },
+);
 
 test('a visible price band wins over nearby line padding while isolated thin lines are easy to hit', () => {
   const zone = row(
@@ -227,7 +318,10 @@ test('marks follow the selected feed and enabled panes, and drawings retain inpu
     construction: 'native-minutes',
   };
   const rows = [
-    ...fixtures,
+    ...fixtures.map((annotation) => ({
+      ...annotation,
+      series: { ...series, sourceId: 'unsupported-venue' },
+    })),
     row('native spot', 'point', [price(1, 100)], { series: candles }),
     row('trade stream', 'point', [price(1, 100)], {
       series: { ...candles, construction: 'executions' },

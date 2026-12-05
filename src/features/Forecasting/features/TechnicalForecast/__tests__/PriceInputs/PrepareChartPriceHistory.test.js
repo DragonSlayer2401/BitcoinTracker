@@ -4,7 +4,6 @@ import { createChartPatternTracker } from '../../utils/chartPatterns.utils';
 const start = Date.UTC(2026, 0, 6);
 const minute = 60_000;
 const spot = 'coinbase-btc-usd';
-const index = 'cf-brti';
 const candle = (i, open, high = open + 0.1, low = open - 0.1, close = open) => ({
   time: start + i * minute,
   open,
@@ -13,14 +12,6 @@ const candle = (i, open, high = open + 0.1, low = open - 0.1, close = open) => (
   close,
   volume: 5,
 });
-const benchmark = (samples, receivedAt) => ({
-  source: 'CF Benchmarks BRTI',
-  status: 'live',
-  available: true,
-  receivedAt,
-  samples,
-});
-
 it('preserves closed bar receipts and a developing pattern across overlapping REST histories', () => {
   const prepare = createChartPriceInput();
   const tracker = createChartPatternTracker({ sourceId: spot, construction: 'native-minutes' });
@@ -92,20 +83,14 @@ it('admits a late correction at receipt and never matures a forming candle from 
 
 it('projects one homogeneous series and ignores contract, flow, book and snapshot identity', () => {
   const at = start + minute + 100;
-  const seconds = Array.from({ length: 60 }, (_, i) => ({
-    time: start + (i + 1) * 1000,
-    price: 100 + i,
-  }));
   const input = {
     asOf: at,
-    benchmark: benchmark(seconds, at),
-    benchmarkAvailableAt: at,
     candles: [candle(0, 180)],
     candlesAvailableAt: at,
   };
   const original = prepareChartPriceInput(input);
-  expect(original.series.sourceId).toBe(index);
-  expect(original.snapshot.bars[60][0]).toMatchObject({ close: 159, volume: null });
+  expect(original.series.sourceId).toBe(spot);
+  expect(original.snapshot.bars[60][0]).toMatchObject({ close: 180, volume: 5 });
   const projected = prepareChartPriceInput({
     snapshot: {
       ...original.snapshot,
@@ -127,92 +112,51 @@ it('projects one homogeneous series and ignores contract, flow, book and snapsho
     volumeUnit: 'BTC',
   });
   expect(native.snapshot.bars[30]).toEqual([]);
-  const missing = prepareChartPriceInput({ ...input, benchmark: benchmark(seconds.slice(-1), at) });
-  expect(missing.series.sourceId).toBe(spot);
+  expect(prepareChartPriceInput({ ...input, sourceId: 'unsupported' }).reason).toBe(
+    'unsupported_chart_source',
+  );
 });
 
-it('keeps index repolls, missing seconds, duplicate conflicts and genuine revisions distinct', () => {
-  const prepare = createChartPriceInput();
-  const at = start + 10_000;
-  const samples = Array.from({ length: 10 }, (_, i) => ({
-    time: start + (i + 1) * 1000,
-    price: 100 + i,
-  }));
-  const poll = (rows, asOf) =>
-    prepare({
-      sourceId: index,
-      asOf,
-      benchmark: benchmark(rows, asOf),
-      benchmarkAvailableAt: asOf,
-    });
-  const original = poll(samples, at);
-  expect(poll(samples, at + 250).snapshot.bars[5].map((bar) => bar.availableAt)).toEqual([at, at]);
-  const correction = poll([{ ...samples[0], price: 110 }, ...samples.slice(1)], at + 500);
-  expect(correction.snapshot.bars[5].map((bar) => bar.availableAt)).toEqual([at + 500, at]);
-  expect(original.snapshot.bars[5][0].open).toBe(100);
-  const conflict = poll([...samples, { ...samples[9], price: 900 }], at + 1000);
-  expect(conflict.snapshot.bars[5]).toHaveLength(1);
-  expect(conflict.snapshot.bars[5][0].endAt).toBe(start + 5000);
-});
+it('isolates a mixed recording and rejects explicitly mismatched live and recorded prices', () => {
+  const asOf = start + minute;
+  const current = candle(0, 153);
+  const foreign = { ...candle(0, 940), source: 'foreign-venue' };
+  const valid = { asOf, candlesAvailableAt: asOf, candles: [current] };
+  const original = prepareChartPriceInput(valid);
+  expect(prepareChartPriceInput({ ...valid, candles: [foreign, current] })).toEqual(original);
+  expect(prepareChartPriceInput({ ...valid, source: 'foreign-venue' }).anchor).toBeNull();
+  expect(
+    prepareChartPriceInput({ ...valid, candles: [{ ...current, product: 'ETH-USD' }] }).anchor,
+  ).toBeNull();
 
-it('uses warmed native spot when index has a fresh bar but insufficient contiguous history', () => {
-  const at = start + 8 * minute;
-  const seconds = Array.from({ length: 5 }, (_, i) => ({
-    time: at - (4 - i) * 1000,
-    price: 105 + i,
-  }));
-  const inputs = {
-    asOf: at,
-    benchmark: benchmark(seconds, at),
-    benchmarkAvailableAt: at,
-    candles: Array.from({ length: 8 }, (_, i) => candle(i, 170 + i)),
-    candlesAvailableAt: at,
+  const snapshot = original.snapshot;
+  const foreignBar = { ...snapshot.bars[60][0], sourceId: 'foreign-venue', close: 940 };
+  const withForeign = {
+    ...snapshot,
+    anchor: { sourceId: 'foreign-venue', price: 940 },
+    observations: [{ ...foreign, price: 940 }],
+    bars: { ...snapshot.bars, 60: [foreignBar, ...snapshot.bars[60]] },
   };
-  expect(prepareChartPriceInput(inputs).series.sourceId).toBe(spot);
-  expect(prepareChartPriceInput({ ...inputs, sourceId: index }).anchor.price).toBe(109);
-  const sparseSpot = { ...inputs, candles: inputs.candles.filter((_, i) => i !== 3) };
-  expect(prepareChartPriceInput(sparseSpot).series.sourceId).toBe(index);
-});
-
-it('requires causal index reference observations after an index interruption and rejects unresolved latest prices', () => {
-  const close = start + minute;
-  const cutoff = close + 2200;
-  const samples = Array.from({ length: 60 }, (_, i) => ({
-    time: start + (i + 1) * 1000,
-    price: 150 + i,
-  }));
-  const series = prepareChartPriceInput({
-    asOf: cutoff,
-    benchmark: benchmark(samples, close),
-    benchmarkAvailableAt: close,
-  });
-  const ref = {
-    kind: 'reference',
-    sourceId: index,
-    instrument: 'BRTI',
-    currency: 'USD',
-    eventAt: close + 1000,
-    receivedAt: close + 1100,
-    availableAt: close + 1200,
-    price: 224,
-  };
-  const gap = {
-    ...ref,
-    kind: 'gap',
-    eventAt: close + 100,
-    receivedAt: close + 100,
-    availableAt: close + 150,
-    reason: 'feed_unavailable',
-  };
-  const inspect = (rows) =>
+  expect(prepareChartPriceInput(withForeign)).toEqual(original);
+  expect(prepareChartPriceInput({ ...withForeign, sourceId: 'foreign-venue' }).anchor).toBeNull();
+  expect(
+    prepareChartPriceInput({ ...withForeign, bars: { ...snapshot.bars, 60: [foreignBar] } }).anchor,
+  ).toBeNull();
+  expect(
     prepareChartPriceInput({
-      sourceId: index,
-      snapshot: { ...series.snapshot, observations: rows },
-    });
-  expect(inspect([gap]).reason).toBe('chart_reference_gap');
-  expect(inspect([{ ...gap, sourceId: 'bybit-btcusdt' }]).anchor.price).toBe(209);
-  expect(inspect([gap, { ...ref, receivedAt: cutoff + 100 }]).reason).toBe('chart_reference_gap');
-  expect(inspect([gap, ref]).anchor.price).toBe(224);
-  expect(inspect([ref, { ...ref, price: 208 }]).reason).toBe('conflicting_chart_reference');
-  expect(inspect([{ ...ref, price: 208 }, ref]).anchor).toBeNull();
+      ...withForeign,
+      bars: { ...snapshot.bars, 60: [{ ...snapshot.bars[60][0], source: 'foreign-venue' }] },
+    }).anchor,
+  ).toBeNull();
+
+  const history = {
+    [spot]: { sourceId: spot, receivedAt: asOf, availableAt: asOf, minutes: [foreign] },
+  };
+  expect(createChartPriceInput()({ ...valid, candles: [] }, history).anchor).toBeNull();
+  expect(
+    createChartPriceInput()(
+      { ...valid, candles: [] },
+      { [spot]: { ...history[spot], minutes: [current] } },
+    ).anchor.price,
+  ).toBe(153);
 });

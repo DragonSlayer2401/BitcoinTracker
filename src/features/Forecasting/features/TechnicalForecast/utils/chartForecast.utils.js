@@ -1,6 +1,7 @@
 // @ts-check
 import { isMarketTime } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 import { prepareStructureFrames } from './marketStructure.utils.js';
+import { createTechnicalStructureTracker } from './technicalStructure.utils.js';
 import { createPatternSession, freezeEvidence } from './chartPatterns.utils.js';
 import { analyzeTechnicalIndicators } from './technicalIndicators.utils.js';
 import { createChartPriceInput } from './chartPriceInput.utils.js';
@@ -16,7 +17,7 @@ export { chartForecastHorizons };
 /** @typedef {NonNullable<ReturnType<typeof projectChartMovement>>} ChartProjection */
 /** @typedef {{
  * horizonSeconds: number, intervalSeconds: number|null,
- * mode: 'heuristic', calibrationStatus: 'unvalidated',
+ * mode: 'heuristic', calibrationStatus: 'unvalidated', recentMovement?:boolean,
  * status: 'issued'|'uncertain'|'insufficient_evidence',
  * outlook: 'bullish'|'bearish'|'neutral'|'uncertain',
  * expectedPrice: number|null, expectedDisplacement: number|null, directionalProbability: null,
@@ -187,9 +188,16 @@ const collectAnnotationEvidence = (issue, charts, prior) =>
 /** @returns {HeuristicForecast} */
 const forecastHorizon = (frames, anchorPrice, horizonSeconds, decisionAt) => {
   const usable = frames.filter(({ frame }) => frame.regime?.measurements);
-  const chart =
-    usable.findLast(({ frame }) => frame.intervalSeconds * 3 <= horizonSeconds) ??
-    usable.find(({ frame }) => frame.intervalSeconds <= horizonSeconds);
+  const moving = usable.filter(({ frame }) => {
+    const { prior, recent } = frame.regime.measurements;
+    return prior.meanTrueRange > 0 || recent.meanTrueRange > 0;
+  });
+  const forHorizon = (candidates) =>
+    candidates.findLast(({ frame }) => frame.intervalSeconds * 3 <= horizonSeconds) ??
+    candidates.find(({ frame }) => frame.intervalSeconds <= horizonSeconds);
+  // As in source selection, an entirely flat seven-bar frame cannot displace
+  // a measurable frame for the same horizon. Neutral moving prices still qualify.
+  const chart = forHorizon(moving) ?? forHorizon(usable);
   if (!chart) {
     const observed = frames.find(({ bars }) => bars.length);
     const reason =
@@ -227,6 +235,7 @@ const forecastHorizon = (frames, anchorPrice, horizonSeconds, decisionAt) => {
     ...projection,
     outlook: status === 'issued' ? analysis.outlook : 'uncertain',
     intervalSeconds: chart.frame.intervalSeconds,
+    recentMovement: moving.includes(chart),
     status,
     limitations,
   };
@@ -299,14 +308,23 @@ const selectChartModel = (issue, forecast, model) => {
  * source, construction, provenance or lookback starts a fresh pattern session.
  * A model must first pass loadChartModelArtifact. All artifact selection is
  * independent of per-cutoff market input fields.
- * @param {{model?: unknown, lookbackMs?: number, captureAnnotations?:boolean, captureTrendPrices?:boolean}} [options] */
+ * @param {{model?: unknown, lookbackMs?: number, captureAnnotations?:boolean, captureTrendPrices?:boolean, prepareInput?:ReturnType<typeof createChartPriceInput>, extendPriceInput?:(prices:PreparedChartInput, history?:object)=>PreparedChartInput, observeStructure?: ReturnType<typeof createTechnicalStructureTracker>['observe']}} [options] */
 export const createChartForecastTracker = ({
   model = null,
   lookbackMs,
   captureAnnotations = false,
   captureTrendPrices = false,
+  prepareInput,
+  extendPriceInput,
+  observeStructure,
 } = {}) => {
-  const prepareInput = createChartPriceInput(lookbackMs, captureTrendPrices);
+  prepareInput ??= createChartPriceInput(
+    lookbackMs,
+    captureTrendPrices,
+    observeStructure?.readSavedPriceHistory,
+  );
+  const localStructure = createTechnicalStructureTracker();
+  let structureEvidence = null;
   /** @type {PreparedChartInput|null} */
   let observedPrices = null;
   let patterns = createPatternSession({ retainAnchors: captureAnnotations });
@@ -315,8 +333,8 @@ export const createChartForecastTracker = ({
   /** @type {ChartForecastIssue|null} */
   let previous = null;
   /** An already verified model may become locally available between cutoffs.
-   * @param {ChartForecastInput} input @param {unknown} [availableModel] @returns {ChartForecastIssue} */
-  const observe = (input, availableModel = model) => {
+   * @param {ChartForecastInput} input @param {unknown} [availableModel] @param {object} [structureHistory] @returns {ChartForecastIssue} */
+  const observe = (input, availableModel = model, structureHistory) => {
     const decisionAt =
       input &&
       typeof input === 'object' &&
@@ -330,8 +348,14 @@ export const createChartForecastTracker = ({
     // A retry reads the already issued snapshot. Later receipts can first
     // affect a later cutoff, including corrections to previously observed bars.
     if (previous?.decisionAt === decisionAt) return previous;
-    const priceInput = prepareInput(input);
+    const prices = prepareInput(input, structureHistory);
+    const priceInput = extendPriceInput ? extendPriceInput(prices, structureHistory) : prices;
     const { snapshot, series, anchor, reason } = priceInput;
+    // A browser or collector may still be restoring its checkpoint. Freeze the
+    // evidence available for this issue, including the local observation during startup.
+    structureEvidence =
+      observeStructure?.(priceInput, structureHistory) ??
+      localStructure.observe(priceInput, structureHistory);
     let charts = [];
     if (snapshot && series) {
       const key = JSON.stringify([series, snapshot.provenance, snapshot.lookbackMs]);
@@ -340,7 +364,14 @@ export const createChartForecastTracker = ({
         annotationEvidence = null;
       }
       seriesKey = key;
-      const structure = prepareStructureFrames(snapshot, series);
+      const structure = prepareStructureFrames(snapshot, series, (interval, bars) => {
+        const frame = structureEvidence?.timeframes.find(
+          (item) => item.intervalSeconds === interval,
+        );
+        return frame && frame.endAt === bars.at(-1).endAt
+          ? frame.levels
+          : { zones: [], zoneEvents: [] };
+      });
       const { formations } = patterns.observe(snapshot, structure);
       charts = structure.frames.map((entry) => ({
         ...entry,
@@ -391,6 +422,7 @@ export const createChartForecastTracker = ({
   return {
     observe,
     getObservedPrices: () => observedPrices,
+    getStructure: () => structureEvidence,
     getAnnotationEvidence: () => annotationEvidence,
   };
 };

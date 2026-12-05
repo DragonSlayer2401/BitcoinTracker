@@ -11,11 +11,11 @@ import {
   validateMarketGrid,
 } from '../../src/features/ForecastResearch/features/EventDatasets/utils/directionalBenchmarks.utils.js';
 import { readMarketManifest, readPanelFile, visitMarketSnapshots } from './frozenMarketPanel.mjs';
-import { getIndexEndpoints } from './chartTrainingPanel.mjs';
+import { getCoinbaseEndpoints } from './chartTrainingPanel.mjs';
 import { createChartTrainingArchive } from './chartTrainingArchive.mjs';
 import {
   breakoutVintage,
-  indexSeconds,
+  minuteCloses,
   priorPriceRange,
   labelRangeBreak,
   summarizeChartEvaluation,
@@ -47,25 +47,23 @@ const evaluate = async (directory, output) => {
     );
     calls.set(key, row);
   }
-  const tracker = createChartForecastTracker(),
-    spotTracker = createChartForecastTracker();
+  const tracker = createChartForecastTracker();
   const formations = createFormationFollowUp();
   const decisions = new Map(),
     rows = [],
     awaitingVintage = new Map();
   await visitMarketSnapshots(directory, manifest, (snapshot, snapshotId) => {
-    const issue = tracker.observe({ snapshot, sourceId: 'cf-brti' });
+    const issue = tracker.observe({ snapshot, sourceId: 'coinbase-btc-usd' });
     formations.observe(issue);
-    const spotIssue = spotTracker.observe({ snapshot, sourceId: 'coinbase-btc-usd' });
     const { decisionAt, anchor } = issue;
     assert.equal(decisionAt, snapshot.decisionAt);
     decisions.set(decisionAt, snapshotId);
-    const seconds = indexSeconds(snapshot);
+    const seconds = minuteCloses(snapshot);
     for (const row of awaitingVintage.get(decisionAt) ?? [])
       row.priceBreak = labelRangeBreak(row, seconds);
     awaitingVintage.delete(decisionAt);
     const priorRange = priorPriceRange(seconds, anchor);
-    for (const [index, forecast] of issue.forecasts.entries()) {
+    for (const forecast of issue.forecasts) {
       const { horizonSeconds, expectedPrice } = forecast;
       const call = calls.get(keyOf(decisionAt, horizonSeconds));
       assert.equal(call?.snapshotId, snapshotId, 'Benchmark does not belong to decision snapshot');
@@ -107,7 +105,6 @@ const evaluate = async (directory, output) => {
         hypothesis: forecast.hypothesis,
         priorRange,
         sameAnchor,
-        spotStatus: spotIssue.forecasts[index].status,
         chartLimitations: forecast.limitations,
         baselineAnchorPrice: call.anchor ? Number(call.anchor.price) : null,
         zero: call.predictions.zeroChange?.displacement ?? null,
@@ -124,7 +121,7 @@ const evaluate = async (directory, output) => {
     }
   });
   assert.equal(calls.size, rows.length, 'Incomplete benchmark grid');
-  const labels = await getIndexEndpoints({ directory, manifest }, decisions);
+  const labels = await getCoinbaseEndpoints({ directory, manifest }, decisions);
   for (const row of rows) {
     const end = labels.get(keyOf(row.decisionAt, row.horizonSeconds));
     row.endpoint = end?.price ?? null;
@@ -152,7 +149,7 @@ const evaluate = async (directory, output) => {
   const summary = {
     version: 'chart-movement-evaluation-v1',
     forecastVersion: chartForecastVersion,
-    sourceId: 'cf-brti',
+    sourceId: 'coinbase-btc-usd',
     formationOutcomes,
     benchmarkVersion: directionalBenchmarkPolicy.version,
     panelId: manifest.datasetId,
@@ -165,7 +162,7 @@ const evaluate = async (directory, output) => {
       disjointGrid:
         'One fixed grid per horizon starting at panel start, stride strictly greater than horizon. Returns still share price history and market date.',
       priceBreak:
-        'First future original BRTI second strictly outside the 180s high/low observed at issuance. An issued terminal price beyond that edge counts as a prediction. Requires an intact range and future path. A prior crossing between the latest observed price and issuance is excluded.',
+        'First completed Coinbase minute closing outside the preceding three minute closes. An issued terminal price beyond that edge counts as a prediction. Requires an intact range and future path. A prior crossing between the latest observed price and issuance is excluded.',
       pathVintage:
         'First panel minute at or after terminal second plus ten minutes. The terminal label uses the separate exact frozen revision cutoff.',
       formationTiming:

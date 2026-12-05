@@ -3,12 +3,13 @@ import { marketIntervals } from '../../../../MarketData/features/MarketSnapshots
 import {
   isMarketTime,
   marketSources,
+  matchesMarketIdentity,
 } from '../../../../MarketData/features/MarketSnapshots/utils/marketObservations.utils.js';
 import { analyzeStructureSwings } from './structureSwings.utils.js';
 import { analyzeStructureZones } from './structureZones.utils.js';
 import { classifyStructureRegime, compareStructureTimeframes } from './structureRegimes.utils.js';
 
-const indexSeries = { sourceId: 'cf-brti', construction: 'index-seconds' };
+const spotSeries = { sourceId: 'coinbase-btc-usd', construction: 'native-minutes' };
 // At a UTC boundary the final observation may still be in transit. Use at most one
 // preceding closed bucket during this grace period, and expose exactly which one.
 const publicationGraceMs = 5000;
@@ -23,23 +24,19 @@ const publicationGraceMs = 5000;
 /** @typedef {{schemaVersion: string, decisionAt: number, lookbackMs: number, provenance: string,
  * bars: Record<number, SnapshotBar[]>, historyBudgets?: Record<number, number>}} StructureSnapshot */
 /** @param {StructureSeries} selection */
-export const getStructureSeries = ({
-  sourceId,
-  construction,
-  recordingId = null,
-  connectionId = null,
-}) => {
+export const getStructureSeries = (selection) => {
+  const { sourceId, construction, recordingId = null, connectionId = null } = selection;
   const isTape = construction === 'executions';
   const supported =
-    (sourceId === 'cf-brti' && construction === 'index-seconds') ||
-    (sourceId === 'coinbase-btc-usd' && (construction === 'native-minutes' || isTape));
+    sourceId === 'coinbase-btc-usd' &&
+    (construction === 'native-minutes' || construction === 'trade-history' || isTape);
   const validStream = isTape
     ? typeof recordingId === 'string' &&
       recordingId.length > 0 &&
       Number.isSafeInteger(connectionId) &&
       connectionId >= 0
     : recordingId === null && connectionId === null;
-  if (!supported || !validStream)
+  if (!supported || !validStream || !matchesMarketIdentity(selection, sourceId))
     throw new TypeError('Select a supported Phase 1 market bar series and stream.');
   const { instrument, currency } = marketSources[sourceId];
   return { sourceId, construction, instrument, currency, recordingId, connectionId };
@@ -47,6 +44,7 @@ export const getStructureSeries = ({
 
 const matchesSeries = (bar, series) =>
   bar?.sourceId === series.sourceId &&
+  matchesMarketIdentity(bar, series.sourceId) &&
   bar.construction === series.construction &&
   bar.recordingId === series.recordingId &&
   bar.connectionId === series.connectionId;
@@ -58,16 +56,15 @@ const matchesSeries = (bar, series) =>
 const getBarReason = (bar, series, intervalSeconds, decisionAt) => {
   if (bar === undefined) return 'missing_bar';
   if (bar === null) return 'duplicate_bar';
-  const isIndex = series.construction === 'index-seconds';
-  const isTape = series.construction === 'executions';
-  const expected = isTape ? null : isIndex ? intervalSeconds : intervalSeconds / 60;
+  const isTape = series.construction === 'executions' || series.construction === 'trade-history';
+  const expected = isTape ? null : intervalSeconds / 60;
   if (
     bar.instrument !== series.instrument ||
     bar.currency !== series.currency ||
     bar.intervalSeconds !== intervalSeconds ||
     bar.endAt !== bar.startAt + intervalSeconds * 1000 ||
     bar.revisionCutoff !== decisionAt ||
-    bar.boundary !== (isIndex ? '(start,end]' : '[start,end)')
+    bar.boundary !== '[start,end)'
   )
     return 'invalid_bar_metadata';
   if (bar.state !== 'complete') return bar.state === 'partial' ? 'partial_bar' : 'unclosed_bar';
@@ -91,7 +88,7 @@ const getBarReason = (bar, series, intervalSeconds, decisionAt) => {
     bar.availableAt < bar.lastEventAt
   )
     return 'invalid_bar_clock';
-  const firstExpectedAt = bar.startAt + (isIndex ? 1000 : 60_000);
+  const firstExpectedAt = bar.startAt + 60_000;
   if (
     isTape
       ? bar.lastEventAt >= bar.endAt
@@ -109,10 +106,14 @@ const getBarReason = (bar, series, intervalSeconds, decisionAt) => {
   return null;
 };
 
+/** @typedef {(intervalSeconds: number, history: any[], pivots: any[]) => ReturnType<typeof analyzeStructureZones>} ReadLevels */
+const analyzeFrameLevels = (_intervalSeconds, bars, pivots) => analyzeStructureZones(bars, pivots);
+
 /** @param {StructureSnapshot} snapshot
  * @param {ReturnType<typeof getStructureSeries>} series
- * @param {number} intervalSeconds */
-const analyzeTimeframe = (snapshot, series, intervalSeconds) => {
+ * @param {number} intervalSeconds
+ * @param {ReadLevels|null} readLevels */
+const analyzeTimeframe = (snapshot, series, intervalSeconds, readLevels) => {
   const { decisionAt, provenance, lookbackMs } = snapshot;
   const width = intervalSeconds * 1000;
   const expectedEndAt = Math.floor(decisionAt / width) * width;
@@ -171,17 +172,14 @@ const analyzeTimeframe = (snapshot, series, intervalSeconds) => {
       low: bar.low,
       close: bar.close,
       volume:
-        series.construction !== 'index-seconds' &&
-        bar.volumeUnit === 'BTC' &&
-        Number.isFinite(bar.volume) &&
-        bar.volume >= 0
+        bar.volumeUnit === 'BTC' && Number.isFinite(bar.volume) && bar.volume >= 0
           ? bar.volume
           : null,
-      volumeUnit: series.construction === 'index-seconds' ? null : 'BTC',
+      volumeUnit: 'BTC',
     };
   });
   const swings = history.length ? analyzeStructureSwings(history) : null;
-  const levels = swings ? analyzeStructureZones(history, swings.pivots) : null;
+  const levels = swings && readLevels ? readLevels(intervalSeconds, history, swings.pivots) : null;
   const lastPriceEventAt = bars.at(-1)?.lastEventAt ?? null;
   const hasTapeProof = bars.length > 0 && series.construction === 'executions';
   const frame = {
@@ -209,7 +207,7 @@ const analyzeTimeframe = (snapshot, series, intervalSeconds) => {
     awaitingPublication,
     swings,
     levels,
-    regime: swings ? classifyStructureRegime(history, swings, levels) : null,
+    regime: levels ? classifyStructureRegime(history, swings, levels) : null,
   };
   return { frame, bars: history };
 };
@@ -217,10 +215,17 @@ const analyzeTimeframe = (snapshot, series, intervalSeconds) => {
 /** Supply the same vetted contiguous bars and Phase 2 facts to both analyses.
  * @param {StructureSnapshot} snapshot
  * @param {StructureSeries} [selection]
+ * @param {ReadLevels|null} [readLevels] The persistent observer supplies levels after preparing bars.
  */
-export const prepareStructureFrames = (snapshot, selection = indexSeries) => {
+export const prepareStructureFrames = (
+  snapshot,
+  selection = spotSeries,
+  readLevels = analyzeFrameLevels,
+) => {
+  const series = getStructureSeries(selection);
   if (
     snapshot?.schemaVersion !== 'market-snapshot-v1' ||
+    !matchesMarketIdentity(snapshot, selection.sourceId) ||
     !isMarketTime(snapshot.decisionAt) ||
     !isMarketTime(snapshot.lookbackMs) ||
     !['original-recording', 'synthetic-fixture'].includes(snapshot.provenance) ||
@@ -230,10 +235,11 @@ export const prepareStructureFrames = (snapshot, selection = indexSeries) => {
       'Provide a versioned market snapshot with a cutoff, lookback and interval arrays.',
     );
   }
-  const series = getStructureSeries(selection);
   return {
     series,
-    frames: marketIntervals.map((interval) => analyzeTimeframe(snapshot, series, interval)),
+    frames: marketIntervals.map((interval) =>
+      analyzeTimeframe(snapshot, series, interval, readLevels),
+    ),
   };
 };
 
@@ -242,7 +248,7 @@ export const prepareStructureFrames = (snapshot, selection = indexSeries) => {
  * @param {StructureSnapshot} snapshot
  * @param {StructureSeries} [selection]
  */
-export const analyzeMarketStructure = (snapshot, selection = indexSeries) => {
+export const analyzeMarketStructure = (snapshot, selection = spotSeries) => {
   const { series, frames } = prepareStructureFrames(snapshot, selection);
   const timeframes = frames.map(({ frame }) => frame);
   return {

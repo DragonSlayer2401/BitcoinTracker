@@ -264,7 +264,11 @@ it('isolates contract fields, missing bars and stream identities and rejects out
   const tracker = createChartPatternTracker(series);
   const seen = tracker.observe(market);
   expect(createChartPatternTracker({ ...series, ...contract }).observe(dirty)).toEqual(seen);
-  expect(createChartPatternTracker().observe(dirty).formations).toEqual([]);
+  expect(createChartPatternTracker().observe(dirty)).toEqual(seen);
+  expect(
+    createChartPatternTracker({ ...series, construction: 'trade-history' }).observe(dirty)
+      .formations,
+  ).toEqual([]);
   expect(() => tracker.observe(dirty)).toThrow(/strictly increasing/);
   expect(() =>
     tracker.observe({ ...market, decisionAt: cutoff + 1, provenance: 'original-recording' }),
@@ -371,7 +375,10 @@ it('rejects incompatible or corrupted checkpoints and prunes resolved candle occ
   broken.records[0].original.anchors = [];
   expect(() => restore(broken)).toThrow(/checkpoint/);
   expect(() => restore({ ...checkpoint, cutoff: source[5].endAt })).toThrow(/checkpoint/);
-  const otherSource = createChartPatternTracker(undefined, { persistent: true, checkpoint });
+  const otherSource = createChartPatternTracker(
+    { ...series, construction: 'trade-history' },
+    { persistent: true, checkpoint },
+  );
   expect(() => otherSource.observe(replay.asOf(source.at(-1).endAt + 1))).toThrow(
     /same provenance, series and lookback/,
   );

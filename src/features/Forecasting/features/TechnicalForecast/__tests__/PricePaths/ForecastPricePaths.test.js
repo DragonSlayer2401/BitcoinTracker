@@ -117,6 +117,86 @@ it('mirrors trend direction and binds reachable breakthroughs and failed breaks 
   }
 });
 
+it('requires a current reaction before a strong nearby boundary can select a rejection path', () => {
+  const { issue, structure } = observe(candles(45));
+  const frame = structure.timeframes.find((entry) => entry.intervalSeconds === 60);
+  const price = issue.anchor.price;
+  const zone = {
+    id: 'range-ceiling',
+    classification: 'resistance',
+    currentRole: 'resistance',
+    entityVersion: 1,
+    confirmationStatus: 'confirmed',
+    source: { ...structure.series, provenance: structure.provenance, intervalSeconds: 60 },
+    lower: price + 0.25,
+    upper: price + 0.5,
+    atr: 2,
+    versionIssuedAt: structure.decisionAt,
+    latestObservationAt: structure.decisionAt,
+    expiresAt: structure.decisionAt + minute,
+    strength: {
+      assessment: 'repeated_rejection',
+      independentTouches: 4,
+      score: 85,
+      strengthening: [],
+      deterioration: [],
+    },
+  };
+  const rejection = {
+    type: 'rejection',
+    zoneId: zone.id,
+    side: zone.currentRole,
+    barEndAt: frame.endAt,
+    observedAt: frame.availableAt,
+  };
+  const chart = {
+    ...issue,
+    forecasts: issue.forecasts.map((row) => ({
+      ...row,
+      outlook: 'bullish',
+      projectionStrength: 'provisional',
+      confirmationStatus: 'unconfirmed',
+    })),
+  };
+  const assess = (level, zoneEvents) =>
+    createPricePathForecast(chart, {
+      ...structure,
+      timeframes: [
+        {
+          ...frame,
+          formations: [],
+          levels: { ...frame.levels, zones: [level], zoneEvents },
+        },
+      ],
+    });
+  const preferred = (forecast) =>
+    forecast.paths.find((path) => path.id === forecast.primaryPathId)?.kind;
+  expect(preferred(assess(zone, []))).toBe('trend_up');
+  expect(preferred(assess(zone, [rejection]))).toBe('rejection_up');
+  expect(preferred(assess({ ...zone, confirmationStatus: 'provisional' }, [rejection]))).toBe(
+    'trend_up',
+  );
+  const contested = assess({ ...zone, currentRole: null, classification: 'contested' }, [
+    rejection,
+  ]);
+  expect(contested.primaryPathId).toBeNull();
+  expect(contested.boundaries.every((level) => level.kind === 'observed_range_edge')).toBe(true);
+  const later = assess(
+    {
+      ...zone,
+      currentRole: null,
+      classification: 'contested',
+      versionIssuedAt: issue.decisionAt + 1,
+    },
+    [],
+  );
+  expect(preferred(later)).toBe('trend_up');
+  const invalid = assess({ ...zone, currentRole: null, classification: 'invalidated' }, [
+    rejection,
+  ]);
+  expect(preferred(invalid)).toBe('trend_up');
+});
+
 it('rejects unavailable, future and mismatched observations and preserves the original receipt prefix', () => {
   const rows = candles(60);
   const { issue, structure } = observe(rows);
@@ -131,7 +211,7 @@ it('rejects unavailable, future and mismatched observations and preserves the or
   expect(
     createPricePathForecast(issue, {
       ...structure,
-      series: { ...structure.series, sourceId: 'cf-brti' },
+      series: { ...structure.series, sourceId: 'other-market' },
     }).status,
   ).toBe('unavailable');
   expect(
@@ -237,7 +317,9 @@ it('retains the version and price geometry of the selected formation and both pe
       lower: original.lower,
       upper: original.upper,
       availableAt: original.versionIssuedAt,
-      distinctTests: original.touchCount,
+      distinctTests: original.strength.independentTouches,
+      confirmationStatus: original.confirmationStatus,
+      strengthScore: original.strength.score,
     });
   }
   const selected = forecast.evidence.formation;
@@ -258,34 +340,18 @@ it('retains the version and price geometry of the selected formation and both pe
   });
 });
 
-it('admits sub-minute BRTI horizons on an eligible second-source series and keeps each path tied to its issue', () => {
-  const asOf = start + 300000;
-  const samples = Array.from({ length: 300 }, (_, i) => ({
-    time: start + (i + 1) * 1000,
-    price: 1000 + i / 100,
-  }));
-  const tracker = createChartForecastTracker();
-  const structure = createTechnicalStructureTracker();
-  const observeNow = (cutoff, readings) => {
-    const issue = tracker.observe({
-      sourceId: 'cf-brti',
-      asOf: cutoff,
-      benchmarkAvailableAt: cutoff,
-      benchmark: {
-        source: 'CF Benchmarks BRTI',
-        status: 'live',
-        samples: readings,
-        receivedAt: cutoff,
-      },
-    });
-    return createPricePathForecast(issue, structure.observe(tracker.getObservedPrices()));
-  };
-  const first = observeNow(asOf, samples);
-  expect(first).toMatchObject({ status: 'available', resolutionMs: 5000 });
-  const halfMinute = getPricePathHorizon(first, 30000);
-  expect(halfMinute.scenarios.length).toBeGreaterThan(0);
-  expect(getPricePathHorizon(first, 1000).reason).toBe('horizon_below_observed_resolution');
-  const later = observeNow(asOf + 1000, [...samples, { time: asOf + 1000, price: 1003.02 }]);
-  expect(later.id).not.toBe(first.id);
-  expect(later.paths.some((path) => first.paths.some((old) => old.id === path.id))).toBe(false);
+it('rejects a foreign issue even if its structure carries the same foreign series', () => {
+  const { issue, structure } = observe(candles(120));
+  const foreign = { ...issue.series, sourceId: 'foreign-venue' };
+  const projected = createPricePathForecast(
+    { ...issue, series: foreign },
+    { ...structure, series: foreign },
+  );
+  expect(projected).toMatchObject({ status: 'unavailable', anchor: null, series: null, paths: [] });
+  expect(
+    createPricePathForecast(
+      { ...issue, anchor: { ...issue.anchor, sourceId: 'foreign-venue' } },
+      structure,
+    ),
+  ).toMatchObject({ status: 'unavailable', anchor: null, paths: [] });
 });

@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import {
   createMarketMetadata,
   createSpecifiedMarket,
-} from '@/features/SimulatedTrading/features/TradingAdvisor/__tests__/helpers/marketRulesFixtures';
+} from '@/features/MarketData/features/MarketFeeds/__tests__/helpers/marketRulesFixtures';
 import { renderLiveEstimates } from '../helpers/liveEstimateTestHarness';
 import { eventStart, eventEnd, createSpotCandles } from '../helpers/liveEstimateFixtures';
 import { createFuturesSnapshot, createSpotStream } from './helpers/pressureSnapshots';
@@ -19,30 +19,18 @@ const market = createSpecifiedMarket({
   roundingRuleEvidence: null,
 });
 
-const fallingIndex = (now, latestPrice) => {
-  const samples = Array.from({ length: 1201 }, (_, i) => ({
-    time: now - (1200 - i) * 1000,
-    price: Number((latestPrice + (1200 - i) * 0.1).toFixed(2)),
-  }));
-  return {
-    marketAvailableAt: eventStart,
-    benchmarkAvailableAt: now,
-    presentationBenchmark: {
-      source: 'CF Benchmarks BRTI',
-      status: 'live',
-      receivedAt: now,
-      samples,
-    },
-    chartReferenceBatch: {
-      receivedAt: now,
-      rows: samples.slice(-90).map(({ time, price }) => ({ time, value: price.toFixed(2) })),
-    },
-  };
-};
+const fallingSpot = (now, price) => ({
+  marketAvailableAt: now,
+  candlesAvailableAt: now,
+  candles: createSpotCandles(now, price).map((row, i, candles) => {
+    const close = price + (candles.length - 1 - i) * 0.5;
+    return { ...row, open: close + 0.3, close, high: close + 0.5, low: close - 0.2 };
+  }),
+});
 
-test('reads a falling chart while the current BRTI price is above target and compares the final-minute outcome separately', async () => {
+test('reads a falling chart while the current Coinbase price is above target and compares the final-minute outcome separately', async () => {
   const now = eventEnd - 65_000;
-  const feed = fallingIndex(now, 50_050);
+  const feed = fallingSpot(now, 50_050);
   const view = await renderLiveEstimates({ now, markets: [market], feedOverrides: feed });
   expect(position().getByText('Above target')).toBeVisible();
   expect(position().getByText('+$50.00')).toBeVisible();
@@ -52,9 +40,9 @@ test('reads a falling chart while the current BRTI price is above target and com
     chart().getByText(/regime|trend|support|structure/i, { selector: 'p.chart-note' }),
   ).toBeVisible();
   expect(chart().getByText('Movement probabilities unavailable.')).toBeVisible();
-  expect(settlement().getByText('Leans UP')).toBeVisible();
-  expect(settlement().getByText(/Uncalibrated settlement probabilities/)).toHaveTextContent(
-    'From the 2 min price forecast',
+  expect(settlement().getByText('Coinbase estimate · UP')).toBeVisible();
+  expect(settlement().getByText(/Spot estimates are uncalibrated/)).toHaveTextContent(
+    '2 min Coinbase forecast',
   );
   expect(chart().getByText('2 min')).toBeVisible();
   await view.user.click(chart().getByText('More chart evidence'));
@@ -70,10 +58,10 @@ test('reads a falling chart while the current BRTI price is above target and com
   expect(chart().getByText('Historical moves sampled').nextElementSibling).toHaveTextContent(
     /^\d+$/,
   );
-  expect(settlement().getByText('Central 80% of assumed paths')).toBeVisible();
-  await view.update(now + 5000, fallingIndex(now + 5000, 50_049.5));
+  expect(settlement().getByText('Modeled Coinbase range (80%)')).toBeVisible();
+  await view.update(now + 5000, fallingSpot(now + 5000, 50_049.5));
   expect(chart().getByText('1 min')).toBeVisible();
-  expect(settlement().getByText(/From the 1 min price forecast/)).toBeVisible();
+  expect(settlement().getByText(/1 min Coinbase forecast/)).toBeVisible();
   const before = screen.getByRole('region', { name: 'Kalshi settlement forecast' }).textContent;
   await view.user.type(chart().getByRole('combobox', { name: 'Price horizon' }), '15 sec{Enter}');
   expect(chart().getByText('15 sec')).toBeVisible();
@@ -81,7 +69,7 @@ test('reads a falling chart while the current BRTI price is above target and com
     before,
   );
   expect(screen.queryByText(/legacy|fixed checkpoint|compare forecasts/i)).not.toBeInTheDocument();
-  await view.update(now + 10_000, fallingIndex(now + 10_000, 50_049));
+  await view.update(now + 10_000, fallingSpot(now + 10_000, 50_049));
   expect(chart().getByText('15 sec')).toBeVisible();
   const later = eventEnd + 10 * 60_000;
   const followingMarket = createSpecifiedMarket({
@@ -94,34 +82,32 @@ test('reads a falling chart while the current BRTI price is above target and com
     roundingRuleEvidence: null,
   });
   await view.update(later, {
-    ...fallingIndex(later, 50_010),
+    ...fallingSpot(later, 50_010),
     markets: [followingMarket],
     marketAvailableAt: eventEnd,
   });
-  expect(settlement().getByText(/From the 5 min price forecast/)).toBeVisible();
+  expect(settlement().getByText(/5 min Coinbase forecast/)).toBeVisible();
   expect(chart().getByText('15 sec')).toBeVisible();
 });
 
-test('keeps the Coinbase chart available when BRTI settlement cannot be estimated and explains unsupported horizons', async () => {
+test('projects the closing price from Coinbase candles alone and explains unsupported horizons', async () => {
   const now = eventEnd - 60_000;
   const view = await renderLiveEstimates({
     now,
     markets: [market],
     chartModel: { status: 'unavailable' },
     feedOverrides: {
-      benchmark: null,
       marketAvailableAt: eventStart,
       candlesAvailableAt: now,
       candles: createSpotCandles(now),
     },
   });
-  expect(position().getByText(/Coinbase spot proxy/)).toBeVisible();
+  expect(position().getByText(/Coinbase BTC-USD/)).toBeVisible();
   expect(chart().getByText('1 min')).toBeVisible();
   expect(chart().getByText('Configured chart model unavailable.')).toBeVisible();
   expect(chart().getByText(/Chart heuristic · unvalidated/)).toBeVisible();
-  expect(settlement().getByText('Settlement estimate unavailable')).toBeVisible();
-  expect(settlement().getByText(/spot.*index|Coinbase.*BRTI/i)).toBeVisible();
-  expect(settlement().queryByText(/\d%/)).not.toBeInTheDocument();
+  expect(settlement().getByText('Expected Coinbase price at close')).toBeVisible();
+  expect(settlement().getByText(/Kalshi publishes the official result/)).toBeVisible();
   await view.user.type(chart().getByRole('combobox', { name: 'Price horizon' }), '15 sec{Enter}');
   expect(chart().getByText('Insufficient chart evidence')).toBeVisible();
   expect(chart().queryByText('Expected price')).not.toBeInTheDocument();
@@ -151,9 +137,10 @@ test('shows the developing reversal, its observed levels and its limited reach b
   for (const [label, value] of [
     ['Market structure', 'Possible reversal'],
     ['Chart confirmation', 'Mixed'],
-    ['Nearest support', '$91.20'],
-    ['Nearest resistance', '$101.14'],
-    ['Chart objective', '$91.20'],
+    // The nearest edges of the fitted bands around the $90.50 and $100.50 pivots.
+    ['Nearest support', '$90.73'],
+    ['Nearest resistance', '$100.28'],
+    ['Chart objective', '$90.73'],
     ['Invalidation level', '$103.63'],
     ['Objective within horizon price scale', 'No'],
     ['Historical moves sampled', '3'],
@@ -164,7 +151,7 @@ test('shows the developing reversal, its observed levels and its limited reach b
 
 test('a different official target can reverse the settlement call while unrelated trading activity leaves the displayed forecast intact', async () => {
   const now = eventEnd - 65_000;
-  const feed = fallingIndex(now, 50_050);
+  const feed = fallingSpot(now, 50_050);
   const read = async (contract, extra) => {
     const view = await renderLiveEstimates({
       now,
@@ -194,64 +181,34 @@ test('a different official target can reverse the settlement call while unrelate
   expect(changed.chart).toBe(original.chart);
   expect(original.position).toContain('Above target');
   expect(changed.position).toContain('Below target');
-  expect(original.settlement).toContain('Leans UP');
-  expect(changed.settlement).toContain('Leans DOWN');
+  expect(original.settlement).toContain('Coinbase estimate · UP');
+  expect(changed.settlement).toContain('Coinbase estimate · DOWN');
 });
 
-test('labels projected tails, a locked comparison, a complete local average and an official result', () => {
-  const projected = {
-    status: 'available',
-    quality: 'chart-path-assumption',
-    chartMode: 'trained',
-    horizonSeconds: 60,
-    probabilityYes: 1 - Number.EPSILON,
-    probabilityNo: Number.EPSILON,
-    observedSampleCount: 0,
-  };
-  const { rerender } = render(<ChartSettlement projection={projected} />);
+test('labels spot probabilities and switches to the exchange result on finalization', () => {
+  const { rerender } = render(
+    <ChartSettlement
+      projection={{
+        status: 'available',
+        spotSide: 'UP',
+        chartMode: 'trained',
+        horizonSeconds: 60,
+        probabilityYes: 1 - Number.EPSILON,
+        probabilityNo: Number.EPSILON,
+        expectedSpotClose: 50030,
+        target: 50000,
+      }}
+    />,
+  );
   expect(settlement().getByText('>99.9%')).toBeVisible();
   expect(settlement().getByText('<0.1%')).toBeVisible();
   expect(settlement().getByText(/Trained chart model/)).toBeVisible();
   rerender(
     <ChartSettlement
-      projection={{
-        ...projected,
-        quality: 'locked-local-comparison',
-        probabilityYes: 1,
-        probabilityNo: 0,
-        localResult: 'YES',
-        observedSampleCount: 58,
-      }}
+      projection={{ status: 'resolved', officialResult: { result: 'NO', settlementPrice: 49980 } }}
     />,
   );
-  expect(settlement().getByText('UP locked by observed readings')).toBeVisible();
-  expect(settlement().getByText('100.0%')).toBeVisible();
-  expect(settlement().queryByText(/Uncalibrated/)).not.toBeInTheDocument();
-  rerender(
-    <ChartSettlement
-      projection={{
-        status: 'available',
-        quality: 'complete-local-window',
-        probabilityYes: 0,
-        probabilityNo: 1,
-        localResult: 'NO',
-        expectedSettlement: 49_999,
-        observedSampleCount: 60,
-      }}
-    />,
-  );
-  expect(settlement().getByText('Local DOWN')).toBeVisible();
-  expect(settlement().getByText(/Awaiting Kalshi’s official result/)).toBeVisible();
-  rerender(
-    <ChartSettlement
-      projection={{
-        status: 'resolved',
-        quality: 'official-finalized',
-        officialResult: { result: 'YES', settlementPrice: 50_000 },
-      }}
-    />,
-  );
-  expect(settlement().getByText('Official UP')).toBeVisible();
-  expect(settlement().getByText(/Kalshi finalized the contract at \$50,000.00/)).toBeVisible();
+  expect(settlement().getByText('Official DOWN')).toBeVisible();
+  expect(settlement().getByText(/Kalshi finalized the contract at \$49,980.00/)).toBeVisible();
   expect(settlement().queryByText(/%/)).not.toBeInTheDocument();
 });

@@ -7,7 +7,6 @@ import {
 export const KALSHI_SERIES_TICKER = 'KXBTC15M';
 export const KALSHI_OUTCOME_DEFINITION = 'kalshi-btc15m-brti-average-v1';
 export const KALSHI_RULES_URL = 'https://assets.kalshi.com/contract_terms/CRYPTO.pdf';
-const BENCHMARK_HISTORY_WINDOW_MS = 60 * 60_000;
 const MARKET_TICKER = /^KXBTC15M-\d{2}[A-Z]{3}\d{6}-\d{2}$/;
 const EVENT_TICKER = /^KXBTC15M-\d{2}[A-Z]{3}\d{6}$/;
 const DECIMAL = /^\d+(?:\.\d+)?$/;
@@ -135,64 +134,3 @@ export const parseKalshiMarket = (payload, series, receivedAt = Date.now(), opti
     receivedAt,
   };
 };
-
-// /cfbenchmarks/values supplies the last hour of raw RTI values. Keep that history
-// for source-matched volatility instead of discarding all but the last 20 minutes.
-// PER_SECOND excludes 200 ms ticks; duplicates must never count as extra seconds.
-export function parseKalshiBenchmark(payload, receivedAt = Date.now()) {
-  const rows = payload?.data?.payload;
-  if (payload?.data?.error || !Array.isArray(rows) || rows.length > 5_000) {
-    throw new KalshiDataError('CF Benchmarks returned invalid BRTI samples.');
-  }
-  const samplesByTime = new Map();
-  for (const row of rows) {
-    const price =
-      typeof row?.value === 'string' && /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(row.value)
-        ? Number(row.value)
-        : NaN;
-    if (
-      !Number.isSafeInteger(row?.time) ||
-      row.time <= 0 ||
-      row.time % 1_000 !== 0 ||
-      row.time > receivedAt + 1_000 ||
-      !Number.isFinite(price) ||
-      price <= 0
-    ) {
-      throw new KalshiDataError('CF Benchmarks returned invalid BRTI samples.');
-    }
-    if (row.repeatOfPreviousValue === true || row.time > receivedAt) continue;
-    if (
-      row.amendTime != null &&
-      (!Number.isSafeInteger(row.amendTime) || row.amendTime > receivedAt)
-    ) {
-      throw new KalshiDataError('CF Benchmarks returned invalid amendment metadata.');
-    }
-    if (row.time <= receivedAt - BENCHMARK_HISTORY_WINDOW_MS) continue;
-    const previous = samplesByTime.get(row.time);
-    if (previous && previous.price !== price) {
-      throw new KalshiDataError('CF Benchmarks returned conflicting BRTI samples.');
-    }
-    samplesByTime.set(row.time, { time: row.time, price });
-  }
-  const samples = [...samplesByTime.values()].sort((first, second) => first.time - second.time);
-  const current = samples.at(-1) ?? null;
-  const isFresh = current !== null && receivedAt - current.time <= 5_000;
-  return {
-    status: isFresh ? 'live' : 'stale',
-    available: isFresh,
-    source: 'CF Benchmarks BRTI',
-    current,
-    samples,
-    history: {
-      windowMinutes: 60,
-      sampleCount: samples.length,
-      expectedSampleCount: 3_600,
-      missingSampleCount: 3_600 - samples.length,
-      coverage: samples.length / 3_600,
-      firstSampleAt: samples[0]?.time ?? null,
-      lastSampleAt: current?.time ?? null,
-    },
-    receivedAt,
-    reason: isFresh ? null : 'The official BRTI feed has no fresh per-second values.',
-  };
-}

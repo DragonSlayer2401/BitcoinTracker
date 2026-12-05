@@ -1,6 +1,5 @@
 // Source and instrument identity are part of the feature definition. USDT stays denominated in USDT.
 export const marketSources = {
-  'cf-brti': { venue: 'CF Benchmarks', instrument: 'BRTI', currency: 'USD', basis: 'index' },
   'coinbase-btc-usd': {
     venue: 'Coinbase Exchange',
     instrument: 'BTC-USD',
@@ -17,6 +16,62 @@ export const marketSources = {
 
 export const isMarketTime = (value) =>
   Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000;
+
+// Product-specific endpoints can omit redundant tags. Any tags a row actually
+// carries must agree with the series under which the dashboard will display it.
+const sourceNames = {
+  'coinbase-btc-usd': ['coinbase-btc-usd', 'coinbase', 'coinbase-exchange', 'Coinbase Exchange'],
+  'bybit-btcusdt': ['bybit-btcusdt', 'bybit', 'bybit-linear', 'Bybit'],
+};
+const sourceKinds = {
+  'coinbase-btc-usd': ['spot', 'proxy', 'coinbase'],
+  'bybit-btcusdt': ['linear-perpetual', 'perpetual', 'derivative', 'bybit'],
+};
+export const matchesMarketIdentity = (row, sourceId) => {
+  const source = Object.hasOwn(marketSources, sourceId) && marketSources[sourceId];
+  if (!row || typeof row !== 'object' || Array.isArray(row) || !source) return false;
+  const tag = row.source;
+  const names = sourceNames[sourceId];
+  const kinds = sourceKinds[sourceId];
+  const validSource =
+    tag === undefined ||
+    (typeof tag === 'string'
+      ? names.includes(tag)
+      : tag?.id === sourceId &&
+        (tag.venue === undefined || names.includes(tag.venue)) &&
+        (tag.kind === undefined || kinds.includes(tag.kind)));
+  return (
+    validSource &&
+    (row.priceSourceId === undefined || row.priceSourceId === sourceId) &&
+    (row.sourceKind === undefined || kinds.includes(row.sourceKind)) &&
+    (row.basis === undefined || row.basis === source.basis) &&
+    (row.sourceId === undefined || row.sourceId === sourceId) &&
+    (row.venue === undefined || names.includes(row.venue)) &&
+    (row.currency === undefined || row.currency === source.currency) &&
+    [row.instrument, row.productId, row.product_id, row.product, row.symbol].every(
+      (product) => product === undefined || product === source.instrument,
+    )
+  );
+};
+export const matchesObservedPriceSeries = (
+  row,
+  sourceId,
+  construction,
+  provenance = 'original-recording',
+) =>
+  matchesMarketIdentity(row, sourceId) &&
+  (row.construction === undefined || row.construction === construction) &&
+  (row.provenance === undefined || row.provenance === provenance);
+
+export const isCoinbaseMinuteSeries = (series) =>
+  series?.sourceId === 'coinbase-btc-usd' &&
+  series.instrument === 'BTC-USD' &&
+  series.currency === 'USD' &&
+  series.construction === 'native-minutes' &&
+  series.recordingId == null &&
+  series.connectionId == null &&
+  matchesMarketIdentity(series, 'coinbase-btc-usd');
+
 export const compareText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 const isId = (value) => typeof value === 'string' && value.length > 0 && value.length <= 512;
 const numeric = (value) =>
@@ -32,7 +87,6 @@ const validSequence = (value) =>
   (typeof value === 'string' && /^\d{1,40}$/.test(value)) ||
   (Number.isSafeInteger(value) && value >= 0);
 const sourcesForKind = {
-  reference: ['cf-brti'],
   trade: ['coinbase-btc-usd', 'bybit-btcusdt'],
   heartbeat: ['coinbase-btc-usd'],
   candle: ['coinbase-btc-usd'],
@@ -76,6 +130,7 @@ export const projectMarketObservation = (row) => {
     !source ||
     !Object.hasOwn(sourcesForKind, row.kind) ||
     !sourcesForKind[row.kind].includes(row.sourceId) ||
+    !matchesMarketIdentity(row, row.sourceId) ||
     source.instrument !== row.instrument ||
     source.currency !== row.currency ||
     !isId(row.id) ||
@@ -146,7 +201,7 @@ export const projectMarketObservation = (row) => {
     if (!Number.isSafeInteger(row.connectionId) || row.connectionId < 0) return null;
     base.connectionId = row.connectionId;
   }
-  if (row.kind === 'reference' || row.kind === 'candle') {
+  if (row.kind === 'candle') {
     if (row.revision != null && (!Number.isSafeInteger(row.revision) || row.revision < 1))
       return null;
     if (
@@ -158,19 +213,6 @@ export const projectMarketObservation = (row) => {
       return null;
     base.revision = row.revision ?? null;
     base.amendedAt = row.amendedAt ?? null;
-    if (row.kind === 'reference') {
-      if (
-        !price(row.price) ||
-        row.eventAt % 1000 ||
-        (row.repeatOfPreviousValue != null && typeof row.repeatOfPreviousValue !== 'boolean')
-      )
-        return null;
-      return {
-        ...base,
-        price: row.price,
-        repeatOfPreviousValue: row.repeatOfPreviousValue === true,
-      };
-    }
     const { startAt, endAt, open, high, low, close, volume } = row;
     if (
       !isMarketTime(startAt) ||
@@ -262,25 +304,6 @@ export const projectMarketObservation = (row) => {
   return bids && asks ? { ...base, bids, asks } : null;
 };
 
-// Original captures keep the WebSocket sequence in the raw envelope. The archive's
-// capture sequence and ordinal describe local storage and cannot stand in for it.
-const readBenchmarkSequence = (rawPayload) => {
-  if (typeof rawPayload !== 'string') return null;
-  try {
-    const frame = JSON.parse(rawPayload);
-    if (
-      frame?.type === 'cfbenchmarks_value' &&
-      frame.msg?.index_id === 'BRTI' &&
-      Number.isSafeInteger(frame.seq) &&
-      frame.seq >= 0
-    )
-      return frame.seq;
-  } catch {
-    // An archived value may have independently verifiable clocks but no usable sequence.
-  }
-  return null;
-};
-
 // event-source-record-v1 inputs have already passed the recording loader's integrity and
 // normalization replay checks. Neither Kalshi contract metadata nor its binary book enters here.
 export const projectCaptureRows = (record) => {
@@ -294,7 +317,8 @@ export const projectCaptureRows = (record) => {
     record.availableAt < record.receivedAt
   )
     return [];
-  const sourceId = record.sourceKind === 'coinbase' ? 'coinbase-btc-usd' : 'cf-brti';
+  if (record.sourceKind !== 'coinbase') return [];
+  const sourceId = 'coinbase-btc-usd';
   const base = {
     sourceId,
     recordingId: record.sourceId,
@@ -316,69 +340,7 @@ export const projectCaptureRows = (record) => {
   });
   const input = record.input;
   const normalized = record.normalized;
-  if (record.sourceKind === 'kalshi' || record.sourceKind === 'historical') {
-    if (input.kind === 'capture-stopped') return [gap('capture_stopped')];
-    if (
-      input.kind === 'reference-status' &&
-      ['stopped', 'unauthorized', 'unavailable', 'not-configured', 'stale'].includes(input.status)
-    )
-      return [gap('feed_unavailable')];
-    if (
-      !['benchmark-frame', 'benchmark-rest'].includes(input.kind) ||
-      !['accepted', 'partial'].includes(normalized?.disposition) ||
-      !Array.isArray(normalized?.observations)
-    )
-      return [];
-    const streamIdentity =
-      input.kind === 'benchmark-frame'
-        ? {
-            sequence: readBenchmarkSequence(input.rawPayload),
-            connectionId:
-              Number.isSafeInteger(input.connectionId) && input.connectionId > 0
-                ? input.connectionId
-                : null,
-          }
-        : {};
-    return normalized.observations.flatMap((observation, index) => {
-      if (
-        observation?.source?.id !== sourceId ||
-        observation.indexId !== 'BRTI' ||
-        observation.canonicalSecond !== true ||
-        observation.receivedAt !== record.receivedAt ||
-        [
-          'firstSeenAt',
-          'sourcePublishedAt',
-          'providerReceivedAt',
-          'providerSentAt',
-          'responseServerAt',
-        ].some(
-          (field) =>
-            observation[field] != null &&
-            (!isMarketTime(observation[field]) || observation[field] > record.receivedAt),
-        )
-      )
-        return [];
-      return [
-        {
-          ...base,
-          ...streamIdentity,
-          kind: 'reference',
-          id: record.id + ':' + index,
-          eventAt: observation.sourceCalculatedAt,
-          price: observation.value,
-          amendedAt: observation.sourceAmendedAt,
-          revision: observation.revision,
-          sourcePublishedAt: observation.sourcePublishedAt,
-          sourceReceivedAt: observation.providerReceivedAt,
-          providerSentAt: observation.providerSentAt,
-          responseServerAt: observation.responseServerAt,
-          repeatOfPreviousValue: observation.repeatOfPreviousValue,
-          receiptKind: input.kind === 'benchmark-rest' ? 'batch' : 'per-message',
-        },
-      ];
-    });
-  }
-  if (record.sourceKind !== 'coinbase' || !normalized) return [];
+  if (!normalized) return [];
   const rows = [];
   if (input.kind === 'connection' && input.state !== 'connected') rows.push(gap('disconnect'));
   else if (
@@ -404,6 +366,7 @@ export const projectCaptureRows = (record) => {
   const observed = normalized.observation;
   if (
     observed?.source?.id !== sourceId ||
+    !matchesMarketIdentity(observed, sourceId) ||
     observed.instrument !== base.instrument ||
     observed.receivedAt !== record.receivedAt ||
     normalized.disposition !== 'accepted'

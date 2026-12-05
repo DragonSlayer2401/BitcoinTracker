@@ -36,6 +36,7 @@ const compareRecords = (first, second) =>
 const provenance = (record) => ({
   sourceRecordId: record.id,
   captureSourceId: record.sourceId,
+  captureSequence: record.captureSequence,
   provenance: record.provenance,
   availableAt: record.availableAt,
   receivedAt: record.receivedAt,
@@ -115,10 +116,7 @@ const safeContract = (market, record, referenceHistory) => {
     ]),
     specification: safeSpecification(market.specification),
     reference: {
-      sourceId: 'cf-brti',
-      sourceKind: 'official',
-      instrument: 'BRTI',
-      currency: 'USD',
+      ...pick(market.reference, ['sourceId', 'sourceKind', 'instrument', 'currency']),
       openingLevel,
       availableAt: knownReference?.availableAt ?? null,
       firstSeenAt: knownReference?.firstSeenAt ?? null,
@@ -160,10 +158,8 @@ export const createEventReplay = ({
   let clockAt = 0;
   let contracts;
   let openingLevels;
-  let references;
   let bookSources;
   let spotSources;
-  let feedStatuses;
   let issues;
   let seenIds;
   let retrospectiveRecordsSeen;
@@ -172,10 +168,8 @@ export const createEventReplay = ({
     processedAt = 0;
     contracts = new Map();
     openingLevels = new Map();
-    references = new Map();
     bookSources = new Map();
     spotSources = new Map();
-    feedStatuses = new Map();
     issues = [];
     seenIds = new Map();
     retrospectiveRecordsSeen = 0;
@@ -233,8 +227,6 @@ export const createEventReplay = ({
             );
           }
         }
-        for (const [time, observation] of references)
-          if (observation.sourceRecordId === record.id) references.delete(time);
         for (const [ticker, contract] of contracts)
           if (contract.sourceRecordId === record.id) {
             contracts.delete(ticker);
@@ -302,38 +294,6 @@ export const createEventReplay = ({
       openingLevels.set(market.ticker, history);
       contracts.set(market.ticker, contract);
     }
-    for (const observation of normalized.observations ?? []) {
-      const calculatedAt = observation.sourceCalculatedAt;
-      if (
-        observation.source?.id !== 'cf-brti' ||
-        observation.indexId !== 'BRTI' ||
-        !isTime(calculatedAt) ||
-        calculatedAt > record.receivedAt ||
-        !isTime(observation.receivedAt) ||
-        observation.receivedAt > record.receivedAt ||
-        [
-          'firstSeenAt',
-          'sourceAmendedAt',
-          'sourcePublishedAt',
-          'providerReceivedAt',
-          'providerSentAt',
-        ].some((field) => isTime(observation[field]) && observation[field] > record.receivedAt)
-      ) {
-        addIssue(record, 'invalid_or_future_reference_observation');
-        continue;
-      }
-      references.set(calculatedAt, { ...copy(observation), ...provenance(record) });
-    }
-    if (input.kind === 'reference-status')
-      feedStatuses.set(record.sourceId, {
-        status: input.status,
-        availableAt: record.availableAt,
-      });
-    if (input.kind === 'capture-stopped')
-      feedStatuses.set(record.sourceId, {
-        status: 'stopped',
-        availableAt: record.availableAt,
-      });
     if (!input.kind?.startsWith('book-') && input.kind !== 'capture-stopped') return;
     const source = getBookSource(record);
     try {
@@ -383,29 +343,6 @@ export const createEventReplay = ({
       throw new TypeError('Replay needs a contract ticker.');
     advanceTo(at);
     const startsAt = at - lookbackMs;
-    const observations = [...references.values()]
-      .filter(
-        (observation) =>
-          observation.sourceCalculatedAt > startsAt &&
-          observation.sourceCalculatedAt <= at &&
-          observation.canonicalSecond === true &&
-          observation.repeatOfPreviousValue === false,
-      )
-      .sort((first, second) => first.sourceCalculatedAt - second.sourceCalculatedAt);
-    const latest = observations.at(-1) ?? null;
-    const referenceStatus = latest ? feedStatuses.get(latest.captureSourceId) : null;
-    const statusBlocks =
-      referenceStatus &&
-      referenceStatus.availableAt >= latest.availableAt &&
-      ['stopped', 'unauthorized', 'unavailable', 'not-configured', 'stale'].includes(
-        referenceStatus.status,
-      );
-    const referenceAvailable = Boolean(
-      latest &&
-      at - latest.sourceCalculatedAt <= freshnessMs &&
-      at - latest.receivedAt <= freshnessMs &&
-      !statusBlocks,
-    );
     const spotObservations = [];
     const spotStates = [];
     for (const source of spotSources.values()) {
@@ -432,7 +369,16 @@ export const createEventReplay = ({
     );
     const spotState = spotStates.find((state) => state.available) ?? spotStates[0] ?? null;
     const spotLatest =
-      spotObservations.findLast((observation) => observation.price != null) ?? null;
+      spotObservations.findLast(
+        (observation) =>
+          spotState?.available &&
+          observation.captureSourceId === spotState.captureSourceId &&
+          observation.captureSequence === spotState.captureSequence &&
+          observation.connectionId === spotState.connectionId &&
+          observation.price != null &&
+          observation.time >= at - freshnessMs &&
+          observation.receivedAt >= at - freshnessMs,
+      ) ?? null;
     const candidates = [];
     const independentSnapshots = [];
     for (const source of bookSources.values()) {
@@ -471,38 +417,26 @@ export const createEventReplay = ({
       candidates[0] ??
       null;
     const contract = contracts.get(ticker) ?? null;
-    const expectedSamples = Math.floor(at / 1000) - Math.floor(startsAt / 1000);
     const reasons = [];
     if (!contract) reasons.push('contract_not_available_as_of');
     if (contract && contract.reference.openingLevel === null)
       reasons.push('opening_reference_not_available_as_of');
-    if (!referenceAvailable) reasons.push('official_reference_missing_or_stale');
-    if (observations.length < expectedSamples) reasons.push('missing_reference_samples');
+    if (!spotState?.available || !spotLatest) reasons.push('coinbase_price_missing_or_stale');
     if (contract && contract.specification?.outcomeRulesVerified !== true)
       reasons.push('outcome_rules_not_verified');
     return copy({
-      schemaVersion: 'event-asof-v1',
+      schemaVersion: 'event-asof-v2',
       ticker,
       decisionAt: at,
       contract,
       modelInputs: {
-        reference: {
-          sourceId: 'cf-brti',
-          sourceKind: 'official',
-          observations,
-          latest,
-          available: referenceAvailable,
-          sourceAgeMs: latest ? at - latest.sourceCalculatedAt : null,
-          provenance: latest?.provenance ?? null,
-          sourceAgencyOutage: null,
-        },
         spot: {
           sourceId: 'coinbase-btc-usd',
-          sourceKind: 'proxy',
+          sourceKind: 'spot',
           observations: spotObservations,
           latest: spotLatest,
-          available: spotState?.available === true,
-          reason: spotState?.reason ?? 'spot_not_recorded',
+          available: spotLatest !== null,
+          reason: spotLatest ? null : (spotState?.reason ?? 'spot_price_unavailable'),
           health: spotState,
           provenance: spotLatest?.provenance ?? null,
         },
@@ -510,13 +444,6 @@ export const createEventReplay = ({
       tradingInputs: { kalshiBook, independentRestBooks: independentSnapshots },
       quality: {
         reasons,
-        referenceCoverage: {
-          windowStartExclusive: startsAt,
-          windowEndInclusive: at,
-          expectedSamples,
-          availableSamples: observations.length,
-          missingSamples: expectedSamples - observations.length,
-        },
         observedIssues: issues,
         orderbookDepthAvailable: kalshiBook?.available === true,
         orderbookReasons: kalshiBook?.available ? [] : ['historical_orderbook_depth_unavailable'],

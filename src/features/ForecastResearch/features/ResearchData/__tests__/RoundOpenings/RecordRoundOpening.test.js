@@ -10,18 +10,11 @@ import { promisify } from 'node:util';
 // statements can retain a Windows file handle until the process releases them.
 it.each([
   [
-    'race',
-    'serializes different sources and reference revisions across two connections and restart',
-  ],
-  ['UP', 'preserves an opening UP through changed forecasts, switching rounds and close'],
-  ['DOWN', 'preserves an opening DOWN through changed forecasts, switching rounds and close'],
-  ['PASS', 'preserves an opening PASS through changed forecasts, switching rounds and close'],
-  [
-    'delayedWrite',
-    'retains missed coverage and forbids a backdated call when an on-time write is delayed',
+    'supportTrial',
+    'promotes once on a complete fresh block and rolls future calls back to the incumbent',
   ],
   ['warmup', 'keeps the latest pre-opening evidence across server instances'],
-  ['upgrade', 'records new openings and preserves account reconciliation on an older archive'],
+  ['upgrade', 'records new openings and recognizes finalized rounds on an older archive'],
   [
     'preRound',
     'freezes the pre-round call across writers, reference linking, restart and settlement',

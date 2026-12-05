@@ -5,6 +5,10 @@ import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import {
+  directionalBenchmarkPolicy,
+  validateMarketSnapshotSources,
+} from '../../src/features/ForecastResearch/features/EventDatasets/utils/directionalBenchmarks.utils.js';
 
 export const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -13,6 +17,11 @@ export const readMarketManifest = async (directory) => {
   const { datasetId, ...identity } = manifest;
   assert.equal(manifest.schemaVersion, 'market-foundation-manifest-v1');
   assert.equal(sha256(JSON.stringify(identity)), datasetId, 'Market manifest identity mismatch');
+  assert.deepEqual(
+    manifest.configuration?.direction,
+    directionalBenchmarkPolicy,
+    'Expected a Coinbase BTC-USD minute-price panel.',
+  );
   return manifest;
 };
 
@@ -35,6 +44,7 @@ export const visitMarketSnapshots = async (directory, manifest, visit) => {
       assert.equal(snapshot.decisionAt, nextDecision);
       assert.equal(snapshot.lookbackMs, lookbackMs);
       assert.equal(snapshot.provenance, provenance);
+      validateMarketSnapshotSources(snapshot);
       await visit(snapshot, sha256(line));
       nextDecision += direction.gridMs;
     }

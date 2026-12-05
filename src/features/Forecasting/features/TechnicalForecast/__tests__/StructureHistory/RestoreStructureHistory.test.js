@@ -3,7 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { openBrowserStructureStore } from '../../utils/browserStructureStore.utils';
 import { createTechnicalStructureTracker } from '../../utils/technicalStructure.utils';
 import { createChartPriceInput } from '../../utils/chartPriceInput.utils';
-import { createLiveChartSession } from '../../../LiveEstimates/utils/liveChartForecast.utils';
+import { createLiveChartSession } from '../../../LiveEstimates/utils/liveChartForecast.utils.js';
 
 const minute = 60_000;
 const start = Date.UTC(2026, 11, 1, 6);
@@ -82,7 +82,7 @@ it('restores technical structure without changing the price forecast and keeps t
     'synthetic-fixture',
   ]);
   expect(JSON.stringify(original.evidence)).toBe(originalBytes);
-  expect(() => createTechnicalStructureTracker([{ ...next, sourceId: 'cf-brti' }])).toThrow();
+  expect(() => createTechnicalStructureTracker([{ ...next, sourceId: 'other-market' }])).toThrow();
   const fields = JSON.parse(next.zones.identity);
   fields[1] += minute;
   const wrongIdentity = JSON.stringify(fields);
@@ -135,4 +135,32 @@ it('can describe independently received same-source history before the first liv
   expect(
     evidence.timeframes.find((frame) => frame.intervalSeconds === 60).levels.observedRange,
   ).toMatchObject({ barCount: 30, startAt: start, endAt: asOf, availableAt: asOf });
+});
+
+it('rebuilds legacy bands and dependent patterns from checkpoint prices at the saved cutoff', () => {
+  const live = createLiveChartSession();
+  const tracker = createTechnicalStructureTracker();
+  for (let count = 8; count <= 23; count++) observeSpot(live, tracker, count);
+  const saved = tracker.checkpoint(sourceId, provenance);
+  const legacy = JSON.parse(JSON.stringify(saved));
+  legacy.zones.schemaVersion = 'structure-zone-session-v1';
+  for (const { zone } of legacy.zones.frames[60].states) {
+    zone.lower = 1;
+    zone.upper = 1000;
+    delete zone.pivotPoints;
+  }
+  const archive = JSON.stringify(legacy);
+  const restored = createTechnicalStructureTracker([legacy]);
+  const updated = restored.observe(live.getObservedPrices());
+  const zones = updated.timeframes.find((frame) => frame.intervalSeconds === 60).levels.zones;
+  expect(updated.decisionAt).toBe(saved.zones.decisionAt);
+  expect(zones.length).toBeGreaterThan(0);
+  expect(zones.every((zone) => zone.lower > 90 && zone.upper < 110)).toBe(true);
+  const next = restored.checkpoint(sourceId, provenance);
+  expect(next.zones.schemaVersion).toBe('structure-zone-session-v2');
+  expect(next.history).toEqual(saved.history);
+  expect(createTechnicalStructureTracker([next]).observe(live.getObservedPrices())).toEqual(
+    updated,
+  );
+  expect(JSON.stringify(legacy)).toBe(archive);
 });

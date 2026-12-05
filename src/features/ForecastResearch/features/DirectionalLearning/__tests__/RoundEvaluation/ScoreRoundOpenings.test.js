@@ -10,13 +10,9 @@ import {
   createNextRoundDecision,
   createNextRoundTechnical,
 } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
+import { createOpeningReference } from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
 import {
-  createOpeningReference,
-  createOpeningTechnical,
-  createOpeningDecision,
-} from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
-import {
-  indexFeeds,
+  coinbaseFeeds,
   marketAt,
   marketStart,
   observe,
@@ -30,8 +26,23 @@ const at = (i) => marketStart + i * openingRoundDurationMs;
 const rowAt = (i, step = 0.02) => {
   const round = getOpeningRound(at(i));
   const cutoff = at(i) - 60000;
-  const { sample, structure } = observe(indexFeeds(cutoff, 50000, step), cutoff);
-  const technical = createNextRoundTechnical(round, sample, structure, null);
+  const { sample } = observe(coinbaseFeeds(cutoff, 50000, step), cutoff);
+  const technical = {
+    schemaVersion: 'round-opening-technical-v2',
+    modelVersion: 'coinbase-opening-path-v1',
+    roundKey: round.key,
+    decisionAt: cutoff,
+    series: sample.issue.series,
+    provenance: sample.issue.provenance,
+    anchor: sample.issue.anchor,
+    trend: {
+      side: step > 0 ? 'UP' : 'DOWN',
+      method: 'primary_path_trend',
+      targetStartsAt: round.startsAt,
+      targetExpiresAt: round.expiresAt,
+    },
+    pricePaths: { id: 'recorded-paths', primaryPathId: 'recorded-primary' },
+  };
   const technicalIssuedAt = cutoff + 500;
   const decision = createNextRoundDecision(round, technical, technicalIssuedAt);
   return {
@@ -53,7 +64,7 @@ const official = (i, result, recordedAt = at(i + 1) + 1000) => {
   };
   const outcome = getKalshiOutcome(market, recordedAt);
   return {
-    source: 'test-exchange',
+    source: 'chart_evidence_events',
     contract: getKalshiContract(market),
     outcome,
     recordedAt,
@@ -61,6 +72,32 @@ const official = (i, result, recordedAt = at(i + 1) + 1000) => {
   };
 };
 const empty = (i) => ({ opening: { round: getOpeningRound(at(i)) }, outcomes: [] });
+
+it('scores a Coinbase trade-only opening and rejects a mismatched instrument', () => {
+  const record = rowAt(0);
+  const { round, technicalIssuedAt } = record.opening;
+  const cutoff = round.startsAt - 60_000;
+  const { sample } = observe({}, cutoff);
+  const trades = [50_010, 50_000].map((price, i) => ({
+    sourceId: 'coinbase-btc-usd',
+    instrument: 'BTC-USD',
+    time: cutoff - 1000 + i * 500,
+    price,
+    receivedAt: cutoff,
+    availableAt: cutoff,
+  }));
+  const technical = createNextRoundTechnical(round, { ...sample, spotTrades: trades }, null, null);
+  record.opening.technical = technical;
+  record.opening.decision = createNextRoundDecision(round, technical, technicalIssuedAt);
+  record.outcomes = [official(0, 'no')];
+  const score = () => evaluateRoundOpenings({ rounds: [record], asOf: at(2) });
+  expect(score().accuracy).toMatchObject({ n: 1, correct: 1 });
+  record.opening.technical = {
+    ...technical,
+    series: { ...technical.series, instrument: 'ETH-USD' },
+  };
+  expect(score().coverage.invalid).toBe(1);
+});
 
 it('counts each scheduled interval once and pairs the incumbent and baselines on the same resolved original calls', () => {
   const first = rowAt(0);
@@ -98,8 +135,6 @@ it('counts each scheduled interval once and pairs the incumbent and baselines on
   expect(results.baselines.alwaysDown.baselineCorrect).toBe(1);
   // The immediately previous contract is still trading at pre-open issuance.
   expect(results.baselines.priorFinalized).toMatchObject({ n: 1, missing: 2, baselineCorrect: 0 });
-  expect(results.price.settlementDisplacement).toEqual({ n: 0, maeUsd: null, meanErrorUsd: null });
-  expect(results.price.brtiAnchorToOfficialAverage).toMatchObject({ n: 3, correct: 1 });
   expect(results.calibration).toMatchObject({ n: 0, brier: null });
   expect(results.linkage).toMatchObject({ scheduled_contract: 3 });
   expect(results.issueTiming).toMatchObject({ n: 4, meanLeadMs: 59500 });
@@ -155,29 +190,8 @@ it('quarantines incompatible official labels and exchange identities at their ac
   expect(resolveRoundOutcome(record, at(2) - 1).status).toBe('unresolved');
 });
 
-it('separates legacy and late calls, invalid pre-open evidence, missing forecasts and PASS', () => {
-  const round = getOpeningRound(at(0));
-  const { sample, structure } = observe(indexFeeds(at(0), 50000, 0.02), at(0));
-  const technical = createOpeningTechnical(round, sample, structure);
-  const decision = createOpeningDecision(
-    round,
-    technical,
-    marketAt(at(0), 50000),
-    at(0),
-    at(0) + 10,
-  );
-  const original = {
-    opening: { round, technical, technicalIssuedAt: at(0), technicalObservedAt: at(0), decision },
-    decisionRecordedAt: decision.issuedAt,
-    outcomes: [official(0, 'yes')],
-  };
-  const review = (rows) => evaluateRoundOpenings({ rounds: rows, asOf: at(5) });
-  const legacy = review([original]);
-  expect(legacy.legacy.accuracy.n).toBe(1);
-  expect(legacy.coverage.legacy).toBe(1);
-  expect(legacy.accuracy.n).toBe(0);
-  original.opening.decision = { ...decision, side: 'PASS' };
-  expect(review([original]).coverage.pass).toBe(1);
+it('separates late calls, invalid and missing pre-open evidence', () => {
+  const review = (rounds) => evaluateRoundOpenings({ rounds, asOf: at(5) });
   const late = rowAt(0);
   late.opening.technicalIssuedAt = at(0);
   late.opening.decision = { ...late.opening.decision, issuedAt: at(0) };
@@ -205,18 +219,19 @@ it('pairs only a genuinely observed momentum comparator and reports single-price
     const record = rowAt(i);
     const { round, technicalIssuedAt } = record.opening;
     const cutoff = round.startsAt - 60_000;
-    const feeds = indexFeeds(cutoff);
-    const rows = prices.map((price, index) => ({
-      time: cutoff - (prices.length - index - 1) * 1000,
-      value: String(price),
+    const candles = prices.map((price, i) => ({
+      time: cutoff - (prices.length - i) * 60_000,
+      open: price,
+      close: price,
+      low: price,
+      high: price,
+      volume: 1,
     }));
-    feeds.chartReferenceBatch = { receivedAt: cutoff, rows };
-    feeds.presentationBenchmark.samples = rows.map(({ time, value }) => ({
-      time,
-      price: Number(value),
-    }));
-    const { sample, structure } = observe(feeds, cutoff);
-    record.opening.technical = createNextRoundTechnical(round, sample, structure, null);
+    const { sample, structure, observedPrices } = observe(
+      { candles, candlesAvailableAt: cutoff },
+      cutoff,
+    );
+    record.opening.technical = createNextRoundTechnical(round, sample, structure, observedPrices);
     record.opening.decision = createNextRoundDecision(
       round,
       record.opening.technical,

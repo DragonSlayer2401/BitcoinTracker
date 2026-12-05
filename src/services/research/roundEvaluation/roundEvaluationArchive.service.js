@@ -1,17 +1,15 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { isChartCollectorEvent } from '@/features/ForecastResearch/features/EvidenceCollection/utils/researchRecorder.utils';
-import { getRoundPositionContract } from '@/features/Forecasting/features/RoundForecast/utils/roundPosition.utils';
+import {
+  getOpeningRoundContract,
+  getStoredRoundContract,
+} from '@/features/Forecasting/features/RoundForecast/utils/roundOpeningContract.utils';
 import {
   getOpeningRound,
   openingRoundDurationMs,
 } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
-import {
-  getKalshiContract,
-  getKalshiOutcome,
-  isSameKalshiContract,
-  isVerifiedKalshiOutcome,
-} from '@/features/MarketData/utils/kalshi/contract.utils';
+import { getRoundAssessment } from '@/features/Forecasting/features/RoundForecast/utils/roundAssessment.utils';
 
 const tables = [
   'round_openings',
@@ -21,9 +19,6 @@ const tables = [
   'round_opening_conflicts',
   'round_monitoring_assessments',
   'chart_evidence_events',
-  'advisor_advice',
-  'advisor_events',
-  'paper_events',
 ];
 const requireRecord = (condition, table) => {
   if (!condition) throw new Error('Inconsistent archived record in ' + table + '.');
@@ -44,39 +39,6 @@ const addOutcome = (row, source, sourceRowId, payloadSha256, recordedAt, contrac
     outcome,
   });
 
-// Both account writers preserve the finalized exchange market inside the hashed
-// settlement payload. Require agreement with its captured outcome before using it.
-const readLedgerOutcomes = (db, table, roundsByStart, startAt, endAt, asOf) => {
-  const settlements = db.prepare(`SELECT id,recorded_at,payload,content_hash FROM ${table}
-    WHERE kind='settlement' AND recorded_at BETWEEN ? AND ?
-    AND json_extract(payload,'$.market.startsAt')>=? AND json_extract(payload,'$.market.startsAt')<?
-    ORDER BY recorded_at,id`);
-  let unverified = 0;
-  for (const item of settlements.iterate(startAt, asOf, startAt, endAt)) {
-    const event = decodeHashed(item.payload, item.content_hash, table);
-    requireRecord(
-      event.id === item.id && event.kind === 'settlement' && event.recordedAt === item.recorded_at,
-      table,
-    );
-    const row = roundsByStart.get(event.market.startsAt);
-    const contract = getKalshiContract(event.market);
-    const official = getKalshiOutcome(event.market, event.recordedAt);
-    const stored = table === 'paper_events' ? event.kalshiOutcome : event.outcome;
-    if (
-      !row ||
-      !official ||
-      !isVerifiedKalshiOutcome(stored, contract, event.recordedAt) ||
-      (table === 'advisor_events' && !isSameKalshiContract(event.contract, contract)) ||
-      Object.keys(official).some((key) => official[key] !== stored[key])
-    ) {
-      unverified++;
-      continue;
-    }
-    addOutcome(row, table, item.id, item.content_hash, event.recordedAt, contract, official);
-  }
-  return unverified;
-};
-
 const readRound = (round, asOf, queries) => {
   const { key } = round;
   const issue = queries.technical?.get(key, asOf);
@@ -85,25 +47,32 @@ const readRound = (round, asOf, queries) => {
     : null;
   if (issue)
     requireRecord(
-      technical.roundKey === key && issue.observed_at <= issue.issued_at,
+      (technical === null || technical.roundKey === key) && issue.observed_at <= issue.issued_at,
       'round_openings',
     );
   const saved = queries.decision?.get(key, asOf);
   const decision = saved ? JSON.parse(saved.decision) : null;
   if (saved)
     requireRecord(
-      issue && decision.roundKey === key && decision.issuedAt === saved.issued_at,
+      issue &&
+        (decision === null
+          ? technical === null
+          : decision.roundKey === key && decision.issuedAt === saved.issued_at),
       'round_opening_decisions',
     );
   const reference = queries.reference?.get(key, asOf);
   if (reference) {
     requireRecord(
-      decision?.schemaVersion === 'round-opening-decision-v2' &&
+      (decision?.schemaVersion === 'round-opening-decision-v2' || (saved && decision === null)) &&
         reference.starts_at === round.startsAt &&
         reference.recorded_at >= saved.issued_at,
       'round_opening_references',
     );
-    decision.reference = { ...JSON.parse(reference.reference), recordedAt: reference.recorded_at };
+    if (decision)
+      decision.reference = {
+        ...JSON.parse(reference.reference),
+        recordedAt: reference.recorded_at,
+      };
   }
   const missedAt = queries.gap?.get(key, asOf)?.recorded_at ?? null;
   const status = decision
@@ -130,7 +99,6 @@ const readRound = (round, asOf, queries) => {
     conflicts,
     assessments,
     outcomes: [],
-    fills: [],
   };
   for (const item of queries.assessment?.iterate(key, asOf) ?? []) {
     const assessment = JSON.parse(item.payload);
@@ -146,17 +114,29 @@ const readRound = (round, asOf, queries) => {
         assessment.openingIssuedAt === issue.issued_at,
       'round_monitoring_assessments',
     );
-    assessments.push(assessment);
-    if (assessment.outcome)
+    assessments.push(getRoundAssessment(assessment));
+    if (assessment.outcome) {
+      let contract = getOpeningRoundContract(opening, assessment.issuedAt);
+      if (
+        !contract &&
+        assessment.thesis === null &&
+        reference &&
+        reference.recorded_at <= assessment.issuedAt
+      ) {
+        const stored = JSON.parse(reference.reference);
+        if (stored.availableAt <= reference.recorded_at)
+          contract = getStoredRoundContract(round, stored, assessment.issuedAt);
+      }
       addOutcome(
         row,
         'round_monitoring_assessments',
         item.sequence,
         sha256(item.payload),
         assessment.issuedAt,
-        getRoundPositionContract(opening, assessment.issuedAt),
+        contract,
         assessment.outcome,
       );
+    }
   }
   return row;
 };
@@ -229,52 +209,6 @@ const readEvidence = (db, startAt, endAt, asOf) => {
       event.outcome,
     );
   }
-  if (schema.has('advisor_advice') !== schema.has('advisor_events'))
-    throw new Error('Incomplete advisor ledger in the selected archive.');
-  if (schema.has('advisor_advice')) {
-    const sales =
-      db.prepare(`SELECT d.id AS intent_id,d.evaluated_at,d.summary_payload AS intent,d.summary_hash AS intent_hash,
-      e.id AS event_id,e.recorded_at,e.summary_payload AS execution,e.summary_hash AS event_hash
-      FROM advisor_advice d JOIN advisor_events e ON e.advice_id=d.id
-      WHERE d.action='sell' AND e.kind='fill' AND d.evaluated_at>=? AND d.evaluated_at<? AND e.recorded_at<=?
-      AND json_extract(d.summary_payload,'$.contract.startsAt')>=? AND json_extract(d.summary_payload,'$.contract.startsAt')<?
-      ORDER BY e.recorded_at,e.sequence`);
-    for (const sale of sales.iterate(startAt, endAt, asOf, startAt, endAt)) {
-      const intent = decodeHashed(sale.intent, sale.intent_hash, 'advisor_advice');
-      const event = decodeHashed(sale.execution, sale.event_hash, 'advisor_events');
-      const row = roundsByStart.get(intent.contract?.startsAt);
-      requireRecord(
-        row &&
-          intent.id === sale.intent_id &&
-          intent.action === 'sell' &&
-          intent.evaluatedAt === sale.evaluated_at &&
-          event.kind === 'fill' &&
-          event.action === 'sell' &&
-          event.id === sale.event_id &&
-          event.id === intent.id + ':execution' &&
-          event.adviceId === intent.id &&
-          typeof intent.positionId === 'string' &&
-          event.positionId === intent.positionId &&
-          event.recordedAt === sale.recorded_at &&
-          event.recordedAt >= intent.evaluatedAt &&
-          isSameKalshiContract(event.contract, intent.contract),
-        'advisor_events',
-      );
-      row.fills.push({ account: 'advisor', intent, event });
-    }
-  }
-  const unverifiedLedgerSettlements = {};
-  for (const table of ['paper_events', 'advisor_events']) {
-    if (schema.has(table))
-      unverifiedLedgerSettlements[table] = readLedgerOutcomes(
-        db,
-        table,
-        roundsByStart,
-        startAt,
-        endAt,
-        asOf,
-      );
-  }
   return {
     schemaVersion: 'round-evaluation-evidence-v1',
     startAt,
@@ -283,7 +217,6 @@ const readEvidence = (db, startAt, endAt, asOf) => {
     source: {
       storage: 'local-research-sqlite',
       tables: tables.filter((table) => schema.has(table)),
-      unverifiedLedgerSettlements,
     },
     rounds: [...roundsByStart.values()],
   };

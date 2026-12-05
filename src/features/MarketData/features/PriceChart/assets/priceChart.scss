@@ -30,23 +30,13 @@
       max-width: 100%;
     }
 
-    .chart-source-select,
     .chart-round-select {
       max-width: 100%;
       min-width: 0;
-    }
-    .chart-source-select {
-      width: 9.75rem;
-    }
-    .chart-round-select {
       width: 11.5rem;
     }
   }
 
-  .chart-header .chart-expand-button {
-    font-size: 19px;
-    line-height: 1;
-  }
   .chart-source,
   .chart-tool-notice {
     font-size: 11px;
@@ -172,6 +162,12 @@
   .price-chart-canvas {
     position: absolute;
     inset: 0;
+  }
+  @media (any-pointer: coarse) {
+    .price-chart-renderer svg {
+      // Keep swipes on the chart viewport when ECharts replaces an SVG path during a drag.
+      pointer-events: none;
+    }
   }
   .chart-indicator-panel {
     position: absolute;

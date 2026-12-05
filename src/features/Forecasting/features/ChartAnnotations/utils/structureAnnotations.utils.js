@@ -23,6 +23,31 @@ const validAnchor = (anchor, cutoff) =>
       known(row.availableAt, anchor.confirmedAt),
   );
 
+const zoneLabels = {
+  support: 'Support zone',
+  resistance: 'Resistance zone',
+  contested: 'Contested zone',
+  broken: 'Broken zone',
+  invalidated: 'Invalidated zone',
+  expired: 'Expired zone',
+};
+
+const getZonePivots = (zone) => {
+  const fitted =
+    zone.pivotPoints ??
+    [zone.originalAnchor, ...zone.anchors].flatMap((anchor) =>
+      anchor.geometryAnchors?.length ? anchor.geometryAnchors : [anchor],
+    );
+  if (
+    !Array.isArray(fitted) ||
+    !fitted.length ||
+    !fitted.every((p) => known(p?.time, zone.versionIssuedAt) && positive(p.price))
+  )
+    return null;
+  const points = new Map(fitted.map(({ time, price }) => [time + '/' + price, { time, price }]));
+  return [...points.values()].sort((a, b) => a.time - b.time);
+};
+
 const getZoneAnnotation = (zone, frame, provenance, cutoff, paths) => {
   const { source, detectedAt, originalAnchor, versionIssuedAt, retiredAt } = zone;
   const availableAt = retiredAt ?? versionIssuedAt;
@@ -39,12 +64,17 @@ const getZoneAnnotation = (zone, frame, provenance, cutoff, paths) => {
     !zone.anchors.every((anchor) => validAnchor(anchor, versionIssuedAt)) ||
     !positive(zone.lower) ||
     !positive(zone.upper) ||
-    zone.lower >= zone.upper
+    zone.lower > zone.upper ||
+    (zone.lower === zone.upper && zone.classification !== 'contested')
   )
     return null;
-  const role = zone.currentRole ?? zone.side;
+  const classification =
+    zone.classification ?? (retiredAt ? zone.lifecycleState : (zone.currentRole ?? zone.status));
+  const label = zoneLabels[classification];
+  const pivots = getZonePivots(zone);
+  if (!label || !pivots) return null;
   const supporting =
-    !retiredAt &&
+    (classification === 'support' || classification === 'resistance') &&
     paths?.boundaries?.some(
       (boundary) =>
         boundary.kind === 'zone' &&
@@ -54,13 +84,6 @@ const getZoneAnnotation = (zone, frame, provenance, cutoff, paths) => {
         boundary.lower === zone.lower &&
         boundary.upper === zone.upper,
     );
-  const tests = zone.strength.distinctTests;
-  const reclaim = zone.status === 'broken';
-  const support = zone.side === 'support';
-  const seed =
-    originalAnchor.basis === 'consolidation_boundary'
-      ? 'separated range-edge rejections'
-      : 'a confirmed swing';
   return {
     entityId: zone.id,
     entityVersion: zone.entityVersion,
@@ -74,17 +97,20 @@ const getZoneAnnotation = (zone, frame, provenance, cutoff, paths) => {
     ...(supporting && {
       links: { forecastIssuedAt: paths.decisionAt, pricePathIssueId: paths.id },
     }),
-    geometry: band(detectedAt, availableAt, zone.lower, zone.upper),
-    label: (role === 'support' ? 'Support' : 'Resistance') + ' zone',
+    geometry: {
+      // The rectangle spans the observed reactions. Its separate issue clock
+      // gates the entire shape, including on the first batched history receipt.
+      ...band(pivots[0].time, availableAt, zone.lower, zone.upper),
+      pivots,
+    },
+    label,
     explanation:
-      'The detector established this band from ' +
-      seed +
-      '. It recorded ' +
-      tests +
-      (tests === 1 ? ' distinct test.' : ' distinct tests.'),
+      zone.classificationReason ?? 'The detector recorded this band from observed price reactions.',
     evidence: {
       originalAnchor,
       anchors: zone.anchors,
+      classification,
+      confirmationStatus: zone.confirmationStatus,
       originalRole: zone.side,
       currentRole: zone.currentRole,
       strength: zone.strength,
@@ -93,20 +119,6 @@ const getZoneAnnotation = (zone, frame, provenance, cutoff, paths) => {
       retestCount: zone.retestCount,
       retirementReason: zone.reason ?? null,
     },
-    invalidation: retiredAt
-      ? null
-      : {
-          role: zone.currentRole,
-          effect: reclaim ? 'reclaims_original_band' : 'breaks_original_band',
-          crossing: reclaim
-            ? support
-              ? 'close_at_or_above'
-              : 'close_at_or_below'
-            : support
-              ? 'close_below'
-              : 'close_above',
-          price: support ? zone.lower : zone.upper,
-        },
   };
 };
 
@@ -117,6 +129,8 @@ const eventLabels = {
   'failed-breakout': 'Failed breakout',
   'failed-breakdown': 'Failed breakdown',
   retest: 'Successful retest',
+  acceptance: 'Opposite role accepted',
+  invalidation: 'Zone invalidated',
   'candidate-liquidity-sweep': 'Possible liquidity sweep',
   'ambiguous-order': 'Unknown intrabar order',
 };

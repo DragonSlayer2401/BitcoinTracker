@@ -2,14 +2,13 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { createChartForecastTracker } from '../../src/features/Forecasting/features/TechnicalForecast/utils/chartForecast.utils.js';
-import { createTechnicalStructureTracker } from '../../src/features/Forecasting/features/TechnicalForecast/utils/technicalStructure.utils.js';
 import { createPricePathForecast } from '../../src/features/Forecasting/features/TechnicalForecast/utils/pricePaths.utils.js';
 import {
   directionalBenchmarkPolicy,
   validateMarketGrid,
 } from '../../src/features/ForecastResearch/features/EventDatasets/utils/directionalBenchmarks.utils.js';
-import { indexSeconds } from './chartMovementMetrics.mjs';
-import { getIndexEndpoints } from './chartTrainingPanel.mjs';
+import { minuteCloses } from './chartMovementMetrics.mjs';
+import { getCoinbaseEndpoints } from './chartTrainingPanel.mjs';
 import { readMarketManifest, readPanelFile, visitMarketSnapshots } from './frozenMarketPanel.mjs';
 
 const horizons = [30, 60, 180, 300, 600, 900];
@@ -55,14 +54,13 @@ const evaluate = async (directory) => {
   assert.deepEqual(configuration.direction, directionalBenchmarkPolicy);
   assert.equal(configuration.provenance, 'original-recording');
   const prices = createChartForecastTracker();
-  const structure = createTechnicalStructureTracker();
   const decisions = new Map();
   const rows = [];
   const tenMinuteLabels = new Map();
   const digest = createHash('sha256');
   await visitMarketSnapshots(directory, manifest, (snapshot, snapshotId) => {
     const issue = prices.observe({ snapshot, sourceId: configuration.direction.sourceId });
-    const evidence = structure.observe(prices.getObservedPrices());
+    const evidence = prices.getStructure();
     const forecast = createPricePathForecast(issue, evidence);
     digest.update(JSON.stringify(forecast)).update('\n');
     decisions.set(issue.decisionAt, snapshotId);
@@ -82,9 +80,9 @@ const evaluate = async (directory) => {
     const endpointAt = snapshot.decisionAt - directionalBenchmarkPolicy.labelWaitMs;
     const decisionAt = endpointAt - 600_000;
     if (decisions.has(decisionAt))
-      tenMinuteLabels.set(decisionAt, indexSeconds(snapshot).get(endpointAt) ?? null);
+      tenMinuteLabels.set(decisionAt, minuteCloses(snapshot).get(endpointAt) ?? null);
   });
-  const endpoints = await getIndexEndpoints({ directory, manifest }, decisions);
+  const endpoints = await getCoinbaseEndpoints({ directory, manifest }, decisions);
   const calls = await readBaselines(directory, manifest);
   for (const row of rows) {
     const tenMinute = row.seconds === 600;
@@ -143,9 +141,9 @@ const { values, positionals } = parseArgs({
 });
 if (values.help)
   console.log(
-    'pnpm research:evaluate-paths PANEL [PANEL ...]\nPrint common-anchor price errors from frozen BRTI panels, one JSON report per panel.',
+    'pnpm research:evaluate-paths PANEL [PANEL ...]\nPrint common-anchor price errors from frozen Coinbase panels, one JSON report per panel.',
   );
 else {
-  if (!positionals.length) throw new Error('Supply a frozen original BRTI panel directory.');
+  if (!positionals.length) throw new Error('Supply a frozen original Coinbase panel directory.');
   for (const directory of positionals) console.log(JSON.stringify(await evaluate(directory)));
 }

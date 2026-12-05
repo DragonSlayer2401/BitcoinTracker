@@ -1,4 +1,5 @@
 import { parseTicker } from '../coinbase.service';
+import { parseCoinbaseTradeMessage } from './coinbaseTradeMessage.utils';
 
 const WEBSOCKET_URL = 'wss://ws-feed.exchange.coinbase.com';
 const HANDSHAKE_TIMEOUT_MS = 10_000;
@@ -28,12 +29,14 @@ export const createCoinbaseFeed = ({
   let connectionAttemptAt = null;
   let isSubscribed = false;
   let ticker = null;
+  let trade = null;
   let recentTickers = [];
 
   const clearMarket = () => {
     recording?.reset();
     heartbeatAt = null;
     ticker = null;
+    trade = null;
     recentTickers = [];
     isSubscribed = false;
     connectedAt = null;
@@ -81,7 +84,19 @@ export const createCoinbaseFeed = ({
     );
     const currentTicker =
       transportStatus === 'connected' && eligibleTicker ? { ...eligibleTicker } : null;
-    if (!recording) return { ticker: currentTicker };
+    if (!recording) {
+      const currentTrade =
+        transportStatus === 'connected' &&
+        isSubscribed &&
+        trade &&
+        trade.time <= timestamp &&
+        trade.receivedAt <= timestamp &&
+        timestamp - trade.time <= 5000 &&
+        timestamp - trade.receivedAt <= 5000
+          ? trade
+          : null;
+      return { ticker: isSubscribed ? currentTicker : null, trade: currentTrade };
+    }
     return recording.getSnapshot({
       timestamp,
       ticker: currentTicker,
@@ -144,6 +159,30 @@ export const createCoinbaseFeed = ({
     }
     const error = recording?.apply(message, timestamp);
     if (error) throw new Error(error);
+    // Coinbase sends last_match once at subscription. It can supply a last
+    // price without being counted as a newly executed trade by the recorder.
+    const initialTrade =
+      message.type === 'last_match' && !trade && timestamp - Date.parse(message.time) <= 5000;
+    if (
+      !recording &&
+      channels.includes('matches') &&
+      (initialTrade || (isSubscribed && message.type === 'match'))
+    ) {
+      const match = parseCoinbaseTradeMessage(message, timestamp);
+      if (
+        match.time <= timestamp &&
+        timestamp - match.time <= 5000 &&
+        (!trade || (match.id > trade.id && match.time >= trade.time))
+      ) {
+        trade = {
+          id: match.id,
+          instrument: 'BTC-USD',
+          price: match.price,
+          time: match.time,
+          receivedAt: timestamp,
+        };
+      }
+    }
     if (message.type === 'ticker') {
       const nextTicker = parseTicker(
         { ...message, bid: message.best_bid, ask: message.best_ask, volume: message.volume_24h },

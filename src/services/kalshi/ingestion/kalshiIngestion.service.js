@@ -1,9 +1,7 @@
 import 'server-only';
 import { isDeepStrictEqual } from 'node:util';
 import { fetchKalshiResource } from '../kalshi.transport';
-import { hasKalshiCredentials } from '../kalshi.auth';
 import { isKalshiTicker, parseKalshiSeries } from '../kalshi.validation';
-import { createKalshiBenchmarkStream } from '../benchmarkStream/benchmarkStream.service';
 import { createKalshiBookStream } from './kalshiBookStream.service';
 import { createKalshiIngestionState } from './kalshiIngestionState.utils';
 import {
@@ -52,7 +50,6 @@ export const inspectKalshiArchive = async (directory, { now = Date.now } = {}) =
 /** One read-only session. Disk acknowledgement is ordered; bounded intake fails closed. */
 export const createKalshiRecorder = async ({
   directory,
-  referenceOnly = false,
   resumeTickers = [],
   freshnessMs = 5000,
   horizonMs = 3 * 60 * 60_000,
@@ -64,12 +61,10 @@ export const createKalshiRecorder = async ({
   request = fetchKalshiResource,
   createStore = createKalshiRecordingStore,
   createBookStream = createKalshiBookStream,
-  createReferenceStream = createKalshiBenchmarkStream,
 } = {}) => {
   if (!Array.isArray(resumeTickers) || !resumeTickers.every((ticker) => isKalshiTicker(ticker)))
     throw new Error('Resume only verified Kalshi market ticker IDs.');
   if (
-    typeof referenceOnly !== 'boolean' ||
     ![freshnessMs, horizonMs, maxBytes, maxPendingRecords, maxPendingBytes].every(positiveInteger)
   )
     throw new Error('Capture limits must be positive safe integers.');
@@ -99,11 +94,9 @@ export const createKalshiRecorder = async ({
   let peakPendingRecords = 0;
   let peakPendingBytes = 0;
   let bookStream = null;
-  let referenceStream = null;
   let subscribedTickers = [];
   let polling = null;
   let stopping = null;
-  let lastReferenceStatus = null;
 
   const fail = (code = 'capture_failed') => {
     if (failure) return;
@@ -113,7 +106,6 @@ export const createKalshiRecorder = async ({
     );
     accepting = false;
     bookStream?.stop();
-    referenceStream?.stop();
   };
   const drain = () => {
     if (draining) return;
@@ -175,7 +167,7 @@ export const createKalshiRecorder = async ({
       const rawPayload = await request(resourcePath);
       capture({
         kind,
-        rawPayload: kind === 'benchmark-rest' ? JSON.stringify(rawPayload) : rawPayload,
+        rawPayload,
         resourcePath,
         receivedAt: now(),
         ...extra,
@@ -191,14 +183,7 @@ export const createKalshiRecorder = async ({
       return null;
     }
   };
-  const referenceStatus = (status, reason = null) => {
-    const key = JSON.stringify({ status, reason });
-    if (key === lastReferenceStatus) return;
-    lastReferenceStatus = key;
-    capture({ kind: 'reference-status', status, reason, receivedAt: now() });
-  };
   const pollOnce = async () => {
-    if (referenceOnly) return pollReference();
     const seriesPayload = await read('/series/KXBTC15M', 'series');
     if (!seriesPayload || !accepting || stopped) return;
     const series = parseKalshiSeries(seriesPayload);
@@ -275,37 +260,6 @@ export const createKalshiRecorder = async ({
     }
     for (const ticker of tickers)
       await read(`/markets/${ticker}/orderbook?depth=100`, 'book-rest', { ticker });
-    if (!accepting || stopped) return;
-    await pollReference();
-  };
-  const pollReference = async () => {
-    if (hasKalshiCredentials(getEnvironment())) {
-      try {
-        const resourcePath = '/cfbenchmarks/values?id=BRTI&maxResolution=PER_SECOND';
-        const payload = await request(resourcePath);
-        capture({
-          kind: 'benchmark-rest',
-          rawPayload: JSON.stringify(payload),
-          resourcePath,
-          receivedAt: now(),
-        });
-        referenceStatus(
-          'rest-access-confirmed',
-          'Access succeeded; availability still requires a valid fresh BRTI value.',
-        );
-      } catch (error) {
-        referenceStatus(
-          [401, 403].includes(error.status) ? 'unauthorized' : 'unavailable',
-          [401, 403].includes(error.status)
-            ? 'Kalshi credentials or BRTI entitlement were denied.'
-            : 'Official BRTI could not be read; source-agency outage is not established.',
-        );
-      }
-    } else
-      referenceStatus(
-        'not-configured',
-        'Official BRTI needs server credentials and account entitlement.',
-      );
   };
   const poll = () => {
     if (!accepting || stopped) return Promise.resolve();
@@ -347,18 +301,6 @@ export const createKalshiRecorder = async ({
   const start = async () => {
     if (started || stopped) throw new Error('A capture session can only start once.');
     started = true;
-    if (hasKalshiCredentials(getEnvironment())) {
-      referenceStream = createReferenceStream({
-        now,
-        getEnvironment,
-        onCapture: capture,
-        onUpdate: () => {
-          const status = referenceStream?.getStatus();
-          if (status) referenceStatus(status.status, status.reason);
-        },
-      });
-      referenceStream.start();
-    }
     await poll();
   };
   const stop = () => {
@@ -367,7 +309,6 @@ export const createKalshiRecorder = async ({
       stopped = true;
       await polling;
       bookStream?.stop();
-      referenceStream?.stop();
       capture({ kind: 'capture-stopped', receivedAt: now() });
       accepting = false;
       while (draining) await pending;

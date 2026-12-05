@@ -2,8 +2,8 @@
 
 ## Project overview
 
-BitcoinTracker is a Next.js App Router application for Kalshi Bitcoin forecasts, research, and
-simulated trading. It uses React, JavaScript/JSX, React Bootstrap, SCSS, Redux Toolkit, and RTK Query.
+BitcoinTracker is a Next.js App Router application for Kalshi Bitcoin forecasts, chart research,
+and a database-backed forecast journal. It uses React, JavaScript/JSX, React Bootstrap, SCSS, Redux Toolkit, and RTK Query.
 Use pnpm; `package.json` defines the current dependencies and commands.
 
 Jest and Testing Library verify behavior. Prettier owns formatting.

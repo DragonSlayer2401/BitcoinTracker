@@ -63,7 +63,7 @@ function validatePolicy(policy) {
     throw unavailable('Kalshi requests are paused because the saved API limit policy is invalid.');
   }
   if (JSON.stringify(policy).length > MAXIMUM_POLICY_BYTES) throw unavailable();
-  return policy;
+  return { ...policy, endpointCosts: validated.endpointCosts };
 }
 
 function readState(row) {
@@ -232,10 +232,10 @@ export function createKalshiRateLimitRepository({ client, now }) {
 
     savePolicy(policy) {
       return runOperation(async ({ transaction, state, timestamp }) => {
-        validatePolicy(policy);
+        const savedPolicy = validatePolicy(policy);
         if (policy.expiresAt <= timestamp || policy.checkedAt > timestamp) throw unavailable();
         if (state.policy && policy.checkedAt < state.policy.checkedAt) return;
-        state.policy = policy;
+        state.policy = savedPolicy;
         // Refreshing limits or rotating credentials cannot create a new burst budget.
         state.tokens = Math.min(state.tokens, policy.bucketCapacity);
         state.updatedAt = Math.max(state.updatedAt, timestamp);

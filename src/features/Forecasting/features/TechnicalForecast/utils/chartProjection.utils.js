@@ -44,11 +44,11 @@ export const projectChartMovement = ({ analysis, chart, anchorPrice, horizonSeco
   const distance =
     objective === null ? Infinity : Math.abs(Math.log(objective) - Math.log(anchorPrice));
   const objectiveScaleSeconds = frame.intervalSeconds * (distance / barScale) ** 2;
-  const move = Math.min(
-    distance,
+  const moveScale = Math.min(
     observed.typicalMove ?? horizonScale * provisionalFraction,
     horizonScale,
   );
+  const move = Math.min(distance, moveScale * (analysis.zoneReactionWeight ?? 1));
   const candidatePrice = anchorPrice * Math.exp(side * move);
   const expectedPrice =
     objective === null

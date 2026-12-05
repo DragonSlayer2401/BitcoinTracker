@@ -107,8 +107,14 @@ describe('Observe reversal geometry across successive completed bars', () => {
     expect(pattern.levels.upper).toBeCloseTo(108.5 + 2.5 / 4, 12);
     expect(pattern.conflictingEvidence).toContain('conflicting-structure');
     expect(pattern.supportingEvidence).toContain('prominent-middle-extreme');
-    expect(pattern.zoneIds).toContain(`zone:${pattern.pivotIds[0]}`);
-    expect(pattern.zoneIds).toContain(`zone:${pattern.pivotIds[1]}`);
+    const { zones } = buildFrame(bars).levels;
+    const linked = zones.filter((zone) => pattern.zoneIds.includes(zone.id));
+    expect(
+      linked.filter((zone) => zone.currentRole === 'resistance').flatMap((zone) => zone.pivotIds),
+    ).toEqual(expect.arrayContaining([pattern.pivotIds[2], pattern.pivotIds[4]]));
+    expect(
+      linked.filter((zone) => zone.currentRole === 'support').flatMap((zone) => zone.pivotIds),
+    ).toContain(pattern.pivotIds[1]);
     expect(detect(bars)).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ type: 'triple-top' })]),
     );

@@ -11,57 +11,42 @@ import {
 
 /** @typedef {import('../utils/liveChartForecast.utils.js').LiveChartFeeds} LiveChartFeeds */
 /** @typedef {import('../utils/liveChartForecast.utils.js').LiveChartSample} LiveChartSample */
-/** @param {{now:number|null, marketData:LiveChartFeeds & {
+/** @typedef {{now:number|null, marketData:LiveChartFeeds & {
  * marketAvailableAt?:number,hasContractError?:boolean,structureHistory?:any}, kalshiMarket?:Parameters<typeof projectLiveChartContract>[1],
- * model?:unknown, modelAvailableAt?:number|null}} input */
-const useLiveChartForecast = ({ now, marketData, kalshiMarket, model, modelAvailableAt }) => {
-  const session = useRef(/** @type {ReturnType<typeof createLiveChartSession>|null} */ (null));
-  const previous = useRef(null);
-  const observeStructure = useTechnicalStructure();
+ * selectedHorizon?:number|null, model?:unknown, modelAvailableAt?:number|null}} ChartRequest */
+/** @param {ChartRequest} input */
+const useChartSample = ({ now, marketData, model, modelAvailableAt }, observeStructure) => {
+  const session = useRef(null);
   const [sample, setSample] = useState(
-    /** @type {(LiveChartSample & {structure?:ReturnType<typeof observeStructure>,chartEvidence?:ReturnType<ReturnType<typeof createLiveChartSession>['getAnnotationEvidence']>})|null} */ (
+    /** @type {(LiveChartSample & {chartEvidence?:ReturnType<ReturnType<typeof createLiveChartSession>['getAnnotationEvidence']>})|null} */ (
       null
     ),
   );
-  const {
-    presentationBenchmark,
-    benchmarkAvailableAt,
-    candles,
-    candlesAvailableAt,
-    chartReferenceBatch,
-    structureHistory,
-    marketAvailableAt,
-    hasContractError,
-  } = marketData;
+  const { candles, candlesReceivedAt, candlesAvailableAt, structureHistory } = marketData;
   useEffect(() => {
-    session.current ??= createLiveChartSession({ captureAnnotations: true });
+    session.current ??= createLiveChartSession({ captureAnnotations: true, observeStructure });
     const observed = session.current({
       now,
       marketData: {
-        presentationBenchmark,
-        benchmarkAvailableAt,
         candles,
+        candlesReceivedAt,
         candlesAvailableAt,
-        chartReferenceBatch,
+        structureHistory,
       },
       model,
       modelAvailableAt,
     });
-    const observedPrices = session.current.getObservedPrices();
     setSample(
       observed && {
         ...observed,
-        structure: observeStructure(observedPrices, structureHistory),
         chartEvidence: session.current.getAnnotationEvidence(),
       },
     );
   }, [
     now,
-    presentationBenchmark,
-    benchmarkAvailableAt,
     candles,
+    candlesReceivedAt,
     candlesAvailableAt,
-    chartReferenceBatch,
     structureHistory,
     observeStructure,
     model,
@@ -70,7 +55,17 @@ const useLiveChartForecast = ({ now, marketData, kalshiMarket, model, modelAvail
   // Keep a committed issue on screen through a normal clock tick while its successor
   // is being observed. After a clock reversal or a long pause wait for a fresh issue.
   const cutoff = sample?.issue.decisionAt;
-  const current = now >= cutoff && now - cutoff <= 5000 ? sample : null;
+  return sample && now >= cutoff && now - cutoff <= 5000 ? sample : null;
+};
+
+/** @param {ChartRequest} input */
+const useLiveChartForecast = (input) => {
+  const { now, kalshiMarket, marketData } = input;
+  const { marketAvailableAt, hasContractError } = marketData;
+  const previous = useRef(null);
+  const observeStructure = useTechnicalStructure();
+  const current = useChartSample(input, observeStructure);
+  const cutoff = current?.issue.decisionAt;
   const crossedClose = cutoff < kalshiMarket?.expiresAt && now >= kalshiMarket.expiresAt;
   const assessment = useMemo(() => {
     if (!current) return null;
@@ -109,24 +104,26 @@ const useLiveChartForecast = ({ now, marketData, kalshiMarket, model, modelAvail
       previous.current = { issue: current.issue, market: kalshiMarket, assessment };
     else previous.current = null;
   }, [current, kalshiMarket, assessment]);
+  const chart = current;
   return useMemo(() => {
+    const paths = assessment?.paths;
     let annotations = null;
     // Bind the lazy projection to this receipt vintage across later chart ticks.
     const getAnnotations = () =>
       (annotations ??= createMarketChartAnnotations({
-        issue: current.issue,
-        structure: current.structure,
-        chartEvidence: current.chartEvidence,
-        pricePaths: assessment?.paths?.pricePaths,
+        issue: chart.issue,
+        structure: chart.structure,
+        chartEvidence: chart.chartEvidence,
+        pricePaths: paths?.pricePaths,
       }));
     return {
-      issue: current?.issue ?? null,
+      issue: chart?.issue ?? null,
       projection: assessment?.projection ?? null,
-      ...assessment?.paths,
-      ...(current?.structure && { structure: current.structure }),
-      ...(current && { getAnnotations }),
+      ...paths,
+      ...(chart?.structure && { structure: chart.structure }),
+      ...(chart && { getAnnotations }),
     };
-  }, [current, assessment]);
+  }, [chart, assessment]);
 };
 
 export default useLiveChartForecast;

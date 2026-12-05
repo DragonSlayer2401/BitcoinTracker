@@ -124,7 +124,10 @@ describe('Analyze a market snapshot without a contract', () => {
       ),
     };
     expect(analyzeMarketStructure(contaminated, { ...coinbase, ...inject })).toEqual(marketOnly);
-    expect(frame(analyzeMarketStructure(snapshot))).toMatchObject({
+    expect(analyzeMarketStructure(snapshot)).toEqual(marketOnly);
+    expect(
+      frame(analyzeMarketStructure(snapshot, { ...coinbase, construction: 'trade-history' })),
+    ).toMatchObject({
       reason: 'missing_bar',
       swings: null,
     });

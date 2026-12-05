@@ -1,3 +1,5 @@
+import { getRoundAssessment } from '@/features/Forecasting/features/RoundForecast/utils/roundAssessment.utils';
+
 const endpoint = '/api/research/round-monitoring';
 
 const requestAssessment = async (url, method, signal) => {
@@ -8,20 +10,15 @@ const requestAssessment = async (url, method, signal) => {
     cache: 'no-store',
   });
   if (!response.ok) throw new Error('Round monitoring is unavailable.');
-  const { assessment } = await response.json();
+  const assessment = getRoundAssessment((await response.json()).assessment);
   if (assessment === null) return null;
   if (
     assessment?.schemaVersion !== 'round-monitoring-v1' ||
     !Number.isSafeInteger(assessment.observedAt) ||
     !Number.isSafeInteger(assessment.issuedAt) ||
     assessment.issuedAt < assessment.observedAt ||
-    !Array.isArray(assessment.positions) ||
-    assessment.positions.some(
-      (position) =>
-        !position?.id ||
-        !['simulated', 'hypothetical'].includes(position.basis) ||
-        typeof position.action !== 'string',
-    )
+    typeof assessment.round?.key !== 'string' ||
+    typeof assessment.thesis?.status !== 'string'
   )
     throw new Error('Invalid round assessment.');
   return assessment;

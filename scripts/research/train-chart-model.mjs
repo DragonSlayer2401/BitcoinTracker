@@ -22,15 +22,15 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     output: { type: 'string' },
-    source: { type: 'string', default: 'cf-brti' },
+    source: { type: 'string', default: 'coinbase-btc-usd' },
     help: { type: 'boolean' },
   },
 });
 
 if (values.help) {
   console.log(
-    'pnpm research:train-chart PANEL [PANEL ...] --output NEW_DIRECTORY [--source cf-brti|coinbase-btc-usd]\n' +
-      'Reads frozen market-foundation panels from one provenance and lookback. Writes chart training rows, a fit report, and model.json only when a cohort qualifies.',
+    'pnpm research:train-chart PANEL [PANEL ...] --output NEW_DIRECTORY [--source coinbase-btc-usd]\n' +
+      'Trains on Coinbase BTC-USD minute closes. Reads frozen market-foundation panels from one provenance and lookback. Writes chart training rows, a fit report, and model.json only when a cohort qualifies.',
   );
 } else {
   if (!values.output || !positionals.length)

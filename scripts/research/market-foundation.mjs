@@ -11,7 +11,7 @@ const help = `Build the offline Bitcoin market inventory and price baseline repo
 
 pnpm research:market-foundation --start UTC --end UTC --as-of UTC [options]
 
---start and --end are inclusive UTC minutes for the independent BRTI decision grid
+--start and --end are inclusive UTC minutes for the Coinbase native-minute decision grid
 (1–1440 minutes per run). --as-of freezes the archive and label revision cutoff.
 --data-directory PATH   Defaults to data. Contains default recording directories and SQLite archive.
 --database PATH        Select a stable local SQLite copy for observed evidence.

@@ -1,6 +1,7 @@
 import {
   compareText,
   isMarketTime,
+  matchesMarketIdentity,
 } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 
 const seriesFields = [
@@ -13,7 +14,11 @@ const seriesFields = [
 ];
 const hasText = (value) => typeof value === 'string' && value.length > 0;
 const hasSeries = (series) =>
-  seriesFields.slice(0, 4).every((key) => hasText(series?.[key])) &&
+  series?.sourceId === 'coinbase-btc-usd' &&
+  matchesMarketIdentity(series, series.sourceId) &&
+  series.instrument === 'BTC-USD' &&
+  series.currency === 'USD' &&
+  ['native-minutes', 'executions', 'trade-history'].includes(series.construction) &&
   (series.construction === 'executions'
     ? hasText(series.recordingId) &&
       Number.isSafeInteger(series.connectionId) &&
@@ -31,7 +36,7 @@ export const annotationContextMatches = (input, series, provenance, asOf) =>
 
 const price = (value) => Number.isFinite(value) && value > 0;
 const pointCounts = { point: 1, 'time-marker': 1, line: 2, polyline: 2, band: 1 };
-const validGeometry = ({ geometry, basis, availableAt }) => {
+const validGeometry = ({ kind, geometry, basis, availableAt }) => {
   const type = geometry?.type;
   const points = geometry?.points;
   if (
@@ -41,6 +46,17 @@ const validGeometry = ({ geometry, basis, availableAt }) => {
   )
     return false;
   if (['point', 'time-marker', 'line'].includes(type) && points.length !== pointCounts[type])
+    return false;
+  if (
+    geometry.pivots != null &&
+    (kind !== 'price-zone' ||
+      type !== 'band' ||
+      basis !== 'observed' ||
+      !Array.isArray(geometry.pivots) ||
+      !geometry.pivots.every(
+        (pivot) => isMarketTime(pivot?.time) && pivot.time <= availableAt && price(pivot.price),
+      ))
+  )
     return false;
   const pricePanel = (geometry.panel ?? 'price') === 'price';
   const coordinate = pricePanel ? price : Number.isFinite;

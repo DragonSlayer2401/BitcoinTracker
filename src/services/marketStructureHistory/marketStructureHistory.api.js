@@ -24,6 +24,7 @@ export const useStructureHistory = (sourceId, enabled = true) => {
     skip: !enabled,
     pollingInterval: getStructureRefreshInterval(
       observation.isError ? null : observation.currentData?.status,
+      sourceId,
     ),
     refetchOnReconnect: true,
   });

@@ -3,13 +3,8 @@ import { nextRoundLeadMs } from '../utils/roundSchedule.utils';
 import { outlookLabel } from '../../../utils/outlookDisplay.utils';
 
 const passReasons = {
-  spot_index_basis_unverified:
-    'The opening used Coinbase prices. Their relationship to the settlement index is unverified.',
   conflicting_or_unresolved_direction:
     'The opening chart evidence did not support a single direction.',
-  chart_anchor_receipt_unavailable: 'The original index reading could not be verified.',
-  chart_anchor_revision_mismatch: 'The original index reading and its recorded revision disagree.',
-  conflicting_reference_observations: 'The recorded index readings disagree.',
   undocumented_halfway_rounding: 'The contract rules leave this rounding tie unresolved.',
   unavailable_movement_scale: 'The opening prices provided too little evidence to project a move.',
 };

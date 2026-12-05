@@ -1,53 +1,13 @@
 import jStat from 'jstat';
+import { getSubMillisecond, parseCoinbaseTradeMessage } from './coinbaseTradeMessage.utils';
 
 const MAXIMUM_TRADES = 50_000;
 const HEARTBEAT_AGE_MS = 5000;
 const MAXIMUM_RECENT_HEARTBEATS = 16;
-const DECIMAL = /^\d+(?:\.\d+)?$/;
-const getSubMillisecond = (timestamp) =>
-  Number(
-    `0.${
-      String(timestamp)
-        .match(/\.(\d+)Z$/)?.[1]
-        .slice(3) || '0'
-    }`,
-  );
 const isAtOrBefore = (time, fraction, otherTime, otherFraction = 0) =>
   time < otherTime || (time === otherTime && fraction <= otherFraction);
 
-function parseTrade(message, now) {
-  const time = Date.parse(message.time);
-  const price =
-    typeof message.price === 'string' && DECIMAL.test(message.price) ? Number(message.price) : NaN;
-  const size =
-    typeof message.size === 'string' && DECIMAL.test(message.size) ? Number(message.size) : NaN;
-  if (
-    !Number.isSafeInteger(message.trade_id) ||
-    message.trade_id < 0 ||
-    !Number.isFinite(time) ||
-    time > now + 2000 ||
-    now - time > 20_000 ||
-    !Number.isFinite(price) ||
-    price <= 0 ||
-    !Number.isFinite(size) ||
-    size <= 0 ||
-    !['buy', 'sell'].includes(message.side)
-  ) {
-    throw new Error('Invalid or delayed executed trade.');
-  }
-  // The match side is the resting maker. A sell maker was lifted by an aggressive buyer.
-  return {
-    id: message.trade_id,
-    time,
-    receivedAt: now,
-    price,
-    size,
-    side: message.side === 'sell' ? 'buy' : 'sell',
-    subMillisecond: getSubMillisecond(message.time),
-  };
-}
-
-export function createCoinbaseTrades({ extendedWindows = false } = {}) {
+export function createCoinbaseTrades({ extendedWindows = false, captureExecutions = false } = {}) {
   const retentionMs = extendedWindows ? 310_000 : 240_000;
   const windowSeconds = extendedWindows ? [5, 15, 30, 60, 120, 180, 300] : [15, 60, 180];
   let trades = [];
@@ -159,7 +119,7 @@ export function createCoinbaseTrades({ extendedWindows = false } = {}) {
         return null;
       }
       if (message.type !== 'match') return null;
-      const trade = parseTrade(message, now);
+      const trade = parseCoinbaseTradeMessage(message, now);
       if (
         heartbeatTime !== null &&
         ((trade.id > heartbeatTradeId &&
@@ -287,6 +247,9 @@ export function createCoinbaseTrades({ extendedWindows = false } = {}) {
         let buyBtc = 0;
         let sellBtc = 0;
         let tradeCount = 0;
+        let classifiedCount = 0;
+        let largeCount = 0;
+        let largest = null;
         for (const trade of eligibleTrades) {
           if (
             isAtOrBefore(trade.time, trade.subMillisecond, startAt) ||
@@ -296,6 +259,13 @@ export function createCoinbaseTrades({ extendedWindows = false } = {}) {
           if (trade.side === 'buy') buyBtc += trade.size;
           else sellBtc += trade.size;
           tradeCount += 1;
+          if (captureExecutions && trade.isLarge != null) {
+            classifiedCount++;
+            if (trade.isLarge) {
+              largeCount++;
+              if (!largest || trade.size > largest.size) largest = trade;
+            }
+          }
         }
         impactSamples.push({
           startAt,
@@ -305,6 +275,19 @@ export function createCoinbaseTrades({ extendedWindows = false } = {}) {
           buyBtc,
           sellBtc,
           tradeCount,
+          ...(captureExecutions && {
+            classifiedCount,
+            largeCount,
+            largest: largest && {
+              id: largest.id,
+              time: largest.time,
+              receivedAt: largest.receivedAt,
+              price: largest.price,
+              size: largest.size,
+              side: largest.side,
+              thresholdBtc: largest.largeThresholdBtc,
+            },
+          }),
         });
       }
     }

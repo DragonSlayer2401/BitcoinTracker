@@ -1,20 +1,12 @@
 import 'server-only';
-import { getKalshiCredentialFingerprint, hasKalshiCredentials } from './kalshi.auth';
 import { fetchKalshiResource as fetchResource } from './kalshi.transport';
 export { createKalshiReadHeaders, hasKalshiCredentials } from './kalshi.auth';
 import {
   assertKalshiTicker,
   KalshiDataError,
-  parseKalshiBenchmark,
   parseKalshiMarket,
   parseKalshiSeries,
 } from './kalshi.validation';
-
-const BENCHMARK_CACHE_MS = 1_000;
-const chartReferenceBatches = new WeakMap();
-export const getChartReferenceBatch = (benchmark) => chartReferenceBatches.get(benchmark) ?? null;
-let benchmarkCache = null;
-let benchmarkRequest = null;
 
 async function fetchSeries() {
   return parseKalshiSeries(await fetchResource('/series/KXBTC15M'));
@@ -65,95 +57,48 @@ export async function fetchKalshiMarket(ticker) {
   return market;
 }
 
-function unavailableBenchmark(status, reason) {
-  return {
-    status,
-    available: false,
-    current: null,
-    samples: [],
-    receivedAt: Date.now(),
-    reason,
-    source: 'CF Benchmarks BRTI',
-  };
-}
-
-async function requestKalshiBenchmark() {
-  const path = '/cfbenchmarks/values?id=BRTI&maxResolution=PER_SECOND';
-  try {
-    const response = await fetchResource(path);
-    const benchmark = parseKalshiBenchmark(response);
-    // The ordinary endpoint retains its original numeric readings. The chart display can
-    // also request exact source decimals and amendment metadata for the closing minute.
-    const recent = response.data.payload.filter(
-      (row) => row?.time >= benchmark.receivedAt - 90_000 && row.time <= benchmark.receivedAt,
-    );
-    chartReferenceBatches.set(benchmark, {
-      receivedAt: benchmark.receivedAt,
-      serverTime: response.data.serverTime ?? null,
-      rows: recent.map(({ id, time, value, amendTime, repeatOfPreviousValue }) => ({
-        id,
-        time,
-        value,
-        amendTime,
-        repeatOfPreviousValue,
-      })),
-    });
-    return benchmark;
-  } catch (error) {
-    if ([401, 403].includes(error.status)) {
-      return unavailableBenchmark(
-        'unauthorized',
-        'Kalshi denied benchmark access. Check the server credentials and CF Benchmarks entitlement.',
-      );
-    }
-    return unavailableBenchmark(
-      'unavailable',
-      error instanceof KalshiDataError
-        ? error.message
-        : 'Official BRTI data is temporarily unavailable.',
-    );
-  }
-}
-
-/** @param {{expiresAt?:number}} [options] */
-export async function fetchKalshiBenchmark({ expiresAt } = {}) {
-  const now = Date.now();
-  if (
-    expiresAt !== undefined &&
-    (!Number.isSafeInteger(expiresAt) || Math.abs(expiresAt - now) > 86_400_000)
-  ) {
-    throw new KalshiDataError('Select a benchmark deadline within one day of now.', 400);
-  }
-  if (!hasKalshiCredentials()) {
-    return unavailableBenchmark(
-      'not-configured',
-      'Official BRTI access needs server-side Kalshi API credentials and account entitlement.',
-    );
-  }
-  // Memoize only this fixed BRTI read. Credential rotation cannot reuse another
-  // key's response, and a cold serverless instance simply fetches the full hour.
-  const credentialFingerprint = getKalshiCredentialFingerprint();
-  const cacheAge = now - (benchmarkCache?.receivedAt ?? 0);
-  if (
-    benchmarkCache?.credentialFingerprint === credentialFingerprint &&
-    cacheAge >= 0 &&
-    cacheAge < BENCHMARK_CACHE_MS
-  ) {
-    // Retain the original receipt time; serving cached data must not freshen it.
-    return benchmarkCache.result;
-  }
-  if (benchmarkRequest?.credentialFingerprint === credentialFingerprint) {
-    return benchmarkRequest.promise;
-  }
-  const promise = requestKalshiBenchmark();
-  benchmarkRequest = { credentialFingerprint, promise };
-  try {
-    const result = await promise;
-    if (benchmarkRequest?.promise === promise && ['live', 'stale'].includes(result.status)) {
-      benchmarkCache = { credentialFingerprint, receivedAt: result.receivedAt, result };
-    }
-    return result;
-  } finally {
-    if (benchmarkRequest?.promise === promise) benchmarkRequest = null;
-  }
-}
+// A missing opening or reference has no trusted ticker to look up. The close-time
+// listing is newest first; only an exact verified schedule match may settle it.
+export const fetchKalshiRoundMarket = async ({ startsAt, expiresAt }) => {
+  const series = await fetchSeries();
+  const query = new URLSearchParams({
+    series_ticker: 'KXBTC15M',
+    exchange_index: String(series.exchangeIndex),
+    max_close_ts: String(expiresAt / 1000 + 1),
+    limit: '5',
+  });
+  const response = await fetchResource('/markets?' + query);
+  if (!Array.isArray(response?.markets) || response.markets.length > 5)
+    throw new KalshiDataError('Invalid Bitcoin round settlement listing.');
+  const matches = response.markets
+    .map((row) => parseKalshiMarket(row, series))
+    .filter((market) => market.startsAt === startsAt && market.expiresAt === expiresAt);
+  if (matches.length) return matches.length === 1 ? matches[0] : null;
+  // Older markets move off the current listing. The conventional Eastern-time
+  // ticker is only a lookup hint. Independently check its published UTC schedule,
+  // including during the repeated hour when daylight saving time ends.
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      year: '2-digit',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      hourCycle: 'h23',
+      minute: '2-digit',
+    })
+      .formatToParts(expiresAt)
+      .map((part) => [part.type, part.value]),
+  );
+  const ticker = `KXBTC15M-${parts.year}${parts.month.toUpperCase()}${parts.day}${parts.hour}${parts.minute}-${parts.minute}`;
+  assertKalshiTicker(ticker);
+  const archived = await fetchResource('/historical/markets/' + ticker).catch((error) => {
+    if (error.status === 404) return null;
+    throw error;
+  });
+  if (!archived) return null;
+  const market = parseKalshiMarket(archived, series);
+  return market.ticker === ticker && market.startsAt === startsAt && market.expiresAt === expiresAt
+    ? market
+    : null;
+};

@@ -1,17 +1,55 @@
+import { COINBASE_CLOSE_RISK } from '@/features/Forecasting/features/RoundForecast/utils/recoveryHistory.config';
+import { getRoundAssessment } from '@/features/Forecasting/features/RoundForecast/utils/roundAssessment.utils';
+import { getRoundCallStatus } from '@/features/Forecasting/features/RoundForecast/utils/roundCallStatus.utils';
 import { getCanonicalResearchJson } from '@/services/research/research.validation';
 import {
   assertEvaluationSchedule,
   classifyRoundOpening,
   resolveRoundOutcome,
 } from '../../DirectionalLearning/utils/roundEvaluationEvidence.utils';
-import { getRoundPositionContract } from '@/features/Forecasting/features/RoundForecast/utils/roundPosition.utils';
-import {
-  createRoundExitScores,
-  scoreRoundRecommendations,
-  scoreRoundSaleFills,
-} from './roundExitEvaluation.utils';
+import { getOpeningRoundContract } from '@/features/Forecasting/features/RoundForecast/utils/roundOpeningContract.utils';
 
-const warning = ({ thesis }) => ['deteriorating', 'at-risk', 'invalidated'].includes(thesis.status);
+export const readRecordedSettlementStatus = ({ thesis, observedAt, round }) => {
+  const risk = thesis.settlementRisk;
+  const status = getRoundCallStatus(thesis);
+  if (!risk || risk.version !== COINBASE_CLOSE_RISK || status === 'unavailable')
+    return 'unavailable';
+  if (risk.observedAt !== observedAt || risk.remainingMs !== round.expiresAt - observedAt)
+    return 'unavailable';
+  if (
+    risk.sourceId !== 'coinbase-btc-usd' ||
+    risk.reason !== 'comparable_coinbase_closes' ||
+    !Number.isSafeInteger(risk.anchorAt) ||
+    observedAt - risk.anchorAt > 20_000 ||
+    !Number.isSafeInteger(risk.adverseCount) ||
+    !Number.isSafeInteger(risk.definiteLosses) ||
+    risk.definiteLosses < 0 ||
+    risk.definiteLosses > risk.adverseCount ||
+    risk.adverseCount > risk.sampleCount ||
+    risk.possibleWins !== risk.sampleCount - risk.definiteLosses ||
+    risk.adverseProbability !== risk.adverseCount / risk.sampleCount
+  )
+    return 'unavailable';
+  const known = (time) => Number.isSafeInteger(time) && time > 0 && time <= observedAt;
+  return [risk.anchorAt, risk.anchorAvailableAt, risk.oldestWindowAt, risk.newestWindowEndAt].every(
+    known,
+  ) &&
+    risk.anchorAt <= risk.anchorAvailableAt &&
+    risk.oldestWindowAt <= risk.newestWindowEndAt &&
+    risk.newestWindowEndAt < risk.anchorAt
+    ? status
+    : 'unavailable';
+};
+
+const warning = (assessment) =>
+  Object.hasOwn(assessment.thesis, 'settlementRisk')
+    ? ['weakening', 'confirmed-reversal'].includes(readRecordedSettlementStatus(assessment))
+    : ['deteriorating', 'at-risk', 'invalidated'].includes(assessment.thesis.status);
+
+const strongFailure = (assessment) =>
+  Object.hasOwn(assessment.thesis, 'settlementRisk')
+    ? readRecordedSettlementStatus(assessment) === 'confirmed-reversal'
+    : assessment.thesis.strongFailure === true;
 const createSettlementCounts = () => ({
   rounds: 0,
   resolved: 0,
@@ -54,14 +92,15 @@ const belongsToOpening = (assessment, opening, asOf) => {
     thesis.openingDecisionAt === decision.issuedAt &&
     thesis.technicalDecisionAt === technical.decisionAt &&
     thesis.side === decision.side &&
-    thesis.sourceId === technical.series?.sourceId &&
-    Array.isArray(assessment.positions)
+    thesis.sourceId === 'coinbase-btc-usd' &&
+    technical.series?.sourceId === thesis.sourceId
   );
 };
 
-const readAssessments = (row, asOf, coverage) => {
+export const readRoundAssessmentTrajectory = (row, asOf, coverage) => {
   const snapshots = new Map();
-  for (const assessment of row.assessments ?? []) {
+  for (const saved of row.assessments ?? []) {
+    const assessment = getRoundAssessment(saved);
     if (!belongsToOpening(assessment, row.opening, asOf)) {
       coverage.excludedAssessments++;
       continue;
@@ -158,9 +197,12 @@ const evaluateRecovery = (scores, opening, assessments, outcome) => {
   for (const assessment of assessments) {
     const recovery = assessment.thesis.recovery;
     const evidence = assessment.thesis.evidence;
-    if (assessment.thesis.sourceId !== 'cf-brti' || !Number.isFinite(recovery?.distanceFromTarget))
+    if (
+      assessment.thesis.sourceId !== 'coinbase-btc-usd' ||
+      !Number.isFinite(recovery?.distanceFromTarget)
+    )
       continue;
-    const contract = getRoundPositionContract(opening, assessment.observedAt);
+    const contract = getOpeningRoundContract(opening, assessment.observedAt);
     if (
       !contract ||
       recovery.target !== contract.target ||
@@ -209,14 +251,7 @@ const evaluateRecovery = (scores, opening, assessments, outcome) => {
     else if (prediction) paths.witnessedHits++;
     else paths.witnessedMisses++;
   }
-  const status = [
-    'adverse',
-    'possible',
-    'favorable',
-    'unresolved',
-    'locked-loss',
-    'locked-win',
-  ].includes(recovery.status)
+  const status = ['adverse', 'possible', 'favorable', 'unresolved'].includes(recovery.status)
     ? recovery.status
     : 'unavailable';
   const counts = (scores.byStatusAtFirstAdverse[status] ??= createSettlementCounts());
@@ -254,25 +289,21 @@ export const getRoundMonitoringEvaluation = ({ rounds, asOf }) => {
     firstStrongFailure: createSettlementCounts(),
   };
   const recovery = createRecoveryScores();
-  const exits = createRoundExitScores();
   for (const row of rounds) {
     const { status, side } = classifyRoundOpening(row, asOf);
     if (status !== 'issued') continue;
     coverage.originalCalls++;
-    const assessments = readAssessments(row, asOf, coverage);
+    const assessments = readRoundAssessmentTrajectory(row, asOf, coverage);
     const resolution = resolveRoundOutcome(row, asOf);
     const outcome = resolution.status === 'verified' ? resolution.outcome : null;
-    scoreRoundSaleFills(exits.realizedAdvisorSales, row, resolution, asOf);
     if (!assessments.length) {
       coverage.noUsableMonitoring++;
       continue;
     }
     coverage.monitoredRounds++;
     if (assessments.some(warning)) addSettlement(warnings.firstWarning, outcome, side);
-    if (assessments.some((item) => item.thesis.strongFailure === true))
-      addSettlement(warnings.firstStrongFailure, outcome, side);
+    if (assessments.some(strongFailure)) addSettlement(warnings.firstStrongFailure, outcome, side);
     evaluateRecovery(recovery, row.opening, assessments, outcome);
-    scoreRoundRecommendations(exits, row.opening, assessments, resolution);
   }
-  return { coverage, warnings, recovery, exits };
+  return { coverage, warnings, recovery };
 };

@@ -16,13 +16,14 @@
     "research:evaluate-movement": "tsx --tsconfig jsconfig.json scripts/research/evaluate-chart-movement.mjs",
     "research:evaluate-paths": "tsx --tsconfig jsconfig.json scripts/research/evaluate-price-paths.mjs",
     "research:evaluate-rounds": "tsx --tsconfig jsconfig.json scripts/research/evaluate-rounds.mjs",
+    "research:evaluate-next-round": "tsx --tsconfig jsconfig.json scripts/research/evaluate-next-round.mjs",
     "research:evaluate-levels": "tsx --tsconfig jsconfig.json scripts/research/evaluate-boundary-events.mjs --distinct",
-    "research:evaluate-settlement": "tsx --tsconfig jsconfig.json --conditions=react-server scripts/research/validate-chart-settlement.mjs",
     "spot:capture": "node scripts/capture-spot.mjs",
     "kalshi:capture": "node --conditions=react-server scripts/capture-kalshi.mjs",
     "research:dataset": "node --conditions=react-server scripts/build-events.mjs",
     "research:market-foundation": "node --conditions=react-server scripts/research/market-foundation.mjs",
     "research:collect": "node --conditions=react-server scripts/collect-research.mjs",
+    "forecast:record": "node --conditions=react-server scripts/record-rounds.mjs",
     "kalshi:check": "node --conditions=react-server scripts/check-kalshi.mjs"
   },
   "engines": {

@@ -4,25 +4,28 @@ import SearchableSelect from '@/components/SearchableSelect';
 import LiveEstimates from './features/LiveEstimates/LiveEstimates';
 import OpeningPrediction from './features/RoundForecast/components/OpeningPrediction';
 import RoundMonitoring from './features/RoundForecast/components/RoundMonitoring';
-import { formatCountdown } from '@/utils/format.utils';
+import { formatCountdown, formatRoundLabel } from '@/utils/format.utils';
 import './assets/forecasting.scss';
 
-const eventTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
-const eventDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
 const getContractOption = (market) => ({
   value: market.ticker,
   label:
-    eventDate.format(market.startsAt) +
-    ' · ' +
-    eventTime.format(market.startsAt) +
-    ' – ' +
-    eventTime.format(market.expiresAt) +
+    formatRoundLabel(market.startsAt, market.expiresAt) +
     (market.target == null ? ' · target pending' : ''),
 });
 
-const Forecasting = ({ now, marketData, estimates, onSelectMarket, opening, monitoring }) => {
+const Forecasting = ({
+  now,
+  marketData,
+  estimates,
+  onSelectMarket,
+  opening,
+  monitoring,
+  selectedHorizon,
+  onHorizonChange,
+}) => {
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [selectedHorizon, setSelectedHorizon] = useState(null);
+  const [localHorizon, setLocalHorizon] = useState(null);
   const detailsHeading = useId();
   const contractId = useId();
   const { kalshiMarkets = [], selectedMarket, hasContractError } = marketData;
@@ -59,9 +62,10 @@ const Forecasting = ({ now, marketData, estimates, onSelectMarket, opening, moni
       </div>
       <LiveEstimates
         estimates={estimates}
+        now={now}
         compact={compact}
-        selectedHorizon={selectedHorizon}
-        onHorizonChange={setSelectedHorizon}
+        selectedHorizon={onHorizonChange ? selectedHorizon : localHorizon}
+        onHorizonChange={onHorizonChange ?? setLocalHorizon}
       />
     </>
   );

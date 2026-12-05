@@ -3,9 +3,9 @@ import { createCoinbaseOrderBook } from './coinbaseOrderBook.service';
 import { createCoinbaseTrades } from './coinbaseTrades.service';
 
 /** Optional recording of full trade and depth observations. */
-export const createCoinbaseStream = (options = {}) => {
+export const createCoinbaseStream = ({ captureExecutions = false, ...options } = {}) => {
   const book = createCoinbaseOrderBook();
-  const trades = createCoinbaseTrades();
+  const trades = createCoinbaseTrades({ captureExecutions });
   return createCoinbaseFeed({
     ...options,
     channels: ['matches', 'heartbeat', 'ticker', 'level2_batch'],

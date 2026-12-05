@@ -95,8 +95,8 @@ export default function ResearchCollectionStatus({ collectorHealth }) {
                           running heartbeat does not confirm successful recording.
                         </p>
                       )}
-                      BRTI: {collector.feeds.benchmarkAt.status} · Spot candles:{' '}
-                      {collector.feeds.spotAt.status}
+                      Coinbase trades: {collector.feeds.tradeAt?.status ?? 'unknown'} · Coinbase
+                      candles: {collector.feeds.spotAt.status}
                       <br />
                       Contracts: {collector.feeds.marketAt.status}
                     </td>

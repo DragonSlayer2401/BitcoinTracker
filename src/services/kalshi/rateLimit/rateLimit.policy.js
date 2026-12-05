@@ -10,8 +10,9 @@ const MARKET_QUERY_NAMES = new Set([
   'max_close_ts',
   'cursor',
 ]);
-const BENCHMARK_HISTORY_QUERY_NAMES = new Set(['id', 'timespan', 'timestamp', 'maxResolution']);
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
+const DISCOVERY_PATHS = ['/account/limits', '/account/endpoint_costs'];
+const MARKET_RESOURCE_GROUPS = new Set(['markets', 'historical', 'series']);
 
 function rejectResource() {
   throw new KalshiDataError('This Kalshi read resource is not supported.', 400);
@@ -34,13 +35,6 @@ function isQueryInteger(value, minimum, maximum = Number.MAX_SAFE_INTEGER) {
   );
 }
 
-function isEncodedHistoryHour(value) {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}%3A00%3A00\.000Z$/.test(value)) return false;
-  const timestamp = value.replaceAll('%3A', ':');
-  const parsed = Date.parse(timestamp);
-  return Number.isFinite(parsed) && new Date(parsed).toISOString() === timestamp;
-}
-
 // This is the complete outbound resource allowlist, not a general signing proxy.
 // Reject encoded or normalized aliases before URL parsing can hide their original path.
 export function getKalshiReadResource(path) {
@@ -56,7 +50,6 @@ export function getKalshiReadResource(path) {
   if (/[^A-Za-z0-9/_-]/.test(pathname) || extraQuery !== undefined || query === '') {
     rejectResource();
   }
-  const isBenchmarkHistory = pathname === '/cfbenchmarks/history/values';
   const parameters = new Map();
   if (query !== undefined) {
     for (const pair of query.split('&')) {
@@ -69,9 +62,7 @@ export function getKalshiReadResource(path) {
         parameters.has(name) ||
         (pathname === '/markets' && name === 'cursor'
           ? value.length > 384 || !/^(?:[A-Za-z0-9_.~-]|%[A-Fa-f0-9]{2})+$/.test(value)
-          : isBenchmarkHistory && name === 'timestamp'
-            ? !isEncodedHistoryHour(value)
-            : /[^A-Za-z0-9_-]/.test(value))
+          : /[^A-Za-z0-9_-]/.test(value))
       ) {
         rejectResource();
       }
@@ -79,32 +70,28 @@ export function getKalshiReadResource(path) {
     }
   }
 
-  const isBenchmark = pathname === '/cfbenchmarks/values' || isBenchmarkHistory;
-  const isDiscovery = ['/account/limits', '/account/endpoint_costs'].includes(pathname);
-  if (isBenchmarkHistory) {
+  const isDiscovery = DISCOVERY_PATHS.includes(pathname);
+  const roundCandles = /^\/(?:series\/KXBTC15M|historical)\/markets\/([^/]+)\/candlesticks$/.exec(
+    pathname,
+  );
+  if (roundCandles) {
+    assertKalshiTicker(roundCandles[1]);
+    const start = Number(parameters.get('start_ts'));
+    const end = Number(parameters.get('end_ts'));
     if (
-      parameters.get('id') !== 'BRTI' ||
-      parameters.get('timespan') !== 'HOUR' ||
-      !parameters.has('timestamp') ||
-      [...parameters.keys()].some((name) => !BENCHMARK_HISTORY_QUERY_NAMES.has(name)) ||
-      (parameters.has('maxResolution') && parameters.get('maxResolution') !== 'PER_SECOND')
-    ) {
+      parameters.size !== 3 ||
+      parameters.get('period_interval') !== '1' ||
+      !isQueryInteger(parameters.get('start_ts'), 1) ||
+      !isQueryInteger(parameters.get('end_ts'), 1) ||
+      start % 900 !== 0 ||
+      end % 60 !== 0 ||
+      end <= start ||
+      end > start + 900
+    )
       rejectResource();
-    }
-  } else if (isBenchmark) {
-    if (
-      parameters.get('id') !== 'BRTI' ||
-      [...parameters.keys()].some((name) => !['id', 'maxResolution'].includes(name)) ||
-      (parameters.has('maxResolution') && parameters.get('maxResolution') !== 'PER_SECOND')
-    ) {
-      rejectResource();
-    }
   } else if (/^\/markets\/[^/]+\/orderbook$/.test(pathname)) {
     assertKalshiTicker(pathname.split('/')[2]);
     if (parameters.size !== 1 || parameters.get('depth') !== '100') rejectResource();
-  } else if (pathname === '/events/fee_changes') {
-    assertKalshiTicker(parameters.get('event_ticker'), { event: true });
-    if (parameters.size !== 2 || parameters.get('limit') !== '100') rejectResource();
   } else if (pathname === '/markets') {
     if (
       parameters.get('series_ticker') !== 'KXBTC15M' ||
@@ -125,7 +112,7 @@ export function getKalshiReadResource(path) {
       assertKalshiTicker(marketMatch[1]);
     }
   }
-  return { path: pathname, isBenchmark, isDiscovery };
+  return { path: pathname, isDiscovery };
 }
 
 function getEndpointPattern(path) {
@@ -183,11 +170,21 @@ export function createKalshiRatePolicy(
   ) {
     rejectPolicy();
   }
-  const endpointCosts = costs.endpoint_costs.map((endpoint) => {
+  const endpointCosts = [];
+  for (const endpoint of costs.endpoint_costs) {
     if (!HTTP_METHODS.has(endpoint?.method) || !isInteger(endpoint?.cost)) rejectPolicy();
-    getEndpointPattern(endpoint.path);
-    return { method: endpoint.method, path: endpoint.path, cost: endpoint.cost };
-  });
+    const pattern = getEndpointPattern(endpoint.path);
+    const [group] = endpoint.path.replace(/^\/(?:trade-api\/v2\/)?/, '').split('/');
+    // A parameter or wildcard in the first segment can cover a supported read.
+    if (
+      endpoint.method === 'GET' &&
+      (MARKET_RESOURCE_GROUPS.has(group) ||
+        /^[{*:]/.test(group) ||
+        DISCOVERY_PATHS.some((path) => pattern.test(path)))
+    ) {
+      endpointCosts.push({ method: endpoint.method, path: endpoint.path, cost: endpoint.cost });
+    }
+  }
   return {
     credentialFingerprint,
     checkedAt: now,
@@ -206,7 +203,7 @@ export function getKalshiReadCost(policy, path) {
   if (!isInteger(policy?.defaultCost) || !Array.isArray(policy?.endpointCosts)) rejectPolicy();
   // Keep the documented floors even if discovery reports a lower cost. When
   // multiple routes match, reserve the largest cost rather than guessing priority.
-  let cost = Math.max(resource.isBenchmark ? 50 : 10, policy.defaultCost);
+  let cost = Math.max(10, policy.defaultCost);
   for (const endpoint of policy.endpointCosts) {
     if (!HTTP_METHODS.has(endpoint?.method) || !isInteger(endpoint?.cost)) rejectPolicy();
     const pattern = getEndpointPattern(endpoint.path);

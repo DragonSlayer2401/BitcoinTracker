@@ -1,26 +1,34 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fetchCoinbaseCandles, fetchCoinbaseTicker } from '@/services/coinbase/coinbase.service';
+import { readRoundPressure } from '@/services/coinbase/roundPressure.service';
+import { fetchCoinbaseStructureHistory } from '@/services/coinbase/coinbaseStructureHistory.service';
 import {
-  fetchCoinbaseCandles,
-  fetchCoinbaseStructureHistory,
-} from '@/services/coinbase/coinbase.service';
-import { fetchBenchmarkStructureHistory } from '@/services/kalshi/benchmarkHistory/benchmarkStructureHistory.service';
+  fetchCoinbaseFallbackTrade,
+  fetchCoinbaseTradeForecast,
+} from '@/services/coinbase/coinbaseTradeForecast.service';
+import { createCoinbaseRoundPriceReader } from '@/services/coinbase/coinbaseRoundPrice.service';
+import {
+  hasCurrentChartEvidence,
+  tradeForecastHorizons,
+} from '@/features/Forecasting/features/TechnicalForecast/utils/chartHorizonReport.utils';
 import { getStructureRefreshInterval } from '@/services/marketStructureHistory/marketStructureHistory.service';
-import {
-  fetchKalshiMarkets,
-  fetchKalshiMarket,
-  fetchKalshiBenchmark,
-  getChartReferenceBatch,
-} from '@/services/kalshi/kalshi.service';
+import { fetchKalshiMarkets, fetchKalshiMarket } from '@/services/kalshi/kalshi.service';
 import { getConfiguredChartModel } from '@/services/research/chartModel/chartModel.service';
 import { openCollectorStructure } from '@/services/research/collectorStructure.service';
-import { createRoundMonitor } from '@/services/research/roundMonitoring/roundMonitor.service';
+import {
+  createForecastJournalPriceChecker,
+  createRoundReviewRecorder,
+} from '@/services/research/forecastJournal/forecastJournalRecording.service';
+import {
+  createRoundMonitor,
+  coinbaseMonitorArchive,
+} from '@/services/research/roundMonitoring/roundMonitor.service';
 import {
   createOpeningRoundObserver,
-  forecastNextFromFeeds,
+  readOpeningPriceInputs,
 } from '@/services/research/openingRound/openingRoundObserver.service';
-import { createNextRoundTechnical } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
-import { createTechnicalStructureTracker } from '@/features/Forecasting/features/TechnicalForecast/utils/technicalStructure.utils';
+import { getOpeningFeedsAtCutoff } from '@/features/Forecasting/features/RoundForecast/utils/openingPriceFeeds.utils';
 import {
   getOpeningRound,
   nextRoundLeadMs,
@@ -33,7 +41,6 @@ import {
   isKalshiContract,
   isSameKalshiContract,
 } from '@/features/MarketData/utils/kalshi/contract.utils';
-import { createChartTradingForecast } from '@/features/SimulatedTrading/utils/chartTradingForecast.utils';
 import {
   assessLivePricePaths,
   createLiveChartSession,
@@ -80,28 +87,44 @@ export const runResearchCollector = async ({
   sleep = (ms) => delay(ms, undefined, { signal }),
   log = console.log,
   loadCandles = fetchCoinbaseCandles,
+  loadTradeForecast = fetchCoinbaseTradeForecast,
+  loadTicker = fetchCoinbaseTicker,
+  loadTrade = fetchCoinbaseFallbackTrade,
   loadSpotHistory = fetchCoinbaseStructureHistory,
-  loadIndexHistory = fetchBenchmarkStructureHistory,
   loadMarkets = fetchKalshiMarkets,
   loadMarket = fetchKalshiMarket,
-  loadExitBook = null,
-  loadBenchmark = fetchKalshiBenchmark,
-  readReferenceBatch = getChartReferenceBatch,
+  loadJournalPrices,
+  loadReviewMarket,
+  recoveryArchive = coinbaseMonitorArchive,
   loadModel = getConfiguredChartModel,
   operationTimeoutMs = 30_000,
   shutdownTimeoutMs = 5000,
   structureStorage = undefined,
-  paperTradingService = null,
-  tradingAdvisorService = null,
 }) => {
   const release = await acquireCollectorLock(statePath);
   const collectorId = randomUUID();
   const startedAt = now();
-  const opening = repository.observeOpeningRound ? createOpeningRoundObserver(repository) : null;
-  const session = createLiveChartSession({ captureTrendPrices: Boolean(opening) });
-  const monitor = repository.appendRoundAssessment
-    ? createRoundMonitor({ repository, loadBook: loadExitBook, loadMarket, now })
+  const opening = repository.observeOpeningRound
+    ? createOpeningRoundObserver(repository, readRoundPressure)
     : null;
+  const checkJournalPrices =
+    !once && repository.nextForecastJournalPriceCheck && repository.recordForecastJournalPrices
+      ? createForecastJournalPriceChecker({
+          nextRound: repository.nextForecastJournalPriceCheck,
+          loadPrices: loadJournalPrices,
+          savePrices: repository.recordForecastJournalPrices,
+          now,
+        })
+      : null;
+  const reviewRounds =
+    !once && repository.maintainRoundReviews
+      ? createRoundReviewRecorder({
+          maintain: repository.maintainRoundReviews,
+          save: repository.persistChartEvidence,
+          loadMarket: loadReviewMarket,
+          now,
+        })
+      : null;
   const tasks = new Map();
   const historyTasks = new Map();
   const openingTasks = new Map();
@@ -114,6 +137,7 @@ export const runResearchCollector = async ({
   const outcomeAttempts = new Map();
   let marketBatch = { availableAt: null, markets: [] };
   let feeds = {};
+  const readTrade = createCoinbaseRoundPriceReader({ loadTicker, loadTrade, now });
   let model = null;
   let modelAvailableAt = null;
   let lastEvidenceAt = null;
@@ -126,6 +150,7 @@ export const runResearchCollector = async ({
   let storageFailures = 0;
   let nextWriteAt = 0;
   let lastPathMinute = null;
+  let needsTradeForecast = true;
   const structure = openCollectorStructure({
     ...structureStorage,
     statePath,
@@ -133,6 +158,20 @@ export const runResearchCollector = async ({
     log,
     waitForRead: (read) => waitForCollectorTask(read, operationTimeoutMs),
   });
+  const session = createLiveChartSession({
+    sourceId: 'coinbase-btc-usd',
+    captureTrendPrices: Boolean(opening),
+    observeStructure: structure.observe,
+  });
+  const monitor = repository.appendRoundAssessment
+    ? createRoundMonitor({
+        repository,
+        loadMarket,
+        now,
+        recoveryArchive,
+        observeStructure: structure.observe,
+      })
+    : null;
   const refresh = (name, interval, work, pendingTasks = tasks) => {
     if (pendingTasks.has(name)) return pendingTasks.get(name);
     const time = now();
@@ -155,11 +194,11 @@ export const runResearchCollector = async ({
   const refreshHistory = (sourceId, load) => {
     // Optional history must never delay a clock tick or the original startup inputs.
     const batch = feeds.structureHistory?.[sourceId];
-    const refreshAfter = getStructureRefreshInterval(batch?.status);
+    const refreshAfter = getStructureRefreshInterval(batch?.status, sourceId);
     if (batch?.availableAt > now() - refreshAfter) return;
     void refresh(
       `structure-${sourceId}`,
-      60_000,
+      Math.min(60_000, refreshAfter),
       async () => {
         const batch = await load();
         feeds = {
@@ -187,8 +226,10 @@ export const runResearchCollector = async ({
       0,
       () =>
         !openingClosed &&
-        opening.predictNext(observedAt, (upcoming) =>
-          forecastNextFromFeeds(upcoming, observedAt, evidence),
+        opening.predictNext(
+          observedAt,
+          () => readOpeningPriceInputs(observedAt, evidence),
+          evidence,
         ),
       openingTasks,
     );
@@ -201,6 +242,15 @@ export const runResearchCollector = async ({
       (!feeds.candles?.length || warnings.has('candles'));
     refreshHistory('coinbase-btc-usd', loadSpotHistory);
     return Promise.all([
+      readTrade(refresh, (trade) => {
+        feeds = { ...feeds, ...trade };
+        captureStartupPrice('spot-trades');
+      }),
+      needsTradeForecast &&
+        refresh('trade-forecast', 5000, async () => {
+          const tradeForecast = await loadTradeForecast();
+          feeds = { ...feeds, tradeForecast, tradeForecastAvailableAt: now() };
+        }),
       refresh('markets', 15_000, async () => {
         const { markets } = await loadMarkets();
         marketBatch = { markets, availableAt: now() };
@@ -209,18 +259,6 @@ export const runResearchCollector = async ({
         const candles = await loadCandles();
         feeds = { ...feeds, candles, candlesAvailableAt: now() };
         captureStartupPrice('spot');
-      }),
-      refresh('benchmark', 2000, async () => {
-        const benchmark = await loadBenchmark();
-        feeds = {
-          ...feeds,
-          presentationBenchmark: benchmark,
-          benchmarkAvailableAt: now(),
-          chartReferenceBatch: readReferenceBatch(benchmark),
-        };
-        captureStartupPrice('benchmark');
-        if (['live', 'stale'].includes(benchmark.status))
-          refreshHistory('cf-brti', loadIndexHistory);
       }),
       refresh('chart-model', 300_000, async () => {
         try {
@@ -250,7 +288,7 @@ export const runResearchCollector = async ({
       heartbeatAt,
       status,
       feeds: {
-        benchmarkAt: observed(feeds.presentationBenchmark?.current?.time),
+        tradeAt: observed(feeds.spotTrades?.at(-1)?.time),
         spotAt: observed(feeds.candles?.at(-1)?.time + 60_000),
         futuresAt: null,
         marketAt: observed(lastMarket?.receivedAt),
@@ -260,6 +298,7 @@ export const runResearchCollector = async ({
     });
   };
   try {
+    monitor?.prepareHistory();
     const store = await createCollectorStateStore({
       statePath: `${statePath}.chart.json`,
       assertOwnership: release.assertOwned,
@@ -273,7 +312,7 @@ export const runResearchCollector = async ({
       refresh('startup-health', 0, () => heartbeat('starting')),
       operationTimeoutMs,
     );
-    await waitForCollectorTask(refreshFeeds(), operationTimeoutMs).catch((error) => {
+    await waitForCollectorTask(refreshFeeds(), Math.min(250, operationTimeoutMs)).catch((error) => {
       if (error.code !== 'COLLECTOR_OPERATION_TIMEOUT') throw error;
       log('Some chart feeds are still pending. Available evidence will be used.');
     });
@@ -300,10 +339,7 @@ export const runResearchCollector = async ({
           due.map(async ({ contract }) => {
             outcomeAttempts.set(contract.ticker, now());
             const result = await loadMarket(contract.ticker);
-            if (isSameKalshiContract(contract, result)) {
-              outcomes.set(contract.ticker, result);
-              await tradingAdvisorService?.observeOutcome?.(result);
-            }
+            if (isSameKalshiContract(contract, result)) outcomes.set(contract.ticker, result);
           }),
         );
         if (results.some((result) => result.status === 'rejected'))
@@ -312,52 +348,40 @@ export const runResearchCollector = async ({
     if (once) await waitForCollectorTask(refreshOutcomes(), operationTimeoutMs);
     while (!signal?.aborted) {
       const observedAt = now();
-      const activeMarket = (time) =>
-        marketBatch.availableAt <= time &&
-        marketBatch.markets.find(
-          (item) =>
-            isKalshiContract(item) &&
-            ['open', 'active'].includes(item.status) &&
-            Number.isSafeInteger(item.receivedAt) &&
-            item.receivedAt <= time &&
-            time - item.receivedAt <= 60_000 &&
-            item.startsAt <= time &&
-            time < item.expiresAt,
-        );
-      const market = activeMarket(observedAt) || null;
+      const market =
+        (marketBatch.availableAt <= observedAt &&
+          marketBatch.markets.find(
+            (item) =>
+              isKalshiContract(item) &&
+              ['open', 'active'].includes(item.status) &&
+              Number.isSafeInteger(item.receivedAt) &&
+              item.receivedAt <= observedAt &&
+              observedAt - item.receivedAt <= 60_000 &&
+              item.startsAt <= observedAt &&
+              observedAt < item.expiresAt,
+          )) ||
+        null;
       const marketAvailableAt = marketBatch.availableAt;
       lastMarket = market;
       const openingMarkets = marketBatch.markets;
-      const readSample = (time) =>
-        session({ now: time, marketData: feeds, model, modelAvailableAt });
-      const sample = readSample(observedAt);
+      const marketData = opening || monitor ? getOpeningFeedsAtCutoff(feeds, observedAt) : feeds;
+      const sample = session({ now: observedAt, marketData, model, modelAvailableAt });
       const observedPrices = session.getObservedPrices();
-      const structureHistory = feeds.structureHistory;
-      const settlement = projectLiveChartContract(sample, market, marketBatch.availableAt, false);
-      const getForecast = (execution) => {
-        const time = execution ? execution.now : observedAt;
-        const contract = execution ? execution.contract : market;
-        if (!Number.isSafeInteger(time) || time < observedAt || time > now() || signal?.aborted)
-          return null;
-        const active = time === observedAt ? market : activeMarket(time);
-        if (!isSameKalshiContract(active, contract)) return null;
-        const captured = time === observedAt ? sample : readSample(time);
-        if (!captured) return null;
-        const projected =
-          time === observedAt
-            ? settlement
-            : projectLiveChartContract(captured, active, marketBatch.availableAt, false);
-        return createChartTradingForecast({
-          chartIssue: captured.issue,
-          settlement: projected,
-          contract: active,
+      const trade = feeds.tradeForecast,
+        tradeAt = feeds.tradeForecastAvailableAt;
+      let horizonForecasts;
+      const readHorizons = () => (horizonForecasts ??= session.getHorizonForecasts(trade, tradeAt));
+      needsTradeForecast =
+        !sample ||
+        tradeForecastHorizons.some((seconds) => {
+          const forecast = sample.issue.forecasts.find((row) => row.horizonSeconds === seconds);
+          if (hasCurrentChartEvidence(forecast)) return false;
+          const selected = readHorizons().find((row) => row.horizonSeconds === seconds);
+          return (
+            !hasCurrentChartEvidence(selected) || selected.series?.construction === 'trade-history'
+          );
         });
-      };
-      for (const [key, service] of [
-        ['paper-trading', paperTradingService],
-        ['trading-advisor', tradingAdvisorService],
-      ])
-        if (service) refresh(key, 0, () => service.advance({ market, getForecast }));
+      const settlement = projectLiveChartContract(sample, market, marketBatch.availableAt, false);
       const emitPaths = (evidence) => {
         const minute = Math.floor(observedAt / 60_000);
         if (!sample || (lastPathMinute !== null && minute <= lastPathMinute)) return;
@@ -383,53 +407,32 @@ export const runResearchCollector = async ({
         }
       };
       const round = opening && getOpeningRound(observedAt);
-      let cutoffStructure = null;
-      const publishObservation = (evidence) => {
-        cutoffStructure = evidence;
-        if (paths) emitPaths(evidence);
-        if (!monitor || monitoringClosed || !sample) return;
+      if (paths) emitPaths(sample?.structure);
+      if (monitor && !monitoringClosed) {
+        monitor.prepareHistory();
+        const evidence = { marketData: feeds, model, modelAvailableAt };
         refresh(
           'round-monitoring',
           0,
-          async () => {
-            const result = await monitor.observe({
-              sample,
-              structure: evidence,
-              observedPrices,
-              market,
-              marketAvailableAt,
-            });
-            if (!monitoringClosed)
-              refresh(
-                'round-exit-depth',
-                0,
-                () => monitor.refreshExitBook(result, market),
-                monitoringTasks,
-              );
-          },
+          () => monitor.observeFeeds({ observedAt, evidence, market, marketAvailableAt }),
           monitoringTasks,
         );
-      };
-      structure.observe(observedPrices, structureHistory, publishObservation);
+      }
       if (monitor)
         refresh('round-settlement', 15_000, () => monitor.checkSettlement(), monitoringTasks);
       if (round) {
         const slot = Math.floor(round.startsAt / (round.expiresAt - round.startsAt)) % 2;
-        if (round.expiresAt - observedAt <= nextRoundLeadMs)
+        if (round.expiresAt - observedAt <= nextRoundLeadMs) {
+          const evidence = { marketData: feeds, model, modelAvailableAt };
           refresh(
             'next-round-' + slot,
             0,
             () =>
               !openingClosed &&
-              opening.predictNext(observedAt, (upcoming) => {
-                // The current price prefix remains available during a slow sidecar restore.
-                const evidence =
-                  cutoffStructure ??
-                  createTechnicalStructureTracker().observe(observedPrices, structureHistory);
-                return createNextRoundTechnical(upcoming, sample, evidence, observedPrices);
-              }),
+              opening.predictNext(observedAt, () => ({ sample, observedPrices }), evidence),
             openingTasks,
           );
+        }
         refresh(
           'round-reference-' + slot,
           0,
@@ -447,6 +450,7 @@ export const runResearchCollector = async ({
             now: observedAt,
             market,
             chartIssue: sample?.issue,
+            readHorizonForecasts: readHorizons,
             settlement,
             outcomes: observedOutcomes,
           });
@@ -482,14 +486,18 @@ export const runResearchCollector = async ({
           decisionAt: observedAt,
           contractTicker: market?.ticker ?? null,
           sourceId: sample?.issue.series?.sourceId ?? null,
-          issuedHorizons:
-            sample?.issue.forecasts.filter((forecast) => forecast.status === 'issued').length ?? 0,
+          horizonForecasts: readHorizons(),
+          issuedHorizons: readHorizons().filter((forecast) => forecast.status === 'issued').length,
           settlementStatus: settlement?.status ?? 'unavailable',
           reason: settlement?.reason ?? null,
         };
         log(JSON.stringify(report));
         return report;
       }
+      if (checkJournalPrices)
+        refresh('journal-prices', 15_000, checkJournalPrices, monitoringTasks);
+      if (reviewRounds && getOpeningRound(observedAt).expiresAt - observedAt > nextRoundLeadMs)
+        refresh('round-reviews', 15_000, reviewRounds, monitoringTasks);
       refreshOutcomes();
       refreshFeeds();
       await sleep(1000);
@@ -501,8 +509,7 @@ export const runResearchCollector = async ({
     }
   } finally {
     let releaseSafely = true;
-    // Drain optional structure concurrently with the ordinary final heartbeat
-    // and service shutdown. Only a write already in flight needs the lock.
+    // Drain structure writes alongside the final heartbeat. An active write still owns the lock.
     const structureShutdown = waitForCollectorTask(structure.drain(), shutdownTimeoutMs)
       .catch(() => log('Technical structure checkpoint shutdown timed out.'))
       .then(() => structure.close());
@@ -517,13 +524,6 @@ export const runResearchCollector = async ({
     try {
       await waitForCollectorTask(
         Promise.allSettled([...tasks.values(), ...(pendingWrite ? [pendingWrite] : [])]),
-        shutdownTimeoutMs,
-      );
-      await waitForCollectorTask(
-        Promise.all([
-          paperTradingService?.stop(stopStatus),
-          tradingAdvisorService?.stop(stopStatus),
-        ]),
         shutdownTimeoutMs,
       );
       await waitForCollectorTask(

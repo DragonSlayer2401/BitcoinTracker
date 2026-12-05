@@ -2,7 +2,13 @@ import { useId, useMemo, useState } from 'react';
 import { Button, Modal } from 'react-bootstrap';
 import SearchableSelect from '@/components/SearchableSelect';
 import AdditionalChartEvidence from './AdditionalChartEvidence';
-import { formatPercent, formatPrice } from '@/utils/format.utils';
+import { formatPercent, formatPrice, formatTime } from '@/utils/format.utils';
+import { chartForecastHorizons } from '../../TechnicalForecast/utils/chartModelFeatures.utils';
+import {
+  hasCurrentChartEvidence,
+  readTradeForecastAnchor,
+  tradeForecastHorizons,
+} from '../../TechnicalForecast/utils/chartHorizonReport.utils';
 import {
   horizonLabel,
   intervalLabel,
@@ -19,6 +25,10 @@ const chartStatus = (forecast) => {
 
 const measured = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
 const emptyLines = [];
+const horizonOptions = chartForecastHorizons.map((value) => ({
+  value,
+  label: horizonLabel(value),
+}));
 
 const chartMeasurements = (forecast) => {
   if (!forecast) return [];
@@ -101,30 +111,21 @@ const ChartEvidence = ({ supporting, opposing, measurements, underlying }) => (
   </>
 );
 
-const IndependentChartForecast = ({
+const ChartHorizonReading = ({
   issue,
+  forecast,
+  selected,
   modelStatus,
-  settlementHorizon,
   compact,
-  selectedHorizon,
   onHorizonChange,
+  minuteContext,
+  tradeReason,
 }) => {
   const selectId = useId();
   const evidenceHeading = useId();
   const [evidenceOpen, setEvidenceOpen] = useState(false);
-  const [localHorizon, setLocalHorizon] = useState(null);
-  const selectedSeconds = onHorizonChange ? selectedHorizon : localHorizon;
-  const forecasts = issue?.forecasts ?? [];
-  const horizonOptions = forecasts.map(({ horizonSeconds }) => ({
-    value: horizonSeconds,
-    label: horizonLabel(horizonSeconds),
-  }));
-  const forecast =
-    forecasts.find(
-      (item) => item.horizonSeconds === (selectedSeconds ?? settlementHorizon ?? 60),
-    ) ??
-    forecasts.find((item) => item.horizonSeconds === 60) ??
-    forecasts[0];
+  const trade = issue?.series?.construction === 'trade-history';
+  const source = trade ? 'Coinbase BTC-USD trades' : outlookLabel(issue?.series?.sourceId);
   const hasEvidence = forecast && forecast.status !== 'insufficient_evidence';
   const pattern = forecast?.primaryPattern;
   const probabilities = forecast?.directionalProbability;
@@ -161,20 +162,44 @@ const IndependentChartForecast = ({
     <section className="chart-movement" aria-label="Independent BTC price forecast">
       <div className="chart-section-heading">
         <h3>{compact ? 'Price outlook' : 'Independent BTC price forecast'}</h3>
-        {forecast && (
-          <div className="chart-horizon">
-            <label htmlFor={selectId}>Price horizon</label>
-            <SearchableSelect
-              compact
-              className="horizon-picker"
-              inputId={selectId}
-              options={horizonOptions}
-              value={horizonOptions.find((option) => option.value === forecast.horizonSeconds)}
-              onChange={(option) => (onHorizonChange ?? setLocalHorizon)(option.value)}
-            />
-          </div>
-        )}
+        <div className="chart-horizon">
+          <label htmlFor={selectId}>Price horizon</label>
+          <SearchableSelect
+            compact
+            className="horizon-picker"
+            inputId={selectId}
+            options={horizonOptions}
+            value={horizonOptions.find((option) => option.value === selected)}
+            onChange={(option) => onHorizonChange(option.value)}
+          />
+        </div>
       </div>
+      {Number.isSafeInteger(issue?.anchor?.eventAt) && issue.series && (
+        <p className="chart-note">
+          {source} · {formatPrice(issue.anchor.price)} at{' '}
+          <time dateTime={new Date(issue.anchor.eventAt).toISOString()}>
+            {formatTime(issue.anchor.eventAt)}
+          </time>
+        </p>
+      )}
+      {trade && hasEvidence && (
+        <p className="chart-note">
+          This outlook uses {horizonLabel(forecast.intervalSeconds)} trade candles. The price chart
+          and its overlays use a separate series.
+        </p>
+      )}
+      {tradeReason && <p className="chart-note">{tradeReason}</p>}
+      {minuteContext && (
+        <p className="chart-note">
+          Coinbase 1-minute candle context ·{' '}
+          {minuteContext.primaryPattern
+            ? outlookLabel(minuteContext.primaryPattern.type) +
+              ' · ' +
+              outlookLabel(minuteContext.primaryPattern.state)
+            : outlookLabel(minuteContext.outlook)}
+          .
+        </p>
+      )}
       <div className="chart-outlook-summary">
         <p className={'chart-call ' + (forecast?.outlook ?? '')}>{chartStatus(forecast)}</p>
         {(compact || hasEvidence) && (
@@ -191,7 +216,7 @@ const IndependentChartForecast = ({
                   : 'Unavailable'}
               </dd>
             </div>
-            {!compact && (
+            {(!compact || trade) && (
               <div>
                 <dt>Price range</dt>
                 <dd>{intervalLabel(forecast.range)}</dd>
@@ -319,6 +344,64 @@ const IndependentChartForecast = ({
       )}
     </section>
   );
+};
+
+const readTradeHorizon = ({ issue, validUntil, availableAt, reason }, seconds, now) => {
+  if (!issue) return { reason: reason ?? 'Waiting for recent Coinbase trades.' };
+  if (!readTradeForecastAnchor({ issue, validUntil }, availableAt, now))
+    return { reason: reason ?? 'A fresh, verified Coinbase trade price is unavailable.' };
+  const forecast = issue.forecasts?.find((row) => row.horizonSeconds === seconds);
+  if (
+    forecast?.intervalSeconds > 0 &&
+    forecast.intervalSeconds <= seconds &&
+    ['issued', 'uncertain'].includes(forecast.status)
+  )
+    return { issue, forecast };
+  return {
+    reason:
+      reason ??
+      (forecast?.limitations?.length
+        ? 'Coinbase trade candles · ' + outlookLabel(forecast.limitations[0])
+        : 'More consecutive Coinbase trade candles are needed for this horizon.'),
+  };
+};
+
+const IndependentChartForecast = ({
+  issue,
+  now,
+  selectedHorizon,
+  onHorizonChange,
+  settlementHorizon,
+  tradeResult,
+  ...props
+}) => {
+  const [localHorizon, setLocalHorizon] = useState(null);
+  const selected = (onHorizonChange ? selectedHorizon : localHorizon) ?? settlementHorizon ?? 60;
+  const forecasts = issue?.forecasts ?? [];
+  const forecast = forecasts.find((row) => row.horizonSeconds === selected);
+  const missingShort =
+    tradeForecastHorizons.includes(selected) && !hasCurrentChartEvidence(forecast);
+  const useTrades = missingShort && Number.isSafeInteger(now) && now > 0;
+  const trade = useTrades && tradeResult ? readTradeHorizon(tradeResult, selected, now) : null;
+  const minuteContext =
+    missingShort &&
+    issue?.series?.sourceId === 'coinbase-btc-usd' &&
+    forecasts.find(
+      (row) =>
+        row.horizonSeconds === 60 &&
+        row.intervalSeconds === 60 &&
+        ['issued', 'uncertain'].includes(row.status),
+    );
+  const reading = {
+    ...props,
+    selected,
+    issue: trade?.issue ?? issue,
+    forecast: trade?.forecast ?? forecast,
+    tradeReason: trade?.reason,
+    minuteContext: !trade?.forecast && minuteContext,
+    onHorizonChange: onHorizonChange ?? setLocalHorizon,
+  };
+  return <ChartHorizonReading {...reading} />;
 };
 
 export default IndependentChartForecast;

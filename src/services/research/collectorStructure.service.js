@@ -62,7 +62,7 @@ export const openCollectorStructure = ({
       });
   };
 
-  const update = (state, prices, history, onEvidence) => {
+  const update = (state, prices, history) => {
     let evidence = null;
     try {
       evidence = state.tracker.observe(prices, history);
@@ -78,7 +78,7 @@ export const openCollectorStructure = ({
           ' structure. Tracking paused for this source; the collector continues.',
       );
     }
-    onEvidence?.(evidence);
+    return evidence;
   };
 
   const restore = async (state, sourceId) => {
@@ -95,16 +95,13 @@ export const openCollectorStructure = ({
       state.tracker = createTracker();
     }
     if (state.latest) {
-      const { prices, history, onEvidence } = state.latest;
+      const { prices, history } = state.latest;
       state.latest = null;
-      update(state, prices, history, onEvidence);
+      update(state, prices, history);
     }
   };
 
-  const observe = (prices, history, onEvidence = undefined) => {
-    const sourceId = prices?.series?.sourceId;
-    if (closed) return;
-    if (!['cf-brti', 'coinbase-btc-usd'].includes(sourceId)) return onEvidence?.(null);
+  const openSource = (sourceId) => {
     let state = sources.get(sourceId);
     if (!state) {
       state = {
@@ -123,10 +120,7 @@ export const openCollectorStructure = ({
       };
       sources.set(sourceId, state);
     }
-    if (state.failed) return onEvidence?.(null);
-    if (state.tracker) update(state, prices, history, onEvidence);
-    else {
-      state.latest = { prices, history, onEvidence };
+    if (!state.failed && !state.tracker)
       state.opening ??= restore(state, sourceId)
         .catch(() => {
           state.failed = true;
@@ -135,8 +129,20 @@ export const openCollectorStructure = ({
         .finally(() => {
           state.opening = null;
         });
-    }
+    return state;
   };
+  const observe = (prices, history) => {
+    const sourceId = prices?.series?.sourceId;
+    if (closed || sourceId !== 'coinbase-btc-usd') return null;
+    const state = openSource(sourceId);
+    if (state.failed) return null;
+    if (state.tracker) return update(state, prices, history);
+    state.latest = { prices, history };
+  };
+  observe.readSavedPriceHistory = (sourceId, provenance, cutoff) =>
+    !closed && provenance === 'original-recording' && sourceId === 'coinbase-btc-usd'
+      ? openSource(sourceId).tracker?.observe.readSavedPriceHistory?.(sourceId, provenance, cutoff)
+      : null;
 
   const drain = () =>
     Promise.all(

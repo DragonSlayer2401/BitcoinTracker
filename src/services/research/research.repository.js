@@ -8,7 +8,7 @@ import { getResearchWriteTransaction, runResearchConnectionOperation } from './r
 import { initializeResearchSchema } from './research.schema';
 import { createRoundOpeningStore } from './openingRound/openingRound.repository';
 import { createRoundMonitoringStore } from './roundMonitoring/roundMonitoring.repository';
-import { readRoundPositionEvidence as readPositionEvidence } from './roundMonitoring/roundPositionEvidence.service';
+import { createForecastJournalStore } from './forecastJournal/forecastJournal.repository';
 import { isCollectorHeartbeat } from '@/features/ForecastResearch/features/EvidenceCollection/utils/collectorHealth.utils';
 import { isChartCollectorEvent } from '@/features/ForecastResearch/features/EvidenceCollection/utils/researchRecorder.utils';
 import {
@@ -136,12 +136,11 @@ export const createResearchRepository = ({ client, mode = 'local-database', now 
       })
     ).rows.length > 0;
 
-  // Only callers below select a table. A fresh chart store has no historical archive tables.
-  const readPage = async (table, parameters, event = null) => {
+  const readChartPage = async (parameters, event = null) => {
     const { after, limit } = getResearchPage(parameters);
-    if (!(await hasTable(table))) return { rows: [], nextCursor: null };
+    if (!(await hasTable('chart_evidence_events'))) return { rows: [], nextCursor: null };
     const result = await client.execute({
-      sql: `SELECT sequence, payload FROM ${table} WHERE sequence > ? ${event ? 'AND event = ?' : ''} ORDER BY sequence LIMIT ?`,
+      sql: `SELECT sequence, payload FROM chart_evidence_events WHERE sequence > ? ${event ? 'AND event = ?' : ''} ORDER BY sequence LIMIT ?`,
       args: event ? [after, event, limit + 1] : [after, limit + 1],
     });
     return getPageResult(result, limit);
@@ -149,9 +148,9 @@ export const createResearchRepository = ({ client, mode = 'local-database', now 
 
   return {
     initialize,
+    ...createForecastJournalStore({ client, initialize, hasTable, now }),
     ...createRoundOpeningStore({ client, initialize, hasTable, runWriteOperation, now }),
     ...createRoundMonitoringStore({ client, initialize, hasTable, runWriteOperation, now }),
-    readRoundPositionEvidence: (input) => readPositionEvidence(client, input),
     async writeCollectorHeartbeat(heartbeat) {
       if (!isCollectorHeartbeat(heartbeat))
         throw new ResearchDataError('Invalid collector heartbeat.');
@@ -238,10 +237,8 @@ export const createResearchRepository = ({ client, mode = 'local-database', now 
       });
     },
 
-    readChartEvidence: (parameters) => readPage('chart_evidence_events', parameters),
-    readChartForecasts: (parameters) => readPage('chart_evidence_events', parameters, 'forecast'),
-    readStoredEvidence: (parameters) => readPage('evidence_events', parameters),
-    readForecastSnapshotEvents: (parameters) => readPage('forecast_snapshots', parameters),
+    readChartEvidence: (parameters) => readChartPage(parameters),
+    readChartForecasts: (parameters) => readChartPage(parameters, 'forecast'),
 
     async getResearchStatus() {
       const counts = (await hasTable('chart_evidence_events'))
@@ -286,6 +283,14 @@ export const persistChartEvidence = async (rows) =>
   (await getDefaultRepository()).persistChartEvidence(rows);
 export const readChartEvidence = async (parameters) =>
   (await getDefaultRepository()).readChartEvidence(parameters);
+export const readForecastJournal = async (parameters) =>
+  (await getDefaultRepository()).readForecastJournal(parameters);
+export const recordForecastJournalPrices = async (input) =>
+  (await getDefaultRepository()).recordForecastJournalPrices(input);
+export const nextForecastJournalPriceCheck = async () =>
+  (await getDefaultRepository()).nextForecastJournalPriceCheck();
+export const maintainRoundReviews = async () =>
+  (await getDefaultRepository()).maintainRoundReviews();
 export const readChartForecasts = async (parameters) =>
   (await getDefaultRepository()).readChartForecasts(parameters);
 export const observeOpeningRound = async (input) =>
@@ -300,16 +305,10 @@ export const appendRoundAssessment = async (input) =>
   (await getDefaultRepository()).appendRoundAssessment(input);
 export const nextRoundForSettlement = async (asOf, beforeStart) =>
   (await getDefaultRepository()).nextRoundForSettlement(asOf, beforeStart);
-export const readRoundPositionEvidence = async (input) =>
-  (await getDefaultRepository()).readRoundPositionEvidence(input);
 export const saveOpeningWarmup = async (input) =>
   (await getDefaultRepository()).saveOpeningWarmup(input);
 export const readOpeningWarmup = async (round) =>
   (await getDefaultRepository()).readOpeningWarmup(round);
-export const readStoredEvidence = async (parameters) =>
-  (await getDefaultRepository()).readStoredEvidence(parameters);
-export const readForecastSnapshotEvents = async (parameters) =>
-  (await getDefaultRepository()).readForecastSnapshotEvents(parameters);
 export const writeCollectorHeartbeat = async (input) =>
   (await getDefaultRepository()).writeCollectorHeartbeat(input);
 export const readCollectorHeartbeats = async () =>

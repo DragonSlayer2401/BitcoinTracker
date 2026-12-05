@@ -1,14 +1,11 @@
 import 'server-only';
-import {
-  fetchCoinbaseCandles,
-  fetchCoinbaseStructureHistory,
-} from '@/services/coinbase/coinbase.service';
-import {
-  fetchKalshiBenchmark,
-  fetchKalshiMarkets,
-  getChartReferenceBatch,
-} from '@/services/kalshi/kalshi.service';
-import { fetchBenchmarkStructureHistory } from '@/services/kalshi/benchmarkHistory/benchmarkStructureHistory.service';
+import { readRoundPressure } from '@/services/coinbase/roundPressure.service';
+import { fetchCoinbaseCandles, fetchCoinbaseTicker } from '@/services/coinbase/coinbase.service';
+import { fetchCoinbaseStructureHistory } from '@/services/coinbase/coinbaseStructureHistory.service';
+import { fetchCoinbaseFallbackTrade } from '@/services/coinbase/coinbaseTradeForecast.service';
+import { createCoinbaseRoundPriceReader } from '@/services/coinbase/coinbaseRoundPrice.service';
+import { getStructureRefreshInterval } from '@/services/marketStructureHistory/marketStructureHistory.service';
+import { fetchKalshiMarkets } from '@/services/kalshi/kalshi.service';
 import { getConfiguredChartModel } from '../chartModel/chartModel.service';
 import { observeOpeningRound, readOpeningRound } from '../research.repository';
 import {
@@ -18,7 +15,7 @@ import {
 import {
   createOpeningRoundObserver,
   needsRoundReference,
-  forecastNextFromFeeds,
+  readOpeningPriceInputs,
 } from './openingRoundObserver.service';
 import { openingPrefetchMs } from './openingRoundInputs.service';
 
@@ -37,18 +34,20 @@ export const readScheduledOpening = async (round, asOf, read = readOpeningRound)
 export const createOpeningRoundWebService = ({
   repository = { observeOpeningRound, readOpeningRound },
   now = Date.now,
+  readPressure = readRoundPressure,
   loadCandles = fetchCoinbaseCandles,
-  loadBenchmark = fetchKalshiBenchmark,
+  loadTicker = fetchCoinbaseTicker,
+  loadTrade = fetchCoinbaseFallbackTrade,
   loadMarkets = fetchKalshiMarkets,
-  readReference = getChartReferenceBatch,
   loadModel = getConfiguredChartModel,
   loadSpotHistory = fetchCoinbaseStructureHistory,
-  loadIndexHistory = fetchBenchmarkStructureHistory,
 } = {}) => {
-  const observer = createOpeningRoundObserver(repository);
+  const observer = createOpeningRoundObserver(repository, readPressure);
   const requests = new Map();
+  const issueListeners = new Set();
   /** @type {import('@/features/Forecasting/features/LiveEstimates/utils/liveChartForecast.utils').LiveChartFeeds & {structureHistory: Record<string, object>}} */
   const marketData = { structureHistory: {} };
+  const readTrade = createCoinbaseRoundPriceReader({ loadTicker, loadTrade, now });
   let model = null;
   let modelAvailableAt = null;
   let markets = [];
@@ -80,33 +79,41 @@ export const createOpeningRoundWebService = ({
     return entry.pending;
   };
   const refreshHistory = (source, load) =>
-    refresh(source, 300_000, async () => {
-      const batch = await load();
-      marketData.structureHistory[source] = { ...batch, availableAt: now() };
-    });
+    refresh(
+      source,
+      Math.min(
+        300_000,
+        getStructureRefreshInterval(marketData.structureHistory[source]?.status, source),
+      ),
+      async () => {
+        const batch = await load();
+        marketData.structureHistory[source] = { ...batch, availableAt: now() };
+      },
+    );
   const refreshMarkets = () =>
     refresh('markets', 3000, async () => {
       const batch = await loadMarkets();
       markets = batch.markets;
       marketAvailableAt = now();
     });
-  const predictUpcoming = () => {
+  const predictUpcoming = async () => {
     const { observedAt, evidence } = input();
-    return observer.predictNext(observedAt, (round) =>
-      forecastNextFromFeeds(round, observedAt, evidence),
+    const record = await observer.predictNext(
+      observedAt,
+      () => readOpeningPriceInputs(observedAt, evidence),
+      evidence,
     );
+    if (record?.technical) for (const notify of issueListeners) notify(record);
+    return record;
   };
   const refreshPrices = (includeHistory, onPrice = predictUpcoming, retryForOpening = false) => [
+    readTrade(refresh, (trade) => {
+      Object.assign(marketData, trade);
+      return onPrice();
+    }),
     refresh('spot', retryForOpening ? 1000 : 15_000, async () => {
       marketData.candles = await loadCandles();
       marketData.candlesAvailableAt = now();
-      await onPrice();
-    }),
-    refresh('benchmark', 1000, async () => {
-      const benchmark = await loadBenchmark();
-      marketData.presentationBenchmark = benchmark;
-      marketData.chartReferenceBatch = readReference(benchmark);
-      marketData.benchmarkAvailableAt = now();
       await onPrice();
     }),
     refresh('model', 300_000, async () => {
@@ -114,23 +121,30 @@ export const createOpeningRoundWebService = ({
       modelAvailableAt = now();
     }),
     includeHistory && refreshHistory('coinbase-btc-usd', loadSpotHistory),
-    includeHistory &&
-      ['live', 'stale'].includes(marketData.presentationBenchmark?.status) &&
-      refreshHistory('cf-brti', loadIndexHistory),
   ];
   const monitoringInputs = async (schedule) => {
-    await Promise.all([...refreshPrices(false), refreshMarkets()]);
+    const feeds = Promise.all([...refreshPrices(false), refreshMarkets()]);
+    schedule(() => feeds);
+    // Capture whichever independent feeds have arrived while the round is still live.
+    // A delayed request stays owned by the worker and retains its actual receipt time.
+    let timer;
+    try {
+      const at = now();
+      const wait = Math.min(250, Math.max(0, getOpeningRound(at).expiresAt - at - 100));
+      await Promise.race([
+        feeds,
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, wait);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
     // A long history page can support the next cutoff once it has arrived.
-    schedule(() =>
-      Promise.all([
-        refreshHistory('coinbase-btc-usd', loadSpotHistory),
-        ['live', 'stale'].includes(marketData.presentationBenchmark?.status) &&
-          refreshHistory('cf-brti', loadIndexHistory),
-      ]),
-    );
-    return input();
+    schedule(() => refreshHistory('coinbase-btc-usd', loadSpotHistory));
+    return { ...input(), latest: input };
   };
-  const prepare = async ({ waitForFeeds = false } = {}) => {
+  const prepare = async ({ waitForFeeds = false, schedule } = {}) => {
     const at = now();
     const round = getOpeningRound(at);
     const untilNext = round.expiresAt - at;
@@ -142,16 +156,33 @@ export const createOpeningRoundWebService = ({
     let writeFailure;
     const refreshes = refreshPrices(
       untilNext > nextRoundLeadMs,
-      () =>
-        predictUpcoming().catch((error) => {
+      async () => {
+        try {
+          await predictUpcoming();
+        } catch (error) {
           writeFailure = error;
-        }),
+        }
+      },
       untilNext <= nextRoundLeadMs,
     );
     // Each feed can issue independently. Request-driven workers stay alive for
     // their own I/O and report a write that lost the deadline to the caller.
     if (!waitForFeeds) return null;
-    await Promise.all(refreshes);
+    const pending = Promise.all(refreshes);
+    let notify;
+    const firstIssue = new Promise((resolve) => {
+      notify = (record) => {
+        if (record.round.startsAt === round.expiresAt) resolve(record);
+      };
+      issueListeners.add(notify);
+    });
+    const early = await Promise.race([firstIssue, pending.then(() => null)]).finally(() =>
+      issueListeners.delete(notify),
+    );
+    if (early) {
+      schedule?.(() => pending);
+      return early;
+    }
     if (now() < round.expiresAt) return predictUpcoming();
     if (writeFailure) throw writeFailure;
     return null;
@@ -164,15 +195,18 @@ export const createOpeningRoundWebService = ({
     }
     return record;
   };
-  const drive = async () => {
-    await prepare({ waitForFeeds: true });
+  const drive = async (schedule) => {
+    await prepare({ waitForFeeds: true, schedule });
     return capture();
   };
-  return { prepare, capture, drive, monitoringInputs };
+  const drain = () =>
+    Promise.allSettled(Array.from(requests.values(), (request) => request.pending));
+  return { prepare, capture, drive, monitoringInputs, drain };
 };
 
 const server = createOpeningRoundWebService();
 export const prepareScheduledOpening = server.prepare;
 export const captureScheduledOpening = server.capture;
-export const advanceWebOpeningRound = () => server.drive();
+export const drainScheduledOpeningFeeds = server.drain;
+export const advanceWebOpeningRound = (schedule) => server.drive(schedule);
 export const readWebMonitoringInputs = (schedule) => server.monitoringInputs(schedule);

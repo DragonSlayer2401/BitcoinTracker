@@ -1,5 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { matchesObservedPriceSeries } from '../../src/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils.js';
 import { createHash } from 'node:crypto';
 import {
   chartForecastHorizons,
@@ -31,9 +32,9 @@ const rowKey = (decisionAt, horizon) => decisionAt + '/' + horizon;
 /** @typedef {{snapshotId:string, chartStatus:string, anchor:ChartPriceAnchor|null,
  * endpoint:ChartPriceAnchor|null, row:ChartTrainingRow}} ChartExample */
 
-// The manifest binds endpoint identity and price to an exact original index second.
+// The manifest binds endpoint identity and price to an original completed Coinbase minute.
 // Recompute the return against the independent chart anchor, never a baseline projection.
-export const getIndexEndpoints = async ({ directory, manifest }, decisions) => {
+export const getCoinbaseEndpoints = async ({ directory, manifest }, decisions) => {
   const text = await readPanelFile(directory, manifest, 'movement-labels.jsonl');
   const endpoints = new Map();
   for (const line of text.trimEnd().split('\n')) {
@@ -48,7 +49,7 @@ export const getIndexEndpoints = async ({ directory, manifest }, decisions) => {
     const key = rowKey(decisionAt, horizonSeconds);
     assert.ok(
       !endpoints.has(key) && decisions.has(decisionAt),
-      'Duplicate or unscheduled index label',
+      'Duplicate or unscheduled Coinbase label',
     );
     assert.equal(label.snapshotId, decisions.get(decisionAt), 'Label belongs to another snapshot');
     assert.ok(chartForecastHorizons.includes(horizonSeconds));
@@ -57,9 +58,11 @@ export const getIndexEndpoints = async ({ directory, manifest }, decisions) => {
     if (endpoint === null) {
       assert.equal(
         label.reason,
-        revisionCutoff > manifest.configuration.asOf
-          ? 'label-vintage-open'
-          : 'exact-endpoint-unavailable',
+        horizonSeconds < 60
+          ? 'below-native-resolution'
+          : revisionCutoff > manifest.configuration.asOf
+            ? 'label-vintage-open'
+            : 'exact-endpoint-unavailable',
       );
     } else {
       assert.ok(label.reason === null && revisionCutoff <= manifest.configuration.asOf);
@@ -77,12 +80,18 @@ export const getIndexEndpoints = async ({ directory, manifest }, decisions) => {
           endpoint.availableAt <= revisionCutoff &&
           Number.isFinite(price) &&
           price > 0 &&
-          (endpoint.sourceId === undefined || endpoint.sourceId === 'cf-brti') &&
-          (endpoint.instrument === undefined || endpoint.instrument === 'BRTI') &&
-          (endpoint.currency === undefined || endpoint.currency === 'USD') &&
-          (endpoint.kind === undefined || endpoint.kind === 'reference') &&
-          !endpoint.repeatOfPreviousValue,
-        'Invalid index endpoint or receipt clock',
+          endpoint.sourceId === 'coinbase-btc-usd' &&
+          endpoint.instrument === 'BTC-USD' &&
+          endpoint.currency === 'USD' &&
+          matchesObservedPriceSeries(
+            endpoint,
+            'coinbase-btc-usd',
+            'native-minutes',
+            manifest.configuration.provenance,
+          ) &&
+          endpoint.kind === 'candle' &&
+          endpoint.eventAt % 60_000 === 0,
+        'Invalid Coinbase candle endpoint or receipt clock',
       );
     }
     endpoints.set(
@@ -97,7 +106,7 @@ export const getIndexEndpoints = async ({ directory, manifest }, decisions) => {
   assert.equal(
     endpoints.size,
     decisions.size * chartForecastHorizons.length,
-    'Incomplete index label grid',
+    'Incomplete Coinbase label grid',
   );
   return endpoints;
 };
@@ -107,10 +116,7 @@ export const getIndexEndpoints = async ({ directory, manifest }, decisions) => {
  * @param {string[]} directories @param {string} sourceId @param {number} asOf
  * @returns {Promise<ChartTrainingCohort & {datasetId:string,panelIds:string[],examples:ChartExample[]}>} */
 export const readChartTrainingPanel = async (directories, sourceId, asOf) => {
-  assert.ok(
-    sourceId === 'cf-brti' || sourceId === 'coinbase-btc-usd',
-    'Unsupported chart training source',
-  );
+  assert.ok(sourceId === 'coinbase-btc-usd', 'Unsupported chart training source');
   assert.ok(directories.length && Number.isSafeInteger(asOf) && asOf > 0);
   const panels = await Promise.all(
     directories.map(async (directory) => ({
@@ -123,7 +129,7 @@ export const readChartTrainingPanel = async (directories, sourceId, asOf) => {
   const { provenance, lookbackMs } = panels[0].manifest.configuration;
   assert.ok(['original-recording', 'synthetic-fixture'].includes(provenance));
   assert.ok(Number.isSafeInteger(lookbackMs) && lookbackMs > 0);
-  const construction = sourceId === 'cf-brti' ? 'index-seconds' : 'native-minutes';
+  const construction = 'native-minutes';
   const frozen = [];
   const spotCloses = new Map();
   let tracker;
@@ -162,27 +168,18 @@ export const readChartTrainingPanel = async (directories, sourceId, asOf) => {
           features: extractChartModelRow(issue, forecast),
         });
       }
-      if (sourceId === 'coinbase-btc-usd') {
-        const { snapshot: vetted } = prepareChartPriceInput(input);
-        const targetAt = snapshot.decisionAt - labelWaitMs;
-        const bar = vetted?.bars[60].find((item) => item.endAt === targetAt);
-        if (bar)
-          spotCloses.set(targetAt, {
-            price: bar.close,
-            eventAt: bar.endAt,
-            availableAt: bar.availableAt,
-          });
-      }
+      const { snapshot: vetted } = prepareChartPriceInput(input);
+      const targetAt = snapshot.decisionAt - labelWaitMs;
+      const bar = vetted?.bars[60].find((item) => item.endAt === targetAt);
+      if (bar)
+        spotCloses.set(targetAt, {
+          price: bar.close,
+          eventAt: bar.endAt,
+          availableAt: bar.availableAt,
+        });
     });
   }
 
-  const endpoints = new Map();
-  if (sourceId === 'cf-brti') {
-    for (const panel of panels) {
-      const prices = await getIndexEndpoints(panel, panel.decisions);
-      for (const [key, price] of prices) endpoints.set(key, price);
-    }
-  }
   const panelIds = panels.map(({ manifest }) => manifest.datasetId);
   const identity = createHash('sha256').update(
     JSON.stringify([chartDatasetSchema, sourceId, lookbackMs, provenance, panelIds]) + '\n',
@@ -191,10 +188,7 @@ export const readChartTrainingPanel = async (directories, sourceId, asOf) => {
     ({ features, snapshotId, decisionAt, horizonSeconds, status, anchor }) => {
       const targetAt = decisionAt + horizonSeconds * 1000;
       const labelAvailableAt = targetAt + labelWaitMs;
-      const endpoint =
-        sourceId === 'cf-brti'
-          ? endpoints.get(rowKey(decisionAt, horizonSeconds))
-          : spotCloses.get(targetAt);
+      const endpoint = spotCloses.get(targetAt);
       const realizedReturn =
         endpoint && anchor && labelAvailableAt <= asOf
           ? (endpoint.price - anchor.price) / anchor.price

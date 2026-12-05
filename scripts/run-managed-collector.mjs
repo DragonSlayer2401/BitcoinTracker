@@ -43,7 +43,7 @@ try {
   await import('tsx');
   const { runCollectorCommand } = await import('./collect-research.runtime.js');
   if (!stopRequested) {
-    await runCollectorCommand(['--paper-trading', '--trading-advisor']);
+    await runCollectorCommand([]);
   }
 } catch {
   // The UI reports a fixed message; raw configuration errors may contain secrets or paths.

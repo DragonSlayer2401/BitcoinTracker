@@ -15,7 +15,7 @@ const MarketPosition = ({ issue, target }) => {
         : difference > 0
           ? 'Above target'
           : 'Below target';
-  const sourceLabel = source === 'coinbase-btc-usd' ? 'Coinbase spot proxy' : outlookLabel(source);
+  const sourceLabel = source === 'coinbase-btc-usd' ? 'Coinbase BTC-USD' : outlookLabel(source);
   return (
     <section className="chart-position" aria-label="Current market position">
       <h3>Current market position</h3>
@@ -52,19 +52,21 @@ const MarketPosition = ({ issue, target }) => {
   );
 };
 
-const LiveEstimates = ({ estimates, compact = false, selectedHorizon, onHorizonChange }) => {
+const LiveEstimates = ({ estimates, now, compact = false, selectedHorizon, onHorizonChange }) => {
   const { chartIssue, chartSettlement, chartModelStatus } = estimates;
   return (
     <div className="chart-live-estimates">
       {!compact && <MarketPosition issue={chartIssue} target={chartSettlement?.target} />}
       <IndependentChartForecast
         issue={chartIssue}
+        now={now}
         compact={compact}
         selectedHorizon={selectedHorizon}
         onHorizonChange={onHorizonChange}
         modelStatus={chartModelStatus}
+        tradeResult={estimates.tradeForecast}
         settlementHorizon={
-          chartSettlement?.quality === 'chart-path-assumption'
+          chartSettlement?.quality === 'coinbase-close-projection'
             ? chartSettlement.horizonSeconds
             : null
         }

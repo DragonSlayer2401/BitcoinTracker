@@ -1,7 +1,7 @@
+import { KALSHI_OUTCOME_DEFINITION } from '@/features/MarketData/utils/kalshi/contract.utils';
 import { createChartForecastTracker } from '../../utils/chartForecast.utils';
 import {
   atHorizon,
-  indexReadings,
   minute,
   minuteCandles,
   observeAt,
@@ -57,7 +57,6 @@ const withOutsideInputs = (input, sign) => {
     incumbent: { available: true, aboveProbability: probability },
     models: { active: { id: 'foreign-model', aboveProbability: probability } },
     hasContractError: sign < 0,
-    hasBenchmarkError: sign > 0,
     hasRequestError: sign < 0,
     pressureAvailableAt: sign > 0 ? 1 : Number.MAX_SAFE_INTEGER,
   };
@@ -76,7 +75,7 @@ it('issues identical bytes when only the contract target crosses the current cha
     expiresAt: start + 30 * minute,
     comparison: 'greater_or_equal',
     roundDigits: 2,
-    outcomeDefinition: 'kalshi-btc15m-brti-average-v1',
+    outcomeDefinition: KALSHI_OUTCOME_DEFINITION,
     rulesVerified: true,
   };
   const compareTarget = (target) =>
@@ -164,15 +163,10 @@ it('reproduces issued bytes from the actual receipt prefix despite a later corre
   expect(JSON.stringify(issued)).toBe(frozen);
 });
 
-it('retries the same price cutoff and starts a new pattern history when the source changes', () => {
+it('keeps the original issued forecast on overlapping receipts and rejects out-of-order observations', () => {
   const spot = minuteCandles(rising);
   const spotCutoff = spot.at(-1).receivedAt;
-  const index = indexReadings(Array.from({ length: 120 }, (_, i) => 1000 - 2 * i)).map((row) => ({
-    ...row,
-    eventAt: row.eventAt + 28 * minute,
-    receivedAt: row.receivedAt + 28 * minute,
-  }));
-  const replay = priceReplay([...spot, ...index]);
+  const replay = priceReplay(spot);
   const tracker = createChartForecastTracker();
   const spotInput = { sourceId: 'coinbase-btc-usd', snapshot: replay.asOf(spotCutoff) };
   const spotIssue = tracker.observe(spotInput);
@@ -183,12 +177,9 @@ it('retries the same price cutoff and starts a new pattern history when the sour
   );
   const sameCutoff = priceReplay(revised).asOf(spotCutoff);
   expect(JSON.stringify(tracker.observe({ ...spotInput, snapshot: sameCutoff }))).toBe(serialized);
-  const cutoff = index.at(-1).receivedAt;
-  const switchIssue = tracker.observe({ sourceId: 'cf-brti', snapshot: replay.asOf(cutoff) });
-  expect(atHorizon(switchIssue, 15)).toMatchObject({ status: 'issued', outlook: 'bearish' });
-  expect(switchIssue).toEqual(observeAt(index, [cutoff])[0]);
-  expect(JSON.stringify(spotIssue)).toBe(serialized);
-  expect(() => tracker.observe(spotInput)).toThrow(/chronolog|order/i);
+  expect(() => tracker.observe({ ...spotInput, asOf: spotCutoff - 60000 })).toThrow(
+    /chronolog|order/i,
+  );
 });
 
 it('keeps missing history, below-native-resolution horizons and genuine data gaps visible', () => {
@@ -211,22 +202,4 @@ it('keeps missing history, below-native-resolution horizons and genuine data gap
     });
   }
   expect(atHorizon(warm, 180).status).toBe('issued');
-});
-
-it('distinguishes a local bullish bounce from the bearish parent at the same cutoff', () => {
-  const rows = indexReadings(
-    Array.from({ length: 120 }, (_, index) => {
-      const second = index + 1;
-      return second <= 90 ? 1000 - 2 * second : 820 + (second - 90) / 2;
-    }),
-  );
-  const [issue] = observeAt(rows, [rows.at(-1).receivedAt]);
-  const bounce = atHorizon(issue, 15);
-  expect(bounce).toMatchObject({
-    status: 'uncertain',
-    outlook: 'uncertain',
-    expectedDisplacement: null,
-    directionalProbability: null,
-  });
-  expect(bounce.contradictoryEvidence.length).toBeGreaterThan(0);
 });

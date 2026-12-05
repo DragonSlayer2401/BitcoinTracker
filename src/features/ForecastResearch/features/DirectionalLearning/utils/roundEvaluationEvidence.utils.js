@@ -9,7 +9,8 @@ import {
 } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import { isOpeningDecisionKnown } from '@/features/Forecasting/features/RoundForecast/utils/roundOpeningTiming.utils';
 import { isNextRoundCutoff } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
-import { getRoundPositionContract } from '@/features/Forecasting/features/RoundForecast/utils/roundPosition.utils';
+import { openingTradeSeries } from '@/features/Forecasting/features/RoundForecast/utils/roundTradeTrend.utils';
+import { getOpeningRoundContract } from '@/features/Forecasting/features/RoundForecast/utils/roundOpeningContract.utils';
 import { chartPriceSeries } from '@/features/Forecasting/features/TechnicalForecast/utils/chartPriceInput.utils';
 import { sameMonitoringSeries } from '@/features/Forecasting/features/RoundForecast/utils/roundStructureAssessment.utils';
 
@@ -52,7 +53,10 @@ export const classifyRoundOpening = ({ opening, decisionRecordedAt }, asOf) => {
   if (
     technical.roundKey !== round.key ||
     technical.provenance !== 'original-recording' ||
-    !sameMonitoringSeries(technical.series, chartPriceSeries[technical.series?.sourceId]) ||
+    !(
+      sameMonitoringSeries(technical.series, chartPriceSeries[technical.series?.sourceId]) ||
+      sameMonitoringSeries(technical.series, openingTradeSeries)
+    ) ||
     !positive(anchor?.price) ||
     !by(anchor.eventAt, anchor.availableAt) ||
     !by(anchor.availableAt, technical.decisionAt) ||
@@ -113,7 +117,7 @@ export const resolveRoundOutcome = ({ opening, outcomes = [], conflicts = [] }, 
       ? reference?.recordedAt
       : decision?.issuedAt;
   const hasReference = Boolean(reference && !(isMarketTime(referenceAt) && referenceAt > asOf));
-  const expected = hasReference ? getRoundPositionContract(opening, asOf) : null;
+  const expected = hasReference ? getOpeningRoundContract(opening, asOf) : null;
   if (
     hasReference &&
     (!expected ||
@@ -123,6 +127,7 @@ export const resolveRoundOutcome = ({ opening, outcomes = [], conflicts = [] }, 
     return empty('unmatched');
   let first = null;
   for (const row of outcomes) {
+    if (!['round_monitoring_assessments', 'chart_evidence_events'].includes(row.source)) continue;
     const { contract, outcome, recordedAt, availableAt } = row;
     if (
       !by(recordedAt, availableAt) ||

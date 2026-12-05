@@ -5,7 +5,7 @@ import { useLayoutEffect } from 'react';
 import {
   createMarketMetadata,
   createSpecifiedMarket,
-} from '@/features/SimulatedTrading/features/TradingAdvisor/__tests__/helpers/marketRulesFixtures';
+} from '@/features/MarketData/features/MarketFeeds/__tests__/helpers/marketRulesFixtures';
 import {
   computeChartModelId,
   loadChartModelArtifact,
@@ -16,24 +16,21 @@ import {
 import useLiveChartForecast from '../../hooks/useLiveChartForecast.js';
 
 const market = createSpecifiedMarket({ quantityRuleEvidence: null, roundingRuleEvidence: null });
-const at = market.expiresAt - 20_000;
-const quotes = (cutoff, end, count = 360) => {
-  const rows = Array.from({ length: count }, (_, i) => ({
-    time: cutoff - (count - 1 - i) * 1000,
-    value: (end - (count - 1 - i) * 0.02).toFixed(2),
-  }));
-  return {
-    presentationBenchmark: {
-      source: 'CF Benchmarks BRTI',
-      available: true,
-      status: 'live',
-      receivedAt: cutoff,
-      samples: rows.map(({ time, value }) => ({ time, price: Number(value) })),
-    },
-    chartReferenceBatch: { receivedAt: cutoff, rows: rows.slice(-91) },
-    benchmarkAvailableAt: cutoff,
-  };
-};
+const at = market.expiresAt - 90_000;
+const quotes = (cutoff, end) => ({
+  candles: Array.from({ length: 60 }, (_, i) => {
+    const price = end - (59 - i) * 0.2;
+    return {
+      time: Math.floor(cutoff / 60_000) * 60_000 - (60 - i) * 60_000,
+      open: price - 0.1,
+      high: price + 0.15,
+      low: price - 0.2,
+      close: price,
+      volume: 3,
+    };
+  }),
+  candlesAvailableAt: cutoff,
+});
 const marketData = {
   ...quotes(at, 50_000),
   marketAvailableAt: market.receivedAt,
@@ -41,7 +38,7 @@ const marketData = {
 const input = { now: at, marketData, kalshiMarket: market };
 const forecastAt = (issue, seconds) => issue.forecasts.find((f) => f.horizonSeconds === seconds);
 
-it('uses the same price paths when a new target arrives and applies the official closing seconds downstream', () => {
+it('uses the same price paths when a new target arrives and compares Coinbase scenario prices with the new target', () => {
   const { result, rerender } = renderHook(useLiveChartForecast, { initialProps: input });
   const first = result.current;
   const annotations = first.getAnnotations();
@@ -50,7 +47,7 @@ it('uses the same price paths when a new target arrives and applies the official
     scope: 'market',
     asOf: at,
     status: 'available',
-    series: { sourceId: 'cf-brti' },
+    series: { sourceId: 'coinbase-btc-usd' },
   });
   expect(annotations.annotations).toEqual(
     expect.arrayContaining([
@@ -58,13 +55,13 @@ it('uses the same price paths when a new target arrives and applies the official
       expect.objectContaining({ kind: 'observed-range', basis: 'observed' }),
     ]),
   );
-  expect(first.pricePaths).toMatchObject({ status: 'available', remaining: { elapsedMs: 20000 } });
+  expect(first.pricePaths).toMatchObject({ status: 'available', remaining: { elapsedMs: 90000 } });
   expect(first.boundaryEvents).toMatchObject({ issueId: first.pricePaths.id });
   expect(first.pathSettlement).toMatchObject({
     status: 'available',
     pathIssueId: first.pricePaths.id,
-    probabilityYes: null,
-    remainingMs: 20000,
+    sourceId: 'coinbase-btc-usd',
+    remainingMs: 90000,
   });
   const higher = createSpecifiedMarket({
     raw: createMarketMetadata({ floor_strike: 51000 }),
@@ -75,8 +72,8 @@ it('uses the same price paths when a new target arrives and applies the official
   expect(result.current.getAnnotations()).toEqual(annotations);
   expect(result.current.pricePaths).toEqual(first.pricePaths);
   expect(result.current.pathSettlement.target).toBe(51000);
-  expect(result.current.pathSettlement.scenarios.map((row) => row.conditionalResult)).toEqual(
-    first.pricePaths.paths.map(() => 'NO'),
+  expect(result.current.pathSettlement.scenarios.map((row) => row.spotSide)).toEqual(
+    first.pricePaths.paths.map(() => 'DOWN'),
   );
   rerender({
     ...input,
@@ -140,13 +137,23 @@ const spot = Array.from({ length: 30 }, (_, i) => ({
   volume: 3,
 }));
 
+it('keeps the Coinbase source when the displayed horizon changes', () => {
+  const { result, rerender } = renderHook(useLiveChartForecast, {
+    initialProps: { ...input, selectedHorizon: 900 },
+  });
+  const first = result.current;
+  rerender({ ...input, selectedHorizon: 15 });
+  expect(result.current.issue).toBe(first.issue);
+  expect(result.current.projection).toBe(first.projection);
+});
+
 it('keeps the same issued chart when the verified contract changes and admits later receipts only at the next cutoff', () => {
   const { result, rerender } = renderHook(useLiveChartForecast, { initialProps: input });
   const original = result.current.issue;
   expect(original).toMatchObject({
     decisionAt: at,
-    series: { sourceId: 'cf-brti' },
-    anchor: { price: 50_000, eventAt: at, availableAt: at },
+    series: { sourceId: 'coinbase-btc-usd' },
+    anchor: { price: 50_000, eventAt: Math.floor(at / 60_000) * 60_000, availableAt: at },
   });
   expect(forecastAt(original, 60)).toMatchObject({ status: 'issued', mode: 'heuristic' });
   expect(result.current.projection.probabilityYes).toEqual(expect.any(Number));
@@ -158,7 +165,7 @@ it('keeps the same issued chart when the verified contract changes and admits la
   });
   const changed = {
     ...marketData,
-    ...quotes(at + 1000, 50_002),
+    ...quotes(at + 60_000, 50_002),
     derivatives: { covariates: [999] },
     stream: { pressure: 1 },
     ticker: { price: 90000 },
@@ -166,18 +173,21 @@ it('keeps the same issued chart when the verified contract changes and admits la
   rerender({ ...input, marketData: changed, kalshiMarket: higher });
   expect(result.current.issue).toBe(original);
   expect(result.current.projection.probabilityYes).toBeLessThan(before);
-  rerender({ ...input, now: at + 1000, marketData: changed, kalshiMarket: higher });
-  expect(result.current.issue.anchor).toMatchObject({ price: 50_002, eventAt: at + 1000 });
+  rerender({ ...input, now: at + 60_000, marketData: changed, kalshiMarket: higher });
+  expect(result.current.issue.anchor).toMatchObject({
+    price: 50_002,
+    eventAt: Math.floor((at + 60_000) / 60_000) * 60_000,
+  });
   rerender({ ...input, now: at - 1000 });
   expect(result.current).toEqual({ issue: null, projection: null });
 });
 
-it('uses observed closed Coinbase candles when official seconds are sparse and withholds settlement on missing official evidence', () => {
+it('uses observed closed Coinbase candles only after receipt and withholds the estimate when stale', () => {
   const first = {
     ...input,
     marketData: {
       ...marketData,
-      ...quotes(at, 50_000, 1),
+
       candles: spot,
       candlesAvailableAt: at + 1000,
     },
@@ -187,13 +197,19 @@ it('uses observed closed Coinbase candles when official seconds are sparse and w
   rerender({ ...first, now: at + 1000 });
   expect(result.current.issue.series.sourceId).toBe('coinbase-btc-usd');
   expect(forecastAt(result.current.issue, 60).status).toBe('issued');
-  expect(result.current.projection.probabilityYes).toBeNull();
+  expect(result.current.projection.status).toBe('available');
   rerender({ ...first, now: at + 120_000 });
   expect(result.current.issue.anchor).toBeNull();
   expect(result.current.projection.probabilityYes).toBeNull();
 });
 
 it('preserves the price session when a verified chart artifact arrives and holds its first eligible issue until browser receipt', async () => {
+  const at = market.expiresAt - 120_000;
+  const input = {
+    now: at,
+    kalshiMarket: market,
+    marketData: { ...quotes(at, 50_000), marketAvailableAt: market.receivedAt },
+  };
   const originalCrypto = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle');
   const originalEncoder = Object.getOwnPropertyDescriptor(globalThis, 'TextEncoder');
   Object.defineProperty(globalThis.crypto, 'subtle', {
@@ -208,8 +224,8 @@ it('preserves the price session when a verified chart artifact arrives and holds
     const payload = {
       ...chartModelVersions,
       datasetId: 'c'.repeat(64),
-      sourceId: 'cf-brti',
-      construction: 'index-seconds',
+      sourceId: 'coinbase-btc-usd',
+      construction: 'native-minutes',
       provenance: 'original-recording',
       lookbackMs: first.lookbackMs,
       trainedThrough: at - 86400000 * 3,
@@ -254,7 +270,7 @@ it('preserves the price session when a verified chart artifact arrives and holds
     else delete globalThis.TextEncoder;
   }
 });
-it('shows the selected market’s completed local average and waits for its finalized result to reach the dashboard', () => {
+it('compares Coinbase with the target and waits for a published Kalshi result after the close', () => {
   const ready = { ...input, marketData: { ...marketData, ...quotes(at, 50_010) } };
   const { result, rerender } = renderHook(useLiveChartForecast, { initialProps: ready });
   expect(result.current.projection.probabilityYes).toEqual(expect.any(Number));
@@ -265,9 +281,7 @@ it('shows the selected market’s completed local average and waits for its fina
   };
   rerender(closed);
   expect(result.current.projection).toMatchObject({
-    quality: 'complete-local-window',
-    observedSampleCount: 60,
-    localResult: 'YES',
+    reason: 'awaiting_exchange_result',
     officialResult: null,
   });
   const serverReceipt = market.expiresAt + 60_000;

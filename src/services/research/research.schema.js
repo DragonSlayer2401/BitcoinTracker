@@ -1,8 +1,15 @@
 import 'server-only';
-import { getResearchWriteTransaction } from './research.connection';
+import { getResearchWriteTransaction, runResearchConnectionOperation } from './research.connection';
 import { ResearchDataError } from './researchDataError';
+import { candidateLearningSchema } from './roundLearning/candidateLearning.schema';
+import {
+  forecastJournalSchema,
+  chartOutcomeStart,
+  monitoringOutcomePredicate,
+  purgeIneligibleJournalRows,
+} from './forecastJournal/forecastJournal.schema';
 
-// The chart recorder keeps its evidence separate from the historical forecast archive.
+// The recorder stores as-issued chart forecasts and their supporting evidence.
 const schemaStatements = [
   `CREATE TABLE IF NOT EXISTS chart_evidence_events (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,10 +71,12 @@ const schemaStatements = [
     UNIQUE (round_key, observed_at)
   )`,
   'CREATE INDEX IF NOT EXISTS round_monitoring_reconciled ON round_monitoring_assessments(round_key) WHERE reconciled=1',
+  ...forecastJournalSchema,
+  ...candidateLearningSchema,
 ];
 
 const requiredSchemaObjects = schemaStatements.map((statement) => {
-  const [, type, name] = statement.match(/CREATE (TABLE|INDEX) IF NOT EXISTS ([a-z_]+)/);
+  const [, type, name] = statement.match(/CREATE (TABLE|INDEX|TRIGGER) IF NOT EXISTS ([a-z_]+)/);
   return {
     name,
     type: type.toLowerCase(),
@@ -102,29 +111,35 @@ const upgradeRoundMonitoring = async (transaction) => {
   await transaction.execute(
     'ALTER TABLE round_monitoring_assessments ADD COLUMN reconciled INTEGER NOT NULL DEFAULT 0',
   );
-  // Older assessments marked every exchange outcome as settled, even when a position
-  // or its account evidence was still pending. Keep those rounds in the settlement queue.
   await transaction.execute(`UPDATE round_monitoring_assessments SET reconciled=1
-    WHERE settled=1 AND CASE WHEN json_valid(payload) THEN
-      json_type(payload, '$.outcome')='object'
-      AND json_type(payload, '$.positions')='array'
-      AND NOT EXISTS (
-        SELECT 1 FROM json_each(payload, '$.positions') AS position
-        WHERE json_extract(payload, position.fullkey || '.evidenceStatus') IS NOT 'available'
-          OR COALESCE(json_extract(payload, position.fullkey || '.holdingStatus'), 'pending')
-            IN ('held', 'pending')
-      ) END`);
+    WHERE settled=1 AND ${monitoringOutcomePredicate}`);
+};
+
+const upgradeForecastJournal = async (transaction) => {
+  const { rows } = await transaction.execute('PRAGMA table_info(forecast_journal)');
+  if (!rows.length) return;
+  const columns = new Set(rows.map((row) => row.name));
+  for (const [name, type] of [
+    ['ticker', 'TEXT'],
+    ['result_reason', 'TEXT'],
+    ['price_attempt_at', 'INTEGER'],
+  ]) {
+    if (!columns.has(name))
+      await transaction.execute(`ALTER TABLE forecast_journal ADD COLUMN ${name} ${type}`);
+  }
 };
 
 export const initializeResearchSchema = async (client) => {
   // A current archive remains readable while a database viewer holds a write lock.
-  if (await hasInitializedSchema(client)) return;
+  if (await runResearchConnectionOperation(client, () => hasInitializedSchema(client))) return;
 
   // An independent web or collector process may have upgraded the same database
   // since the initial read. Inspect the legacy columns only after acquiring the write lock.
   const transaction = await getResearchWriteTransaction(client);
   try {
+    if (await hasInitializedSchema(transaction)) return;
     await upgradeRoundMonitoring(transaction);
+    await upgradeForecastJournal(transaction);
     await transaction.batch(schemaStatements);
     if (!(await hasInitializedSchema(transaction))) {
       throw new ResearchDataError(
@@ -132,6 +147,16 @@ export const initializeResearchSchema = async (client) => {
         503,
       );
     }
+    await transaction.execute(purgeIneligibleJournalRows);
+    // Rebuild from original facts on migration or repair. Initializing an already-current
+    // schema is read-only, including when another process just completed this migration.
+    await transaction.execute(`INSERT INTO forecast_journal_dirty(round_key,refresh_at)
+      SELECT round_key,0 FROM round_openings UNION SELECT round_key,0 FROM round_opening_gaps WHERE true
+      ON CONFLICT(round_key) DO UPDATE SET refresh_at=0`);
+    // A verified receipt may be the only local evidence of a round after downtime.
+    await transaction.execute(`INSERT OR IGNORE INTO forecast_journal_dirty(round_key,refresh_at)
+      SELECT 'kalshi/KXBTC15M/BTC-USD/' || ${chartOutcomeStart} || '/' || json_extract(payload,'$.contract.expiresAt'),0
+      FROM chart_evidence_events WHERE event='outcome' AND ${chartOutcomeStart} IS NOT NULL`);
     await transaction.commit();
   } finally {
     transaction.close();

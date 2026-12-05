@@ -44,7 +44,6 @@ export const getKalshiContract = (market) => {
   if (!isKalshiContract(market)) return null;
   const contract = Object.fromEntries(contractIdentityFields.map((key) => [key, market[key]]));
   // New captures retain rule/precision provenance; legacy records remain readable.
-  // Trading validates the specification independently and never upgrades a missing one.
   if (market.specification !== undefined) contract.specification = market.specification;
   return contract;
 };

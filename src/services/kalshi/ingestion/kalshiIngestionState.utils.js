@@ -1,17 +1,11 @@
 import { createKalshiMarketHistory } from './kalshiMarket.utils';
 import { createKalshiBookState, normalizeKalshiRestBook } from './kalshiBook.utils';
-import { createKalshiReferenceNormalizer } from './kalshiReference.utils';
 
 export const createKalshiIngestionState = ({ freshnessMs = 5000 } = {}) => {
   const marketHistory = createKalshiMarketHistory();
-  const reference = createKalshiReferenceNormalizer();
   let seriesPayload = null;
   let tickers = [];
   let books = createKalshiBookState({ tickers, freshnessMs });
-  let referenceStatus = {
-    status: 'not-checked',
-    reason: 'Official reference access has not been checked.',
-  };
   let connection = 'stopped';
   let lastReceivedAt = null;
   const restBooks = new Map();
@@ -62,15 +56,6 @@ export const createKalshiIngestionState = ({ freshnessMs = 5000 } = {}) => {
         restBooks.set(input.ticker, book);
         return { disposition: 'independent-rest-book', book };
       }
-      if (['benchmark-frame', 'benchmark-rest'].includes(input.kind)) return reference.apply(input);
-      if (input.kind === 'reference-status') {
-        referenceStatus = {
-          status: input.status,
-          reason: input.reason ?? null,
-          checkedAt: input.receivedAt,
-        };
-        return referenceStatus;
-      }
       if (input.kind === 'read-error') {
         const issue = {
           resourcePath: input.resourcePath,
@@ -87,7 +72,6 @@ export const createKalshiIngestionState = ({ freshnessMs = 5000 } = {}) => {
           'Capture is stopped; saved quotes are historical evidence.',
           input.receivedAt,
         );
-        referenceStatus = { ...referenceStatus, status: 'stopped' };
         return { disposition: 'capture-stopped' };
       }
       throw new Error('Unsupported capture kind.');
@@ -103,10 +87,6 @@ export const createKalshiIngestionState = ({ freshnessMs = 5000 } = {}) => {
     }
   };
   const getReport = (now, { recording = false } = {}) => {
-    const referenceEvidence = reference.getStatus(now);
-    const latest = referenceEvidence.latest;
-    const sourceAgeMs = latest ? now - latest.sourceCalculatedAt : null;
-    const fresh = sourceAgeMs !== null && sourceAgeMs >= 0 && sourceAgeMs <= freshnessMs;
     const liveBooks = books.getSnapshot(now);
     const reportedBooks = Object.fromEntries(
       Object.entries(liveBooks.books).map(([ticker, book]) => [
@@ -142,36 +122,6 @@ export const createKalshiIngestionState = ({ freshnessMs = 5000 } = {}) => {
         ageMs: now - book.receivedAt,
         freshAtInspection: now >= book.receivedAt && now - book.receivedAt <= freshnessMs,
       })),
-      referenceFeed: {
-        sourceId: 'cf-brti',
-        sourceKind: 'official',
-        via: 'kalshi',
-        ...referenceStatus,
-        ...referenceEvidence,
-        sourceAgeMs,
-        available:
-          recording &&
-          fresh &&
-          latest?.canonicalSecond === true &&
-          latest?.repeatOfPreviousValue === false &&
-          ['live', 'rest-access-confirmed'].includes(referenceStatus.status),
-        freshnessMs,
-        sourceAgencyOutage: null,
-        publicationTimeLimitation:
-          'Original publication time is not supplied; calculation, amendment, provider and local receive clocks are separate.',
-        revisionLimitation:
-          'Only delivered revisions are recorded. The standard Kalshi BRTI stream suppresses some repeated/out-of-order upstream timestamps.',
-      },
-      exchangeProxy: {
-        sourceId: 'coinbase-exchange',
-        sourceKind: 'proxy',
-        instrument: 'BTC-USD',
-        quoteCurrency: 'USD',
-        usableForOfficialSettlement: false,
-        status: 'separate-spot-recorder',
-        reason:
-          'Inspect the Phase 3 spot recording separately; no exchange price is substituted for BRTI.',
-      },
       recentReadIssues: [...issues],
       orderSubmissionEnabled: false,
     };

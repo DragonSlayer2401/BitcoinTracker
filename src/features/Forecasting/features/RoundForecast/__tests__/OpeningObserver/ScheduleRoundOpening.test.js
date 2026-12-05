@@ -1,15 +1,36 @@
 /** @jest-environment node */
 import { createClient } from '@libsql/client';
 import { createResearchRepository } from '@/services/research/research.repository';
+import { createRoundMonitor } from '@/services/research/roundMonitoring/roundMonitor.service';
 import { createOpeningRoundWebService } from '@/services/research/openingRound/openingRound.service';
+import { startOwnedRoundRecorder } from '@/services/research/openingRound/openingRoundOwnership.service';
+import { refreshCoinbaseRecoveryHistory } from '@/services/coinbase/coinbaseRecoveryHistory.service';
 import {
   startOpeningRoundScheduler,
   startLocalOpeningRecorder,
 } from '@/services/research/openingRound/openingRoundScheduler.service';
 import { getOpeningRound } from '../../utils/roundSchedule.utils';
-import { marketStart, marketAt, indexFeeds } from '../helpers/openingFixtures';
+import { marketStart, marketAt, coinbaseFeeds } from '../helpers/openingFixtures';
 
 jest.mock('server-only', () => ({}));
+jest.mock('@/services/coinbase/roundPressure.service', () => ({
+  startRoundPressureCapture: jest.fn(() => () => {}),
+  readRoundPressure: jest.fn(() => null),
+}));
+jest.mock('@/services/coinbase/coinbaseRecoveryHistory.service', () => ({
+  refreshCoinbaseRecoveryHistory: jest.fn(async () => {}),
+}));
+jest.mock('@/services/research/openingRound/openingRoundOwnership.service', () => ({
+  startOwnedRoundRecorder: jest.fn(({ start }) => start()),
+}));
+jest.mock('@/services/research/forecastJournal/forecastJournalRecording.service', () => ({
+  checkForecastJournalPrices: jest.fn(async () => {}),
+  recordScheduledReviews: jest.fn(async () => {}),
+}));
+jest.mock('@/services/research/roundMonitoring/roundMonitoring.service', () => ({
+  checkScheduledRoundSettlement: jest.fn(async () => {}),
+  observeScheduledRound: jest.fn(async () => {}),
+}));
 jest.mock('@/services/research/openingRound/openingRound.service', () => ({
   ...jest.requireActual('@/services/research/openingRound/openingRound.service'),
   captureScheduledOpening: jest.fn(async () => ({
@@ -19,7 +40,7 @@ jest.mock('@/services/research/openingRound/openingRound.service', () => ({
   prepareScheduledOpening: jest.fn(async () => null),
 }));
 
-it('records the opening without a browser while spot and history requests are still pending', async () => {
+it('records the opening and its official settlement without a browser even when price history is delayed', async () => {
   jest.useFakeTimers({ now: marketStart - 75_000 });
   const client = createClient({ url: ':memory:' });
   const repository = createResearchRepository({ client });
@@ -27,25 +48,40 @@ it('records the opening without a browser while spot and history requests are st
   const history = new Promise((resolve) => {
     finishHistory = resolve;
   });
-  let finishCandles;
-  const candles = new Promise((resolve) => {
-    finishCandles = resolve;
-  });
-  let index;
+  refreshCoinbaseRecoveryHistory.mockClear().mockImplementationOnce(() => history);
   const worker = createOpeningRoundWebService({
     repository,
-    loadCandles: () => candles,
-    loadBenchmark: async () => {
-      index = indexFeeds(Date.now());
-      return index.presentationBenchmark;
-    },
-    readReference: () => index.chartReferenceBatch,
+    loadCandles: () => coinbaseFeeds(Date.now()).candles,
+    loadTicker: async () => null,
+    loadTrade: async () => null,
     loadModel: async () => ({ model: null }),
     loadSpotHistory: () => history,
-    loadIndexHistory: () => history,
     loadMarkets: async () => ({ markets: [marketAt(Date.now(), 49_900)] }),
   });
-  const stop = startOpeningRoundScheduler({ prepare: worker.prepare, capture: worker.capture });
+  const loadMarket = jest.fn(async () => ({
+    ...marketAt(marketStart, 49_900),
+    receivedAt: Date.now(),
+    settledAt: Date.now(),
+    status: 'finalized',
+    result: 'yes',
+    settlementPrice: 50_000,
+  }));
+  const monitor = createRoundMonitor({ repository, loadMarket });
+  const capture = jest.fn(worker.capture);
+  const checkPrices = jest.fn(async () => {});
+  const review = jest.fn(() => repository.maintainRoundReviews());
+  let settlement;
+  const stop = startOpeningRoundScheduler({
+    prepare: worker.prepare,
+    capture,
+    checkPrices,
+    review,
+    drainFeeds: worker.drain,
+    settle: () => {
+      settlement = monitor.checkSettlement();
+      return settlement;
+    },
+  });
   const round = getOpeningRound(marketStart);
   try {
     await jest.advanceTimersByTimeAsync(14_999);
@@ -58,6 +94,7 @@ it('records the opening without a browser while spot and history requests are st
       technical: { decisionAt: marketStart - 60_000 },
       decision: { side: 'UP', issuedAt: marketStart - 60_000, reference: null },
     });
+    expect(refreshCoinbaseRecoveryHistory).toHaveBeenCalledWith(12);
     await jest.advanceTimersByTimeAsync(60_000);
     const linked = await repository.readOpeningRound(round);
     expect(linked.technical).toEqual(early.technical);
@@ -66,11 +103,35 @@ it('records the opening without a browser while spot and history requests are st
       issuedAt: early.decision.issuedAt,
       reference: { target: 49_900 },
     });
+    expect(loadMarket).not.toHaveBeenCalled();
+    // No new opening was recorded while the server was asleep. The expired call still settles.
+    capture.mockResolvedValue({
+      round: getOpeningRound(round.expiresAt),
+      status: 'missed-opening',
+    });
+    jest.setSystemTime(round.expiresAt + 10_000);
+    await jest.advanceTimersByTimeAsync(10_000);
+    await settlement;
+    expect(checkPrices).toHaveBeenCalled();
+    expect(loadMarket).toHaveBeenCalledWith(linked.decision.reference.ticker);
+    const restarted = createResearchRepository({ client });
+    expect(await restarted.readRoundAssessment(round)).toMatchObject({
+      openingDecisionAt: early.decision.issuedAt,
+      outcome: { result: 'yes', marketTicker: linked.decision.reference.ticker },
+    });
+    await jest.advanceTimersByTimeAsync(10_000);
+    await review.mock.results.at(-1).value;
+    // The CLI projected the verified outcome while the dashboard remained closed.
+    const durable = await client.execute({
+      sql: 'SELECT prediction,outcome FROM round_learning_reviews WHERE starts_at=?',
+      args: [round.startsAt],
+    });
+    expect(durable.rows[0]).toMatchObject({ prediction: 'UP', outcome: 'UP' });
   } finally {
-    stop();
-    finishCandles([]);
+    const stopped = stop();
     finishHistory({ minutes: [] });
     await jest.advanceTimersByTimeAsync(0);
+    await stopped;
     client.close();
     jest.useRealTimers();
   }
@@ -98,8 +159,16 @@ it('checks the new active round while the previous round is busy and retries a r
     expect(capture).toHaveBeenCalledTimes(3);
     await jest.advanceTimersByTimeAsync(20_000);
     expect(capture).toHaveBeenCalledTimes(3);
-    stop();
+    let drained = false;
+    const stopped = stop().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    expect(drained).toBe(false);
     expect(jest.getTimerCount()).toBe(0);
+    finishPrevious({ round: getOpeningRound(marketStart - 500), status: 'missed-opening' });
+    await stopped;
+    expect(drained).toBe(true);
   } finally {
     finishPrevious({ round: getOpeningRound(marketStart - 500), status: 'missed-opening' });
     stop();
@@ -107,16 +176,48 @@ it('checks the new active round while the previous round is busy and retries a r
   }
 });
 
-it('retires the old at-open timers once when a running dev server adopts the pre-round protocol', () => {
+it('contains a local recorder configuration error without logging the database URL', async () => {
+  const environment = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NODE_ENV: 'development',
+  });
+  const report = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const key = Symbol.for('bitcointracker.openingRoundScheduler');
+  startOwnedRoundRecorder.mockImplementationOnce(() => {
+    throw new Error('Invalid database URL containing-private-details');
+  });
+  try {
+    startLocalOpeningRecorder();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0]).toEqual([
+      expect.stringMatching(/could not start.*configuration/i),
+    ]);
+    expect(report.mock.calls[0][0]).not.toContain('containing-private-details');
+    await expect(process[key]()).resolves.toBeUndefined();
+  } finally {
+    delete process[key];
+    report.mockRestore();
+    environment.restore();
+  }
+});
+
+it('waits for the old owner to drain once when a running dev server adopts shared ownership', async () => {
   jest.useFakeTimers({ now: marketStart + 60_000 });
   const key = Symbol.for('bitcointracker.openingRoundScheduler');
-  const oldStop = jest.fn();
+  let finishOld;
+  const oldStop = jest.fn(
+    () =>
+      new Promise((resolve) => {
+        finishOld = resolve;
+      }),
+  );
   const priorGlobalStop = jest.fn();
   const environment = jest.replaceProperty(process, 'env', {
     ...process.env,
     NODE_ENV: 'development',
   });
-  process[key] = oldStop;
+  process[key] = Object.assign(oldStop, { protocol: 'owned-round-recorder-v2' });
   globalThis[key] = priorGlobalStop;
   try {
     startLocalOpeningRecorder();
@@ -125,9 +226,13 @@ it('retires the old at-open timers once when a running dev server adopts the pre
     expect(oldStop).toHaveBeenCalledTimes(1);
     expect(priorGlobalStop).toHaveBeenCalledTimes(1);
     expect(process[key]).toBe(replacement);
+    expect(jest.getTimerCount()).toBe(0);
+    finishOld();
+    await jest.advanceTimersByTimeAsync(0);
     expect(jest.getTimerCount()).toBe(1);
   } finally {
-    process[key]?.();
+    finishOld?.();
+    await process[key]?.();
     delete process[key];
     delete globalThis[key];
     environment.restore();

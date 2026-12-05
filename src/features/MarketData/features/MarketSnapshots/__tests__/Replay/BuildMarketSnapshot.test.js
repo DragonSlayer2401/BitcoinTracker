@@ -1,22 +1,8 @@
 import { createCoinbaseSpotNormalizer } from '@/services/coinbase/recording/coinbaseSpotNormalizer.utils';
-import { createKalshiReferenceNormalizer } from '@/services/kalshi/ingestion/kalshiReference.utils';
 import { buildMarketSnapshot, createMarketReplay } from '../../utils/marketSnapshot.utils';
 
 const start = Date.UTC(2026, 0, 1, 12);
 const provenance = 'synthetic-fixture';
-const reference = (second, price, options = {}) => ({
-  sourceId: 'cf-brti',
-  kind: 'reference',
-  instrument: 'BRTI',
-  currency: 'USD',
-  recordingId: 'index-worker',
-  provenance,
-  id: 'index-' + second,
-  eventAt: start + second * 1000,
-  receivedAt: start + second * 1000,
-  price,
-  ...options,
-});
 const minute = (index, options = {}) => ({
   sourceId: 'coinbase-btc-usd',
   kind: 'candle',
@@ -109,7 +95,7 @@ const barAt = (snapshot, interval, construction, startAt = start) =>
 
 describe('Build receipt-causal market snapshots across live normalization and recorded replay', () => {
   it('resolves equivalent source decimals across captures while quarantining genuine sub-ULP disagreements', () => {
-    const exchange = reference(1, '50000.00');
+    const exchange = spotQuote(1000, '50000.00');
     const archived = { ...exchange, recordingId: 'sqlite', id: 'archived-price', price: 50000 };
     const different = {
       ...archived,
@@ -117,7 +103,7 @@ describe('Build receipt-causal market snapshots across live normalization and re
       price: '50000.000000000000001',
       receivedAt: start + 2000,
     };
-    const malformed = reference(2, Infinity);
+    const malformed = spotQuote(2000, Infinity);
     const replay = createMarketReplay({
       observations: [exchange, archived, different, malformed],
       provenance,
@@ -129,35 +115,8 @@ describe('Build receipt-causal market snapshots across live normalization and re
     });
     expect(replay.observationsAsOf(start + 2000)).toEqual([]);
   });
-  it('retains untimed order-book evidence separately and refuses contradictory heartbeat coverage', () => {
-    const feed = tape();
-    feed.frame(10500, { type: 'snapshot', bids: [['100', '2']], asks: [['101', '3']] });
-    feed.match(11000, 13, '103', '1');
-    // A subsequent heartbeat still claims the prior execution ID.
-    feed.heartbeat(14000, 12);
-    feed.heartbeat(16000, 13);
-    const replay = createMarketReplay({ records: feed.records, provenance });
-    expect(replay.asOf(start + 10499).receiptOnlyObservations).toEqual([]);
-    const snapshot = replay.asOf(start + 16000);
-    expect(snapshot.receiptOnlyObservations).toMatchObject([
-      {
-        kind: 'depth',
-        eventAt: null,
-        receivedAt: start + 10500,
-        reason: 'missing_source_timestamp',
-        bids: [{ price: '100', size: '2' }],
-        asks: [{ price: '101', size: '3' }],
-      },
-    ]);
-    expect(snapshot.observations.some((row) => row.kind === 'depth')).toBe(false);
-    expect(barAt(snapshot, 5, 'executions', start + 10000)).toMatchObject({
-      state: 'partial',
-      volume: null,
-    });
-  });
-
   it('keeps feed outages scoped to a capture and deduplicates repeated liquidation frames by source identity', () => {
-    const first = reference(1, 101);
+    const first = spotQuote(1000, 101);
     const duplicate = { ...first, recordingId: 'other-worker', receivedAt: start + 1100 };
     const stopped = {
       ...first,
@@ -196,169 +155,90 @@ describe('Build receipt-causal market snapshots across live normalization and re
     expect(snapshot.observations.filter((row) => row.kind === 'liquidation')).toHaveLength(2);
     expect(
       createMarketReplay({ observations: [first, stopped], provenance }).asOf(start + 2000).sources[
-        'cf-brti'
+        'coinbase-btc-usd'
       ],
     ).toMatchObject({ available: false, reason: 'feed_gap' });
   });
 
-  it('makes a batch available on its actual receipt, keeps index volume absent, and revises only later cutoffs', () => {
-    const readings = Array.from({ length: 5 }, (_, i) =>
-      reference(i + 1, 100 + i, {
-        receivedAt: start + 5100,
-        availableAt: start + 5200,
-        revision: 1,
-      }),
-    );
-    const correction = reference(3, 115, {
-      id: 'correct-3',
-      receivedAt: start + 8000,
-      amendedAt: start + 7000,
-      revision: 2,
-    });
-    const replay = createMarketReplay({ observations: [...readings, correction], provenance });
-    expect(replay.asOf(start + 5199).observations).toEqual([]);
-    const before = replay.asOf(start + 5200);
-    expect(barAt(before, 5, 'index-seconds')).toMatchObject({
-      boundary: '(start,end]',
-      state: 'complete',
-      open: 100,
-      high: 104,
-      low: 100,
-      close: 104,
-      volume: null,
-      volumeUnit: null,
-      sampleCount: 5,
-      expectedSampleCount: 5,
-      availableAt: start + 5200,
-      revisionCutoff: start + 5200,
-    });
-    expect(barAt(replay.asOf(start + 8000), 5, 'index-seconds')).toMatchObject({
-      high: 115,
-      availableAt: start + 8000,
-    });
-    expect(replay.asOf(start + 5200)).toEqual(before);
-    expect(
-      replay.observationsAsOf(start + 7999, { startAt: start + 3000, endAt: start + 3000 }),
-    ).toMatchObject([{ price: 102 }]);
-    expect(
-      replay.observationsAsOf(start + 8000, { startAt: start + 3000, endAt: start + 3000 }),
-    ).toMatchObject([{ price: 115 }]);
-    expect(replay.asOf(start + 5200)).toEqual(
-      buildMarketSnapshot({
-        observations: readings.reverse(),
-        provenance,
-        decisionAt: start + 5200,
-      }),
-    );
-  });
-
-  it('reuses Kalshi normalization and ignores contracts, retrospective sources and records before their publication', () => {
-    const normalize = createKalshiReferenceNormalizer();
-    const input = {
-      kind: 'benchmark-rest',
-      receivedAt: start + 3000,
-      resourcePath: '/cfbenchmarks/values?id=BRTI',
-      rawPayload: JSON.stringify({
-        data: { payload: [{ id: 'BRTI', time: start + 1000, value: '105.0500' }] },
-      }),
-    };
-    const record = {
-      schemaVersion: 'event-source-record-v1',
-      sourceId: 'kalshi:capture',
-      sourceKind: 'kalshi',
+  it('uses Coinbase as of its receipt while keeping futures in their own currency and ignoring contract inputs', () => {
+    const futureBase = {
+      sourceId: 'bybit-btcusdt',
+      recordingId: 'bybit',
+      instrument: 'BTCUSDT',
+      currency: 'USDT',
       provenance,
-      id: 'record',
-      receivedAt: input.receivedAt,
-      availableAt: start + 3200,
-      input,
-      normalized: normalize.apply(input),
+      eventAt: start + 5500,
+      receivedAt: start + 5600,
+      sourcePublishedAt: start + 5550,
     };
-    const ignoredContract = {
-      ...record,
-      id: 'contract',
-      input: { ...input, kind: 'market' },
-      normalized: { market: { ticker: 'secret-contract', target: 1 } },
-    };
-    const projected = buildMarketSnapshot({
-      records: [record, ignoredContract],
-      decisionAt: start + 3200,
-      provenance,
-      contract: { strike: 10 },
-    });
-    expect(projected.anchor).toMatchObject({
-      price: '105.05',
-      revision: 1,
-      eventAt: start + 1000,
-      receivedAt: start + 3000,
-      availableAt: start + 3200,
-      receiptKind: 'batch',
-    });
-    expect(projected).toEqual(
-      buildMarketSnapshot({ records: [record], decisionAt: start + 3200, provenance }),
-    );
-    const wrongCohort = { ...record, provenance: 'retrospective-history' };
-    expect(
-      createMarketReplay({ records: [wrongCohort, record] }).asOf(start + 3200).anchor,
-    ).toBeNull();
-    const future = reference(1, 300, { sourcePublishedAt: start + 7000 });
-    expect(
-      createMarketReplay({ observations: [future], provenance }).asOf(start + 8000).anchor,
-    ).toBeNull();
-    expect(() => createMarketReplay().asOf('2026-01-01')).toThrow();
-    expect(() => createMarketReplay().observationsAsOf(start, { endAt: start + 1 })).toThrow();
-  });
-
-  it('quarantines ambiguous observations, duplicates and repeats without letting future receipts affect earlier quality', () => {
-    const original = reference(1, 200, { revision: 1 });
-    const duplicate = { ...original };
-    const conflict = { ...original, price: 250, id: 'other-id', receivedAt: start + 3000 };
-    const amendment = {
-      ...original,
-      id: 'amended',
-      price: 210,
-      revision: 2,
-      receivedAt: start + 5000,
-    };
-    const other = {
-      ...original,
-      recordingId: 'other-capture',
-      id: 'other-capture',
-      price: 230,
-      revision: 10,
-      receivedAt: start + 4000,
-    };
-    const observations = [original, duplicate, conflict, other, amendment];
+    const observations = [
+      spotQuote(4300, 108),
+      { ...futureBase, kind: 'quote', id: 'bybit-quote', price: 110 },
+      {
+        ...futureBase,
+        kind: 'liquidation',
+        id: 'liq',
+        price: 110,
+        size: 3,
+        side: 'sell',
+        positionSide: 'short',
+      },
+      { ...futureBase, kind: 'openInterest', id: 'oi', openInterest: 0 },
+      spotQuote(8200, 118),
+    ];
     const replay = createMarketReplay({ observations, provenance });
-    expect(replay.asOf(start + 1500)).toEqual(
-      buildMarketSnapshot({
-        observations: [original, duplicate],
-        provenance,
-        decisionAt: start + 1500,
-      }),
+    const aligned = replay.asOf(start + 6000);
+    expect(aligned.anchor).toMatchObject({ sourceId: 'coinbase-btc-usd', price: 108 });
+    expect(aligned.sources['bybit-btcusdt']).toMatchObject({
+      currency: 'USDT',
+      basis: 'linear-perpetual',
+      available: true,
+    });
+    expect(aligned.observations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'openInterest', openInterest: 0 }),
+        expect.objectContaining({ kind: 'liquidation', positionSide: 'short' }),
+      ]),
     );
-    expect(replay.asOf(start + 1500).quality.exclusions.duplicate_record).toBe(1);
-    expect(replay.asOf(start + 3500).quality.exclusions.conflicting_observations).toBe(1);
-    expect(replay.asOf(start + 5500).anchor).toBeNull();
+    expect(replay.asOf(start + 9100)).toMatchObject({
+      anchor: { sourceId: 'coinbase-btc-usd', price: 118 },
+    });
+    const poisoned = observations.map((row) => ({
+      ...row,
+      contract: { target: 12345 },
+      currentSide: 'yes',
+      features: { probability: 0.8 },
+    }));
     expect(
-      createMarketReplay({
-        observations: [
-          original,
-          {
-            ...original,
-            id: 'same-id-later',
-            revision: 2,
-            receivedAt: start + 3000,
-            repeatOfPreviousValue: true,
-          },
-        ],
-        provenance,
-      }).asOf(start + 3500).anchor,
-    ).toBeNull();
-    const reused = { ...original, price: 222, receivedAt: start + 4000 };
-    expect(
-      createMarketReplay({ observations: [original, reused], provenance }).asOf(start + 4500)
-        .anchor,
-    ).toBeNull();
+      buildMarketSnapshot({ observations: poisoned, provenance, decisionAt: start + 6000 }),
+    ).toEqual(aligned);
+  });
+
+  it('retains untimed order-book evidence separately and refuses contradictory heartbeat coverage', () => {
+    const feed = tape();
+    feed.frame(10500, { type: 'snapshot', bids: [['100', '2']], asks: [['101', '3']] });
+    feed.match(11000, 13, '103', '1');
+    // A subsequent heartbeat still claims the prior execution ID.
+    feed.heartbeat(14000, 12);
+    feed.heartbeat(16000, 13);
+    const replay = createMarketReplay({ records: feed.records, provenance });
+    expect(replay.asOf(start + 10499).receiptOnlyObservations).toEqual([]);
+    const snapshot = replay.asOf(start + 16000);
+    expect(snapshot.receiptOnlyObservations).toMatchObject([
+      {
+        kind: 'depth',
+        eventAt: null,
+        receivedAt: start + 10500,
+        reason: 'missing_source_timestamp',
+        bids: [{ price: '100', size: '2' }],
+        asks: [{ price: '101', size: '3' }],
+      },
+    ]);
+    expect(snapshot.observations.some((row) => row.kind === 'depth')).toBe(false);
+    expect(barAt(snapshot, 5, 'executions', start + 10000)).toMatchObject({
+      state: 'partial',
+      volume: null,
+    });
   });
 
   it('requires original trades and bracketing heartbeats, including measured quiet periods and conflicting executions', () => {
@@ -439,61 +319,41 @@ describe('Build receipt-causal market snapshots across live normalization and re
     });
   });
 
-  it('aligns sources as of their own receipts and keeps contracts, liquidation sides and currencies out of spot basis calculations', () => {
-    const futureBase = {
-      sourceId: 'bybit-btcusdt',
-      recordingId: 'bybit',
-      instrument: 'BTCUSDT',
-      currency: 'USDT',
+  it('uses the latest eligible Coinbase quote for the spot anchor', () => {
+    const replay = createMarketReplay({
+      observations: [spotQuote(1000, 100), spotQuote(1001, 105, { receivedAt: start + 1100 })],
       provenance,
-      eventAt: start + 5500,
-      receivedAt: start + 5600,
-      sourcePublishedAt: start + 5550,
-    };
-    const observations = [
-      reference(4, 104),
-      spotQuote(4300, 108),
-      { ...futureBase, kind: 'quote', id: 'bybit-quote', price: 110 },
-      {
-        ...futureBase,
-        kind: 'liquidation',
-        id: 'liq',
-        price: 110,
-        size: 3,
-        side: 'sell',
-        positionSide: 'short',
-      },
-      { ...futureBase, kind: 'openInterest', id: 'oi', openInterest: 0 },
-      spotQuote(8200, 118),
-    ];
-    const replay = createMarketReplay({ observations, provenance });
-    const aligned = replay.asOf(start + 6000);
-    expect(aligned.anchor.sourceId).toBe('cf-brti');
-    expect(aligned.basis).toMatchObject({ value: 4, currency: 'USD' });
-    expect(aligned.sources['bybit-btcusdt']).toMatchObject({
-      currency: 'USDT',
-      basis: 'linear-perpetual',
-      available: true,
     });
-    expect(aligned.observations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'openInterest', openInterest: 0 }),
-        expect.objectContaining({ kind: 'liquidation', positionSide: 'short' }),
-      ]),
-    );
-    expect(replay.asOf(start + 8500).basis.value).toBeNull();
-    expect(replay.asOf(start + 9100)).toMatchObject({
-      anchor: { sourceId: 'coinbase-btc-usd', price: 118 },
-      fallbackReason: 'stale_price',
+    expect(replay.asOf(start + 1050).anchor).toMatchObject({
+      sourceId: 'coinbase-btc-usd',
+      price: 100,
     });
-    const poisoned = observations.map((row) => ({
-      ...row,
-      contract: { target: 12345 },
-      currentSide: 'yes',
-      features: { probability: 0.8 },
-    }));
-    expect(
-      buildMarketSnapshot({ observations: poisoned, provenance, decisionAt: start + 6000 }),
-    ).toEqual(aligned);
+    expect(replay.asOf(start + 1100).anchor).toMatchObject({
+      sourceId: 'coinbase-btc-usd',
+      price: 105,
+    });
+    expect(replay.asOf(start + 30_000).anchor).toBeNull();
   });
+});
+
+it('projects only observations consistent with their declared market before exporting a snapshot', () => {
+  const price = spotQuote(1000, 102);
+  const rogue = { ...spotQuote(2000, 880), source: 'foreign-venue' };
+  const alternate = { ...spotQuote(2200, 881), sourceId: 'foreign-venue', instrument: 'ALT' };
+  const wrongProduct = { ...spotQuote(2300, 882), product_id: 'ETH-USD' };
+  const result = buildMarketSnapshot({
+    observations: [
+      price,
+      rogue,
+      alternate,
+      wrongProduct,
+      { ...spotQuote(2400, 883), sourceKind: 'index' },
+      { ...spotQuote(2450, 884), basis: 'linear-perpetual' },
+    ],
+    provenance,
+    decisionAt: start + 2500,
+  });
+  expect(result.anchor).toMatchObject({ sourceId: price.sourceId, price: 102 });
+  expect(result.observations).toHaveLength(1);
+  expect(JSON.stringify(result)).not.toContain('foreign-venue');
 });

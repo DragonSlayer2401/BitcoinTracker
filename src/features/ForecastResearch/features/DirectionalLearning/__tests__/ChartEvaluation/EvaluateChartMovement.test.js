@@ -6,7 +6,7 @@ import path from 'node:path';
 import { buildMarketBenchmarkReport } from '@/services/research/eventDatasets/marketBenchmarkReport.service';
 import {
   createFormationFollowUp,
-  indexSeconds,
+  minuteCloses,
   labelRangeBreak,
 } from '../../../../../../../scripts/research/chartMovementMetrics.mjs';
 
@@ -20,19 +20,25 @@ it('scores only paired causal predictions, distinguishes an unavailable path vin
   expect(path.basename(root)).toMatch(/^chart-movement-eval-/);
   const market = path.join(root, 'panel'),
     exportDir = path.join(root, 'review');
-  const events = Array.from({ length: 44 * 60 }, (_, index) => {
-    const at = start - 8 * minute + index * 1000;
+  const events = Array.from({ length: 80 }, (_, index) => {
+    const at = start - 40 * minute + index * minute;
     return {
-      kind: 'reference',
-      sourceId: 'cf-brti',
-      instrument: 'BRTI',
+      kind: 'candle',
+      sourceId: 'coinbase-btc-usd',
+      instrument: 'BTC-USD',
       currency: 'USD',
       provenance: 'synthetic-fixture',
       eventAt: at,
       receivedAt: at,
       id: 'price-' + index,
-      recordingId: 'test-index',
-      price: 1000 + index / 4,
+      recordingId: 'coinbase-fixture',
+      startAt: at - minute,
+      endAt: at,
+      open: 1000 + index / 4,
+      high: 1001 + index / 4,
+      low: 999 + index / 4,
+      close: 1000 + index / 4,
+      volume: 1,
     };
   });
   try {
@@ -69,14 +75,14 @@ it('scores only paired causal predictions, distinguishes an unavailable path vin
     const rows = read(exportDir, 'decisions.jsonl').trim().split('\n').map(JSON.parse);
     expect(rows).toHaveLength(140);
     expect(report.horizons).toHaveLength(10);
-    const first = rows.find((row) => row.decisionAt === start && row.horizonSeconds === 15);
+    const first = rows.find((row) => row.decisionAt === start && row.horizonSeconds === 60);
     expect(first).toMatchObject({
-      baselineAnchorPrice: 1120,
-      anchorPrice: 1120,
-      realized: 3.75,
-      endpoint: 1123.75,
-      priorRange: { low: 1075.25, high: 1120 },
-      priceBreak: { reason: null, firstAt: start + 1000, direction: 1 },
+      baselineAnchorPrice: 1010,
+      anchorPrice: 1010,
+      realized: 0.25,
+      endpoint: 1010.25,
+      priorRange: { low: 1009.5, high: 1010 },
+      priceBreak: { reason: null, firstAt: start + minute, direction: 1 },
     });
     expect(rows.at(-1).priceBreak).toEqual({ reason: 'path_vintage_outside_panel' });
     expect(rows.some((row) => row.paired)).toBe(true);
@@ -85,7 +91,7 @@ it('scores only paired causal predictions, distinguishes an unavailable path vin
     const error =
       paired.reduce((sum, row) => sum + Math.abs(row.chart - row.realized), 0) / paired.length;
     expect(report.overall.paired.chart.meanAbsoluteErrorUsd).toBeCloseTo(error, 10);
-    expect(report.overall.spotStatus.insufficient_evidence).toBe(140);
+    expect(rows.find((row) => row.horizonSeconds === 15).endpoint).toBeNull();
     const saved = read(exportDir, 'report.json');
     expect(run('--fixture').status).not.toBe(0);
     expect(read(exportDir, 'report.json')).toBe(saved);
@@ -94,42 +100,48 @@ it('scores only paired causal predictions, distinguishes an unavailable path vin
   }
 }, 20_000);
 
-it('censors disputed seconds and distinguishes a covered confirmation from a late one', () => {
+it('censors disputed minute closes and distinguishes a covered confirmation from a late one', () => {
   const row = {
     decisionAt: start,
-    anchorAt: start - 1000,
-    horizonSeconds: 2,
+    anchorAt: start - minute,
+    horizonSeconds: 120,
     priorRange: { low: 95, high: 105 },
   };
   const price = (eventAt, value, availableAt = eventAt) => ({
-    kind: 'reference',
-    sourceId: 'cf-brti',
-    instrument: 'BRTI',
+    kind: 'candle',
+    sourceId: 'coinbase-btc-usd',
+    instrument: 'BTC-USD',
     currency: 'USD',
     provenance: 'synthetic-fixture',
     eventAt,
     receivedAt: eventAt,
     availableAt,
-    price: value,
+    endAt: eventAt,
+    startAt: eventAt - minute,
+    close: value,
   });
-  const readSeconds = (observations) =>
-    indexSeconds({ decisionAt: start + 20_000, provenance: 'synthetic-fixture', observations });
-  const valid = [price(start, 100), price(start + 1000, 106), price(start + 2000, 101)];
-  expect(labelRangeBreak(row, readSeconds(valid))).toEqual({
+  const readMinutes = (observations) =>
+    minuteCloses({
+      decisionAt: start + 20 * minute,
+      provenance: 'synthetic-fixture',
+      observations,
+    });
+  const valid = [price(start, 100), price(start + minute, 106), price(start + 2 * minute, 101)];
+  expect(labelRangeBreak(row, readMinutes(valid))).toEqual({
     reason: null,
     direction: 1,
-    firstAt: start + 1000,
+    firstAt: start + minute,
   });
-  expect(labelRangeBreak(row, readSeconds([...valid, price(start + 2000, 99)]))).toEqual({
+  expect(labelRangeBreak(row, readMinutes([...valid, price(start + 2 * minute, 99)]))).toEqual({
     reason: 'future_window_incomplete',
   });
-  expect(labelRangeBreak(row, readSeconds([price(start, 106), ...valid.slice(1)]))).toEqual({
+  expect(labelRangeBreak(row, readMinutes([price(start, 106), ...valid.slice(1)]))).toEqual({
     reason: 'crossing_already_occurred_at_issue',
   });
   expect(
     labelRangeBreak(
       row,
-      readSeconds([valid[0], valid[1], price(start + 2000, 101, start + 25_000)]),
+      readMinutes([valid[0], valid[1], price(start + 2 * minute, 101, start + 25 * minute)]),
     ),
   ).toEqual({ reason: 'future_window_incomplete' });
 

@@ -20,31 +20,6 @@ const ordered = (records) =>
 const validTicker = (ticker) =>
   typeof ticker === 'string' && /^KXBTC15M-\d{2}[A-Z]{3}\d{6}-\d{2}$/.test(ticker);
 
-const referenceCoverage = (records, end, knownBy = Infinity) => {
-  if (!isTime(end)) return { expectedSamples: 60, observedSamples: 0, missingSamples: 60 };
-  const latestBySecond = new Map();
-  for (const record of records) {
-    if (record.availableAt > knownBy) continue;
-    for (const observation of record.normalized?.observations ?? []) {
-      if (
-        observation.source?.id === 'cf-brti' &&
-        observation.sourceCalculatedAt > end - 60_000 &&
-        observation.sourceCalculatedAt <= end &&
-        observation.receivedAt <= knownBy
-      )
-        latestBySecond.set(observation.sourceCalculatedAt, observation);
-    }
-  }
-  const count = [...latestBySecond.values()].filter(
-    (sample) => sample.canonicalSecond && !sample.repeatOfPreviousValue,
-  ).length;
-  return {
-    expectedSamples: 60,
-    observedSamples: count,
-    missingSamples: Math.max(0, 60 - count),
-  };
-};
-
 /** Build data only. Outcome labels never enter the replay engine's prediction inputs. */
 export const buildEventDataset = ({
   records = [],
@@ -167,11 +142,9 @@ export const buildEventDataset = ({
       observed.contract.lifecycle.tradingClosesAt !== decisionAt + horizonMinutes * 60_000
     )
       reasons.push('as_of_close_no_longer_matches_horizon');
-    if (observed.quality.referenceCoverage.missingSamples > 0)
-      reasons.push('reference_history_incomplete');
     return {
       ...observed,
-      schemaVersion: 'event-feature-snapshot-v1',
+      schemaVersion: 'event-feature-snapshot-v2',
       snapshotId: `${ticker}:${decisionAt}:${horizonMinutes}m`,
       horizonMinutes,
       eligibility: { featureReady: reasons.length === 0, reasons: [...new Set(reasons)].sort() },
@@ -200,7 +173,7 @@ export const buildEventDataset = ({
         reasons.push('no_feature_ready_horizons');
       const latestLabel = latestLabels.get(event.ticker)?.label;
       return {
-        schemaVersion: 'event-dataset-contract-v1',
+        schemaVersion: 'event-dataset-contract-v2',
         ticker: event.ticker,
         schedule: event.schedule,
         firstObservedAt: event.metadata[0]?.record.availableAt ?? null,
@@ -217,15 +190,6 @@ export const buildEventDataset = ({
           featureReady: snapshot.eligibility.featureReady,
           reasons: snapshot.eligibility.reasons,
         })),
-        referenceCoverage: {
-          opening: referenceCoverage(sorted, event.schedule?.opensAt),
-          closing: referenceCoverage(sorted, event.schedule?.closesAt),
-          closingKnownAtClose: referenceCoverage(
-            sorted,
-            event.schedule?.closesAt,
-            event.schedule?.closesAt ?? 0,
-          ),
-        },
       };
     });
   const depthGaps = snapshots
@@ -236,24 +200,22 @@ export const buildEventDataset = ({
       decisionAt: snapshot.decisionAt,
       reason: snapshot.tradingInputs.kalshiBook?.reason ?? 'order_book_unavailable',
     }));
-  const missingReferences = snapshots
-    .filter((snapshot) => snapshot.quality.referenceCoverage.missingSamples > 0)
-    .map((snapshot) => ({
-      ticker: snapshot.ticker,
-      horizonMinutes: snapshot.horizonMinutes,
-      ...snapshot.quality.referenceCoverage,
-    }));
   const provenanceCounts = {};
   for (const record of sorted)
     provenanceCounts[record.provenance] = (provenanceCounts[record.provenance] ?? 0) + 1;
   return {
-    schemaVersion: 'event-dataset-v1',
-    configuration: { horizonsMinutes: [...eventHorizonsMinutes], freshnessMs, lookbackMs },
+    schemaVersion: 'event-dataset-v2',
+    configuration: {
+      priceSourceId: 'coinbase-btc-usd',
+      horizonsMinutes: [...eventHorizonsMinutes],
+      freshnessMs,
+      lookbackMs,
+    },
     events,
     snapshots,
     labels,
     quality: {
-      schemaVersion: 'event-data-quality-v1',
+      schemaVersion: 'event-data-quality-v2',
       eventCount: events.length,
       expectedHorizonSlots: events.length * eventHorizonsMinutes.length,
       eventsWithoutKnownSchedule: events
@@ -273,7 +235,6 @@ export const buildEventDataset = ({
       unresolvedEvents: events
         .filter((event) => event.resolutionStatus === 'unresolved')
         .map(({ ticker }) => ({ ticker, reason: 'official_outcome_unavailable' })),
-      missingReferenceSamples: missingReferences,
       inadequateHistoricalDepth: depthGaps,
       historicalOrderBookCoverage:
         'Only original recorded snapshots/updates provide depth. Candles and results are never converted into books.',

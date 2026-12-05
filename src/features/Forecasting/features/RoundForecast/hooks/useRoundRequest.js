@@ -3,7 +3,7 @@ import { getOpeningRound } from '../utils/roundSchedule.utils';
 
 // An active observation and a selected-round read have independent lifetimes.
 // Keep a response only when it belongs to the requested schedule.
-const useRoundRequest = (startsAt, tick, request, keepRecord) => {
+const useRoundRequest = (startsAt, tick, request, keepRecord, isAvailableAt) => {
   const [result, setResult] = useState(null);
   const pending = useRef(null);
   useEffect(
@@ -21,6 +21,10 @@ const useRoundRequest = (startsAt, tick, request, keepRecord) => {
       if (pending.current !== controller) return;
       pending.current = null;
       const receivedAt = Date.now();
+      if (record && isAvailableAt && !isAvailableAt(record, receivedAt)) {
+        record = null;
+        failed = true;
+      }
       setResult((previous) => ({
         startsAt,
         record: keepRecord(previous?.startsAt === startsAt ? previous.record : null, record),
@@ -55,7 +59,7 @@ const useRoundRequest = (startsAt, tick, request, keepRecord) => {
       }
     };
     void update();
-  }, [startsAt, tick, request, keepRecord]);
+  }, [startsAt, tick, request, keepRecord, isAvailableAt]);
   return result?.startsAt === startsAt ? result : null;
 };
 

@@ -32,6 +32,40 @@ const sourceName = (row) =>
     .filter(Boolean)
     .join(' · ');
 
+const scorePoints = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 1,
+  signDisplay: 'exceptZero',
+});
+const factorNames = {
+  touches: 'touches',
+  reaction: 'reaction size',
+  rejection: 'rejection',
+  consistency: 'pivot consistency',
+  recency: 'recency',
+  retests: 'retests',
+  roleReversal: 'role reversal',
+  width: 'width',
+  violations: 'violations',
+};
+
+export const getZoneEvidenceDetails = (row) => {
+  if (row.kind !== 'price-zone') return [];
+  const { confirmationStatus, strength } = row.evidence ?? {};
+  const components = Object.entries(strength?.components ?? {})
+    .filter(([, points]) => Number.isFinite(points))
+    .map(([name, points]) => (factorNames[name] ?? words(name)) + ' ' + scorePoints.format(points));
+  return [
+    ['Confirmation', words(confirmationStatus)],
+    ['Zone status', words(row.state)],
+    ['Strength', Number.isFinite(strength?.score) && strength.score + '/100'],
+    [
+      'Independent touches',
+      Number.isSafeInteger(strength?.independentTouches) && String(strength.independentTouches),
+    ],
+    ['Score factors', components.join(' · ')],
+  ].filter(([, value]) => value);
+};
+
 export const getAnnotationCaption = (row) => {
   const point = row.geometry.points.at(-1);
   return [
@@ -107,7 +141,10 @@ export default function ChartAnnotationDetails({ row, relatedRows = [] }) {
             row.intervalSeconds ? formatChartOverlayInterval(row.intervalSeconds) : 'Round event'
           }
         />
-        <Detail name="State" value={words(row.state)} />
+        {row.kind !== 'price-zone' && <Detail name="State" value={words(row.state)} />}
+        {getZoneEvidenceDetails(row).map(([name, value]) => (
+          <Detail key={name} name={name} value={value} />
+        ))}
         <Detail
           name="Basis"
           value={[
@@ -164,15 +201,7 @@ export default function ChartAnnotationDetails({ row, relatedRows = [] }) {
           }
         />
         <Detail name="Round result" value={words(evidence.result)} />
-        <Detail
-          name="Reason"
-          value={joined([
-            evidence.reason,
-            evidence.structuralReason,
-            evidence.economicReason,
-            evidence.retirementReason,
-          ])}
-        />
+        <Detail name="Reason" value={joined([evidence.reason, evidence.retirementReason])} />
         <Detail
           name="Confirmation"
           value={confirming

@@ -26,7 +26,7 @@ export const verifyMarketPanel = async (
     const { decisionAt } = snapshot;
     const observations = allMarketSources
       ? [...snapshot.observations, ...snapshot.receiptOnlyObservations]
-      : snapshot.observations.filter((row) => row.sourceId === 'cf-brti');
+      : snapshot.observations.filter((row) => row.sourceId === 'coinbase-btc-usd');
     for (const row of observations) receipts.set(JSON.stringify(row), row);
     const issued = observeArchive(snapshot);
     const hash = hashJson(issued);
@@ -38,7 +38,7 @@ export const verifyMarketPanel = async (
       allMarketSources
         ? {
             snapshotId,
-            indexSource: snapshot.sources['cf-brti'],
+            spotSource: snapshot.sources['coinbase-btc-usd'],
           }
         : undefined,
     );

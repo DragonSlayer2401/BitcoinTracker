@@ -11,8 +11,8 @@ const request = (url = 'http://localhost/api/research/chart-model') => GET(new R
 const signedFixture = async (provenance) => {
   const model = {
     ...chartModelVersions,
-    sourceId: 'cf-brti',
-    construction: 'index-seconds',
+    sourceId: 'coinbase-btc-usd',
+    construction: 'native-minutes',
     provenance,
     lookbackMs: 3_600_000,
     trainedThrough: 1,
@@ -22,7 +22,7 @@ const signedFixture = async (provenance) => {
     datasetId: 'a'.repeat(64),
     cells: [
       {
-        key: JSON.stringify([60, 15, 'bullish', 'none', 'none', 'none', 'provisional']),
+        key: JSON.stringify([180, 60, 'bullish', 'none', 'none', 'none', 'provisional']),
         count: 8,
         days: 2,
         calibrationCount: 8,

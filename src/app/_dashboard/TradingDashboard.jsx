@@ -6,7 +6,6 @@ import Icon from '@/components/Icon';
 import useClock from '@/hooks/useClock';
 import useMarketData from '@/features/MarketData/hooks/useMarketData';
 import MarketData from '@/features/MarketData/MarketData';
-import SimulatedTrading from '@/features/SimulatedTrading/SimulatedTrading';
 import useConfiguredChartModel from '@/features/Forecasting/features/TechnicalForecast/hooks/useConfiguredChartModel';
 import Forecasting from '@/features/Forecasting/Forecasting';
 import useOpeningRound from '@/features/Forecasting/features/RoundForecast/hooks/useOpeningRound';
@@ -17,13 +16,15 @@ import { openingRoundDurationMs } from '@/features/Forecasting/features/RoundFor
 import { chartPriceSeries } from '@/features/Forecasting/features/TechnicalForecast/utils/chartPriceInput.utils';
 import { matchesAnnotationSeries } from '@/features/Forecasting/features/ChartAnnotations/utils/chartAnnotationContract.utils';
 import useLiveChartForecast from '@/features/Forecasting/features/LiveEstimates/hooks/useLiveChartForecast';
+import { useTradeHorizonForecast } from '@/features/Forecasting/features/LiveEstimates/hooks/useTradeHorizonForecast';
 import TrackerHeader from './TrackerHeader';
-import Methodology from './Methodology';
+import ForecastJournal from '@/features/ForecastResearch/features/ForecastJournal/ForecastJournal';
 import './TradingDashboard.scss';
 
 const TradingDashboard = () => {
   const now = useClock();
   const [preferredTicker, setPreferredTicker] = useState(null);
+  const [selectedHorizon, setSelectedHorizon] = useState(null);
   const marketData = useMarketData({ now, preferredTicker });
   const opening = useOpeningRound(now, marketData.selectedMarket?.startsAt);
   const monitoring = useRoundMonitoring(now, marketData.selectedMarket?.startsAt);
@@ -32,44 +33,27 @@ const TradingDashboard = () => {
   const roundHistory = useRoundChartHistory({ now, startsAt: reviewStart });
   const { issue, projection, getAnnotations } = useLiveChartForecast({
     now,
+    selectedHorizon,
     marketData,
     kalshiMarket: marketData.selectedMarket,
     model: chartModel.model,
     modelAvailableAt: chartModel.modelAvailableAt,
   });
+  const tradeForecast = useTradeHorizonForecast(issue, selectedHorizon, projection, now);
   const liveAnnotations = useMemo(
     () => (reviewStart === null ? getAnnotations?.() : null),
     [getAnnotations, reviewStart],
   );
-  const chartSources = useMemo(() => {
-    const forSource = (bundle, series) =>
-      bundle?.provenance === 'original-recording' && matchesAnnotationSeries(bundle.series, series)
+  const chartRows = useMemo(() => {
+    const coinbase = chartPriceSeries['coinbase-btc-usd'];
+    const forChart = (bundle) =>
+      bundle?.provenance === 'original-recording' &&
+      matchesAnnotationSeries(bundle.series, coinbase)
         ? bundle.annotations
         : [];
-    return Object.fromEntries(
-      Object.entries(chartPriceSeries).map(([key, series]) => [
-        key,
-        {
-          market: forSource(liveAnnotations, series),
-          round: forSource(roundHistory.snapshot, series),
-        },
-      ]),
-    );
+    return { market: forChart(liveAnnotations), round: forChart(roundHistory.snapshot) };
   }, [liveAnnotations, roundHistory.snapshot]);
-  const liveSource = liveAnnotations?.series?.sourceId;
-  const roundSource = roundHistory.snapshot?.series?.sourceId;
-  const analysisSource = chartSources[liveSource]?.market.length
-    ? liveSource
-    : (roundSource ?? liveSource);
-  const {
-    hasStreamTicker,
-    hasRequestError,
-    isRefreshing,
-    refreshMarketData,
-    benchmarkData,
-    currentMarket,
-    hasContractError,
-  } = marketData;
+  const { dashboardPrice, hasRequestError, isRefreshing, refreshMarketData } = marketData;
 
   return (
     <div className="bitcoin-tracker">
@@ -78,9 +62,7 @@ const TradingDashboard = () => {
       </a>
       <main id="main-content" tabIndex={-1}>
         <Container fluid className="tracker-container">
-          <TrackerHeader now={now} benchmarkData={benchmarkData} hasStreamTicker={hasStreamTicker}>
-            <SimulatedTrading market={currentMarket} now={now} hasMarketError={hasContractError} />
-          </TrackerHeader>
+          <TrackerHeader now={now} price={dashboardPrice} />
           {hasRequestError && (
             <Alert
               variant="warning"
@@ -99,22 +81,9 @@ const TradingDashboard = () => {
             </Alert>
           )}
           <div className="tracker-workspace">
-            <div className="market-panel dashboard-panel">
-              <MarketData
-                marketData={marketData}
-                now={now}
-                chartSources={chartSources}
-                analysisSource={analysisSource}
-                reviewEnd={reviewStart === null ? null : reviewStart + openingRoundDurationMs}
-                roundAsOf={roundHistory.snapshot?.asOf}
-                historyStatus={roundHistory.status}
-                refreshHistory={roundHistory.refresh}
-                roundSelector={
-                  <ChartRoundSelector now={now} value={reviewStart} onChange={setReviewStart} />
-                }
-              />
-            </div>
             <Forecasting
+              selectedHorizon={selectedHorizon}
+              onHorizonChange={setSelectedHorizon}
               now={now}
               opening={opening}
               monitoring={monitoring}
@@ -124,9 +93,26 @@ const TradingDashboard = () => {
                 chartIssue: issue,
                 chartSettlement: projection,
                 chartModelStatus: chartModel.status,
+                tradeForecast,
               }}
             />
-            <Methodology />
+            <div className="market-panel dashboard-panel">
+              <MarketData
+                marketData={marketData}
+                now={now}
+                marketRows={chartRows.market}
+                roundRows={chartRows.round}
+                archivedSource={roundHistory.snapshot?.series?.sourceId}
+                reviewEnd={reviewStart === null ? null : reviewStart + openingRoundDurationMs}
+                roundAsOf={roundHistory.snapshot?.asOf}
+                historyStatus={roundHistory.status}
+                refreshHistory={roundHistory.refresh}
+                roundSelector={
+                  <ChartRoundSelector now={now} value={reviewStart} onChange={setReviewStart} />
+                }
+              />
+            </div>
+            <ForecastJournal />
           </div>
         </Container>
       </main>

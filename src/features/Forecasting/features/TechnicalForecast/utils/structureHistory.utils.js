@@ -1,11 +1,13 @@
 import { marketIntervals } from '@/features/MarketData/features/MarketSnapshots/utils/marketBars.utils';
-import { isMarketTime as positiveTime } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
+import {
+  isMarketTime as positiveTime,
+  matchesObservedPriceSeries,
+} from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 
 const minute = 60_000;
 const hour = 60 * minute;
 const version = 'structure-price-history-v1';
 const sources = {
-  'cf-brti': { instrument: 'BRTI', currency: 'USD', construction: 'index-seconds' },
   'coinbase-btc-usd': { instrument: 'BTC-USD', currency: 'USD', construction: 'native-minutes' },
 };
 export const structureHistoryBudgets = Object.freeze({
@@ -27,11 +29,12 @@ const sameValues = (a, b) =>
   a.low === b.low &&
   a.close === b.close &&
   a.volume === b.volume;
-const validPrices = (row, isIndex) =>
+const validPrices = (row) =>
   [row.open, row.high, row.low, row.close].every(positivePrice) &&
   row.low <= Math.min(row.open, row.close) &&
   row.high >= Math.max(row.open, row.close) &&
-  (isIndex ? row.volume === null : Number.isFinite(row.volume) && row.volume >= 0);
+  Number.isFinite(row.volume) &&
+  row.volume >= 0;
 
 // Keep minute input for all larger UTC buckets. The exposed one-minute frame has
 // its own smaller analysis budget. Each stored row remembers the first consumer
@@ -85,6 +88,7 @@ const readBatch = (series, batch, cutoff) => {
     series.provenance !== 'original-recording' ||
     series.lastBatch === batch ||
     batch?.sourceId !== series.sourceId ||
+    !matchesObservedPriceSeries(batch, series.sourceId, 'native-minutes', series.provenance) ||
     !Array.isArray(batch.minutes) ||
     batch.minutes.length > structureHistoryLookbackMs / minute ||
     !positiveTime(batch.receivedAt) ||
@@ -102,6 +106,7 @@ const readBatch = (series, batch, cutoff) => {
   for (const item of batch.minutes) {
     if (
       !item ||
+      !matchesObservedPriceSeries(item, series.sourceId, 'native-minutes', series.provenance) ||
       !positiveTime(item.time) ||
       item.time % minute ||
       item.time < floor ||
@@ -110,8 +115,15 @@ const readBatch = (series, batch, cutoff) => {
       continue;
     present.add(item.time);
     const receipt = item.receivedAt === undefined ? batch.receivedAt : item.receivedAt;
-    if (!validReceipt(receipt, item.time + minute)) continue;
-    const values = validPrices(item, series.sourceId === 'cf-brti') ? item : missing;
+    if (
+      !validReceipt(receipt, item.time + minute) ||
+      (item.availableAt !== undefined &&
+        (!positiveTime(item.availableAt) ||
+          item.availableAt < receipt ||
+          item.availableAt > batch.availableAt))
+    )
+      continue;
+    const values = validPrices(item) ? item : missing;
     storeBar(frame, item.time, values, batch.availableAt, receipt);
   }
   // A newer, successfully queried time span can withdraw an old minute. An
@@ -146,21 +158,20 @@ const readBatch = (series, batch, cutoff) => {
 };
 
 const readSnapshot = (series, snapshot) => {
-  const isIndex = series.sourceId === 'cf-brti';
-  const base = isIndex ? 5 : 60;
   let liveStart = Infinity;
   let liveEnd = 0;
   for (const interval of marketIntervals) {
     const frame = series.frames.get(interval);
     const floor = firstBucket(snapshot.decisionAt, interval, true);
     for (const startAt of frame.keys()) if (startAt < floor) frame.delete(startAt);
-    if (!isIndex && interval < 60) continue;
+    if (interval < 60) continue;
     const width = interval * 1000;
-    const expected = isIndex ? interval : interval / 60;
+    const expected = interval / 60;
     const seen = new Set();
     for (const bar of snapshot.bars[interval]) {
       if (
-        bar.sourceId !== series.sourceId ||
+        bar?.sourceId !== series.sourceId ||
+        !matchesObservedPriceSeries(bar, series.sourceId, 'native-minutes', series.provenance) ||
         bar.construction !== sources[series.sourceId].construction ||
         bar.instrument !== sources[series.sourceId].instrument ||
         bar.currency !== 'USD' ||
@@ -168,7 +179,7 @@ const readSnapshot = (series, snapshot) => {
         bar.connectionId !== null ||
         bar.intervalSeconds !== interval ||
         bar.revisionCutoff !== snapshot.decisionAt ||
-        bar.boundary !== (isIndex ? '(start,end]' : '[start,end)') ||
+        bar.boundary !== '[start,end)' ||
         !positiveTime(bar.startAt) ||
         bar.startAt % width ||
         bar.startAt < floor ||
@@ -177,23 +188,23 @@ const readSnapshot = (series, snapshot) => {
         bar.reason !== null ||
         bar.sampleCount !== expected ||
         bar.expectedSampleCount !== expected ||
-        bar.firstEventAt !== bar.startAt + (isIndex ? 1000 : minute) ||
+        bar.firstEventAt !== bar.startAt + minute ||
         bar.lastEventAt !== bar.endAt ||
         !positiveTime(bar.availableAt) ||
         bar.availableAt < bar.endAt ||
         bar.availableAt > snapshot.decisionAt ||
-        bar.volumeUnit !== (isIndex ? null : 'BTC') ||
-        !validPrices(bar, isIndex)
+        bar.volumeUnit !== 'BTC' ||
+        !validPrices(bar)
       )
         continue;
       seen.add(bar.startAt);
-      if (interval === base) {
+      if (interval === 60) {
         liveStart = Math.min(liveStart, bar.startAt);
         liveEnd = Math.max(liveEnd, bar.endAt);
       }
       storeBar(frame, bar.startAt, bar, bar.availableAt);
     }
-    // Every BRTI second or Coinbase minute is identified by its endpoint.
+    // Each Coinbase minute is identified by its endpoint.
     // Store a real same-receipt dispute even on the first observation, regardless
     // of an overlapping historical page. Use its receipt vintage, never poll time.
     const disputed = new Set();
@@ -202,7 +213,7 @@ const readSnapshot = (series, snapshot) => {
       const { eventAt, receivedAt, availableAt } = dispute;
       if (
         !positiveTime(eventAt) ||
-        eventAt % (isIndex ? 1000 : minute) ||
+        eventAt % minute ||
         !positiveTime(receivedAt) ||
         !positiveTime(availableAt) ||
         eventAt > receivedAt ||
@@ -233,7 +244,7 @@ const readSnapshot = (series, snapshot) => {
   }
 };
 
-const getAggregate = (minutes, startAt, width, isIndex) => {
+const getAggregate = (minutes, startAt, width) => {
   let result = null;
   let withdrawal = null;
   let complete = true;
@@ -252,7 +263,7 @@ const getAggregate = (minutes, startAt, width, isIndex) => {
       result.high = Math.max(result.high, row.high);
       result.low = Math.min(result.low, row.low);
       result.close = row.close;
-      if (!isIndex) result.volume += row.volume;
+      result.volume += row.volume;
       result.availableAt = Math.max(result.availableAt, row.availableAt);
       result.vintage = Math.max(result.vintage, row.vintage);
     }
@@ -262,16 +273,14 @@ const getAggregate = (minutes, startAt, width, isIndex) => {
 
 const getFrame = (series, interval) => {
   const width = interval * 1000;
-  const isIndex = series.sourceId === 'cf-brti';
-  if (!isIndex && interval < 60) return [];
-  const count = isIndex ? interval : interval / 60;
+  if (interval < 60) return [];
+  const count = interval / 60;
   const frame = series.frames.get(interval);
   const result = [];
   const end = Math.floor(series.cutoff / width) * width;
   for (let start = firstBucket(series.cutoff, interval); start < end; start += width) {
     const direct = frame.get(start);
-    const aggregate =
-      interval > 60 ? getAggregate(series.frames.get(60), start, width, isIndex) : null;
+    const aggregate = interval > 60 ? getAggregate(series.frames.get(60), start, width) : null;
     let row = direct ?? aggregate;
     if (direct && aggregate) {
       if (sameValues(direct, aggregate))
@@ -288,11 +297,11 @@ const getFrame = (series, interval) => {
       intervalSeconds: interval,
       startAt: start,
       endAt: start + width,
-      firstEventAt: start + (isIndex ? 1000 : minute),
+      firstEventAt: start + minute,
       lastEventAt: start + width,
       availableAt: row.availableAt,
       revisionCutoff: series.cutoff,
-      boundary: isIndex ? '(start,end]' : '[start,end)',
+      boundary: '[start,end)',
       state: 'complete',
       reason: null,
       sampleCount: count,
@@ -302,7 +311,7 @@ const getFrame = (series, interval) => {
       low: row.low,
       close: row.close,
       volume: row.volume,
-      volumeUnit: isIndex ? null : 'BTC',
+      volumeUnit: 'BTC',
     });
   }
   return result;
@@ -327,7 +336,7 @@ const getSnapshot = (series) => ({
 
 export const createStructureHistory = (checkpoint = null) => {
   const histories = new Map();
-  if (checkpoint !== null) {
+  const restore = (checkpoint) => {
     if (
       checkpoint?.version !== version ||
       !Array.isArray(checkpoint.series) ||
@@ -335,10 +344,12 @@ export const createStructureHistory = (checkpoint = null) => {
       checkpoint.series.length > 4
     )
       invalidCheckpoint();
+    const incoming = new Map();
     for (const saved of checkpoint.series) {
       if (
         !saved ||
         !Object.hasOwn(sources, saved.sourceId) ||
+        !matchesObservedPriceSeries(saved, saved.sourceId, 'native-minutes', saved.provenance) ||
         !isProvenance(saved.provenance) ||
         !positiveTime(saved.cutoff) ||
         !Number.isSafeInteger(saved.barCount) ||
@@ -349,7 +360,7 @@ export const createStructureHistory = (checkpoint = null) => {
         invalidCheckpoint();
       const series = newSeries(saved.sourceId, saved.provenance, saved.cutoff);
       const key = series.provenance + ':' + series.sourceId;
-      if (histories.has(key)) invalidCheckpoint();
+      if (incoming.has(key)) invalidCheckpoint();
       let restored = 0;
       marketIntervals.forEach((interval, i) => {
         const rows = saved.frames[i];
@@ -379,7 +390,7 @@ export const createStructureHistory = (checkpoint = null) => {
             vintage < startAt + interval * 1000 ||
             availableAt > saved.cutoff ||
             vintage > saved.cutoff ||
-            (!sameValues(values, missing) && !validPrices(values, saved.sourceId === 'cf-brti'))
+            (!sameValues(values, missing) && !validPrices(values))
           )
             invalidCheckpoint();
           storeBar(frame, startAt, values, availableAt, vintage);
@@ -387,14 +398,30 @@ export const createStructureHistory = (checkpoint = null) => {
         }
       });
       if (restored !== saved.barCount) invalidCheckpoint();
-      histories.set(key, series);
+      incoming.set(key, series);
     }
-  }
+    for (const [key, saved] of incoming) {
+      const live = histories.get(key);
+      if (!live) {
+        histories.set(key, saved);
+        continue;
+      }
+      // Storage can finish after live or HTTP history arrives. A saved row
+      // competes using its recorded receipt vintage, even when loading it late.
+      for (const [interval, frame] of saved.frames) {
+        for (const row of frame.values())
+          storeBar(live.frames.get(interval), row.startAt, row, row.availableAt, row.vintage);
+      }
+    }
+  };
+  if (checkpoint !== null) restore(checkpoint);
   const observe = (snapshot, selection, batches) => {
     const sourceId = selection?.sourceId;
     if (
       !snapshot ||
       !Object.hasOwn(sources, sourceId) ||
+      !matchesObservedPriceSeries(selection, sourceId, 'native-minutes', snapshot.provenance) ||
+      !matchesObservedPriceSeries(snapshot, sourceId, 'native-minutes', snapshot.provenance) ||
       !isProvenance(snapshot.provenance) ||
       selection.construction !== sources[sourceId].construction ||
       !positiveTime(snapshot.decisionAt)
@@ -415,6 +442,7 @@ export const createStructureHistory = (checkpoint = null) => {
     const series = histories.get(provenance + ':' + sourceId);
     return series ? getSnapshot(series) : null;
   };
+  observe.restore = restore;
   observe.checkpoint = () => ({
     version,
     seriesCount: histories.size,

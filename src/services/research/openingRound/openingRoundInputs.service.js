@@ -1,6 +1,6 @@
 export const openingWarmupMs = 20_000;
 export const openingPrefetchMs = 75_000;
-const sources = ['cf-brti', 'coinbase-btc-usd'];
+const source = 'coinbase-btc-usd';
 
 // Keep an earlier source when a newer packet has no observation for that source.
 // At identical availability times the first packet (the committed one in storage) wins.
@@ -17,9 +17,9 @@ const latestBy = (entries, clock, cutoff) =>
 
 export const selectOpeningInputs = (bundles, cutoff) => {
   const entries = bundles.filter(Boolean);
-  const index = latestBy(
+  const tick = latestBy(
     entries,
-    (entry) => entry.marketData?.presentationBenchmark && entry.marketData.benchmarkAvailableAt,
+    (entry) => entry.marketData?.spotTicker && entry.marketData.spotTickerAvailableAt,
     cutoff,
   )?.marketData;
   const spot = latestBy(
@@ -28,22 +28,18 @@ export const selectOpeningInputs = (bundles, cutoff) => {
     cutoff,
   )?.marketData;
   const artifact = latestBy(entries, (entry) => entry.modelAvailableAt, cutoff);
-  const history = {};
-  for (const source of sources) {
-    const item = latestBy(
-      entries,
-      (entry) => entry.marketData?.structureHistory?.[source]?.availableAt,
-      cutoff,
-    );
-    if (item) history[source] = item.marketData.structureHistory[source];
-  }
+  const history = latestBy(
+    entries,
+    (entry) => entry.marketData?.structureHistory?.[source]?.availableAt,
+    cutoff,
+  )?.marketData.structureHistory[source];
   const checkpoint = latestBy(
     entries,
     (entry) => {
       const saved = entry.structureCheckpoint;
       return saved?.version === 'technical-structure-checkpoint-v1' &&
         saved.provenance === 'original-recording' &&
-        sources.includes(saved.sourceId)
+        saved.sourceId === source
         ? saved.decisionAt
         : null;
     },
@@ -51,13 +47,13 @@ export const selectOpeningInputs = (bundles, cutoff) => {
   )?.structureCheckpoint;
   return {
     marketData: {
-      ...(index && {
-        presentationBenchmark: index.presentationBenchmark,
-        chartReferenceBatch: index.chartReferenceBatch ?? null,
-        benchmarkAvailableAt: index.benchmarkAvailableAt,
+      ...(tick && {
+        spotTicker: tick.spotTicker,
+        spotTickerAvailableAt: tick.spotTickerAvailableAt,
+        spotTrades: (tick.spotTrades ?? []).filter((row) => row.availableAt <= cutoff),
       }),
       ...(spot && { candles: spot.candles, candlesAvailableAt: spot.candlesAvailableAt }),
-      structureHistory: history,
+      structureHistory: history ? { [source]: history } : {},
     },
     model: artifact?.model ?? null,
     modelAvailableAt: artifact?.modelAvailableAt ?? null,

@@ -2,10 +2,6 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import PriceChart from '../../PriceChart';
 
-jest.mock('@/services/kalshi/benchmarkHistory/benchmarkHistory.api', () => ({
-  useGetBenchmarkHistoryQuery: () => ({}),
-}));
-
 // Stand in for ECharts' SVG hit testing. The real chart supplies the plotted
 // series and their data; a geometry test separately verifies their SVG output.
 jest.mock('echarts-for-react/lib/core', () => ({
@@ -55,9 +51,9 @@ const zone = {
   detectedAt: now,
   availableAt: now,
   series: {
-    sourceId: 'cf-brti',
-    instrument: 'BRTI',
-    construction: 'index-seconds',
+    sourceId: 'coinbase-btc-usd',
+    instrument: 'BTC-USD',
+    construction: 'native-minutes',
     currency: 'USD',
   },
   geometry: {
@@ -97,6 +93,76 @@ it('explains a hovered marking, pins it on click and closes it from the preview'
   expect(preview()).toBeNull();
   expect(controls.getByText('Inspect a marking…')).toBeVisible();
   expect(screen.queryByRole('region', { name: 'Selected chart marking' })).toBeNull();
+});
+
+it('shows contested-zone evidence on hover and opens the same evidence from the keyboard', async () => {
+  const user = userEvent.setup();
+  const contested = {
+    ...zone,
+    label: 'Contested zone',
+    state: 'contested',
+    explanation: 'Both buyers and sellers rejected this level.',
+    evidence: {
+      classification: 'contested',
+      currentRole: null,
+      confirmationStatus: 'confirmed',
+      strength: { score: 62, independentTouches: 3, components: { reaction: 12, violations: -4 } },
+    },
+  };
+  render(<PriceChart now={now} marketRows={[contested]} />);
+  fireEvent.mouseOver(screen.getByLabelText(contested.label));
+  const preview = screen.getByLabelText('Chart marking preview');
+  for (const text of [
+    contested.label,
+    '$79,970.00 – $80,005.00',
+    'confirmed',
+    '62/100',
+    'Independent touches',
+    '3',
+    'reaction size +12',
+    'violations -4',
+    contested.explanation,
+  ]) {
+    expect(preview).toHaveTextContent(text);
+  }
+  const picker = screen.getByRole('combobox', { name: 'Inspect a chart marking' });
+  await user.type(picker, 'contested');
+  await user.keyboard('{Enter}');
+  await user.click(
+    within(screen.getByRole('region', { name: 'Chart markings' })).getByRole('button', {
+      name: 'Marking details',
+    }),
+  );
+  const details = screen.getByRole('dialog', { name: 'Contested zone' });
+  expect(details).toHaveTextContent('reaction size +12');
+  expect(details).toHaveTextContent('violations -4');
+});
+
+it('shows the confirmed level in focused view and every eligible level in detailed view', async () => {
+  const user = userEvent.setup();
+  const makeSupport = (id, status, score, offset) => ({
+    ...zone,
+    id,
+    label: id,
+    evidence: { classification: 'support', confirmationStatus: status, strength: { score } },
+    geometry: {
+      ...zone.geometry,
+      points: zone.geometry.points.map(({ time, lower, upper }) => ({
+        time,
+        lower: lower + offset,
+        upper: upper + offset,
+      })),
+    },
+  });
+  const older = makeSupport('Confirmed lower support', 'confirmed', 70, -100);
+  const recent = makeSupport('Provisional upper support', 'provisional', 36, 0);
+  render(<PriceChart now={now} marketRows={[recent, older]} />);
+  expect(screen.getByLabelText(older.label)).toBeInTheDocument();
+  expect(screen.queryByLabelText(recent.label)).toBeNull();
+  await user.type(screen.getByRole('combobox', { name: 'Marking detail' }), 'detailed');
+  await user.click(screen.getByRole('option', { name: 'Detailed' }));
+  expect(screen.getByLabelText(older.label)).toBeInTheDocument();
+  expect(screen.getByLabelText(recent.label)).toBeInTheDocument();
 });
 
 it('closes overlay settings before the pinned preview when a touch selection releases focus', async () => {

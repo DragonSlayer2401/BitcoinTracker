@@ -108,8 +108,8 @@ it.each([
     });
     expect(seed(issues[14], side)).toMatchObject({
       id: original.id,
-      currentRole: side,
-      lifecycleState: 'reclaimed',
+      currentRole: role,
+      lifecycleState: 'role_reversed',
     });
     expect(issues[14].observedRange).toMatchObject({
       kind: 'observed',
@@ -260,7 +260,7 @@ it('rejects a checkpoint with foreign-source zones, future receipts or out-of-or
   const session = createStructureZoneSession();
   for (const bar of data) read(session, replay, bar.receivedAt);
   const checkpoint = session.checkpoint();
-  checkpoint.frames[60].states[0].zone.source.sourceId = 'cf-brti';
+  checkpoint.frames[60].states[0].zone.source.sourceId = 'other-source';
   expect(() => createStructureZoneSession(checkpoint)).toThrow(/zone.*checkpoint/i);
   const future = session.checkpoint();
   future.frames[60].fingerprints[0][0] = data.at(-1).receivedAt + 1;

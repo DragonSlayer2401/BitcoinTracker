@@ -10,18 +10,7 @@ export const kalshiApi = createApi({
     getKalshiMarket: builder.query({
       query: (ticker) => ({ url: `markets/${encodeURIComponent(ticker)}`, cache: 'no-store' }),
     }),
-    getKalshiChartBenchmark: builder.query({
-      query: () => ({ url: 'benchmark', params: { chartEvidence: '1' }, cache: 'no-store' }),
-      transformResponse: ({ chartReferenceBatch, ...benchmark }) => ({
-        benchmark,
-        chartReferenceBatch: chartReferenceBatch ?? null,
-      }),
-    }),
   }),
 });
 
-export const {
-  useGetKalshiMarketsQuery,
-  useGetKalshiMarketQuery,
-  useGetKalshiChartBenchmarkQuery,
-} = kalshiApi;
+export const { useGetKalshiMarketsQuery, useGetKalshiMarketQuery } = kalshiApi;

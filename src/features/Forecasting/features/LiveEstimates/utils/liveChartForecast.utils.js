@@ -1,120 +1,80 @@
 // @ts-check
 import { createChartForecastTracker } from '../../TechnicalForecast/utils/chartForecast.utils.js';
-import { createKalshiReferenceNormalizer } from '@/services/kalshi/ingestion/kalshiReference.utils';
-import { isMarketTime } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
-import { projectChartSettlement } from './kalshi/chartSettlement.utils.js';
-import { projectPricePathSettlement } from './kalshi/pricePathSettlement.utils.js';
+import {
+  isMarketTime,
+  matchesMarketIdentity,
+} from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
+import { projectCoinbaseClose, projectCoinbasePaths } from './coinbaseClose.utils.js';
 import { assessPricePaths } from '../../TechnicalForecast/utils/assessPricePaths.utils.js';
 import { isKalshiContract } from '@/features/MarketData/utils/kalshi/contract.utils';
+import { getHorizonForecasts } from '../../TechnicalForecast/utils/chartHorizonReport.utils.js';
 
 /** @typedef {import('../../TechnicalForecast/utils/chartPriceHistory.utils.js').DashboardPriceEvidence} PriceEvidence */
-/** @typedef {{receivedAt:number, serverTime?:string|null, rows: Array<{id?:string,time:number,
- * value:string,amendTime?:number|null,repeatOfPreviousValue?:boolean}>}} ChartReferenceBatch */
-/** @typedef {{presentationBenchmark?:PriceEvidence['benchmark'], benchmarkAvailableAt?:number,
- * candles?:PriceEvidence['candles'], candlesAvailableAt?:number, chartReferenceBatch?:ChartReferenceBatch|null}} LiveChartFeeds */
+/** @typedef {PriceEvidence & {structureHistory?:object}} LiveChartFeeds */
 /** @typedef {ReturnType<typeof createChartForecastTracker>['observe']} ObserveChart */
-/** @typedef {ReturnType<ReturnType<typeof createKalshiReferenceNormalizer>['apply']>['observations'][number]} ReferenceObservation */
-/** @typedef {{issue:ReturnType<ObserveChart>,observations:ReferenceObservation[]}} LiveChartSample */
+/** @typedef {{issue:ReturnType<ObserveChart>,structure:ReturnType<ReturnType<typeof createChartForecastTracker>['getStructure']>}} LiveChartSample */
 /** @typedef {ReturnType<typeof import('@/services/kalshi/kalshi.validation').parseKalshiMarket>} LiveMarket */
 
-const receiptWindow = 90_000;
 const chartLookback = 60 * 60_000;
 
-// Preserve the session's first receipt for unchanged exact values and each revision.
-// Only the recent BRTI observations needed for a closing window are retained locally.
-const createLiveReferenceHistory = () => {
-  let normalizer = createKalshiReferenceNormalizer();
-  /** @type {ReferenceObservation[]} */
-  let observations = [];
-  let lastArrival = 0;
-  let lastReceipt = 0;
-  let pruneAt = 0;
-  /** @param {LiveChartFeeds} feeds @param {number} cutoff */
-  return (feeds, cutoff) => {
-    if (cutoff >= pruneAt) {
-      observations = observations.filter((row) => row.sourceCalculatedAt >= cutoff - receiptWindow);
-      normalizer = createKalshiReferenceNormalizer();
-      normalizer.restore(observations);
-      pruneAt = cutoff + receiptWindow;
-    }
-    const {
-      presentationBenchmark: benchmark,
-      chartReferenceBatch: batch,
-      benchmarkAvailableAt,
-    } = feeds;
-    if (
-      benchmark?.source !== 'CF Benchmarks BRTI' ||
-      benchmark.transport ||
-      !['live', 'stale'].includes(benchmark.status) ||
-      !batch ||
-      !isMarketTime(batch.receivedAt) ||
-      batch.receivedAt !== benchmark.receivedAt ||
-      !isMarketTime(benchmarkAvailableAt) ||
-      batch.receivedAt > benchmarkAvailableAt ||
-      batch.receivedAt < lastReceipt ||
-      benchmarkAvailableAt > cutoff ||
-      benchmarkAvailableAt <= lastArrival ||
-      !Array.isArray(batch.rows)
-    )
-      return observations;
-    lastArrival = benchmarkAvailableAt;
-    lastReceipt = batch.receivedAt;
-    const capture = normalizer.apply({
-      kind: 'benchmark-rest',
-      resourcePath: '/cfbenchmarks/values?id=BRTI&maxResolution=PER_SECOND',
-      receivedAt: batch.receivedAt,
-      rawPayload: JSON.stringify({ data: { serverTime: batch.serverTime, payload: batch.rows } }),
-    });
-    observations = observations.concat(
-      capture.observations.map((row) => ({
-        ...row,
-        provenance: 'original-recording',
-        availableAt: benchmarkAvailableAt,
-      })),
-    );
-    return observations;
-  };
-};
-
 /** Each dashboard or collector session owns its price history and immutable observations.
- * Model selection and the chart cutoff depend only on received prices and model availability. */
-export const createLiveChartSession = ({
-  captureAnnotations = false,
-  captureTrendPrices = false,
-} = {}) => {
+ * Model selection and the chart cutoff depend only on received prices and model availability.
+ * @param {Pick<NonNullable<Parameters<typeof createChartForecastTracker>[0]>, 'lookbackMs'|'extendPriceInput'|'observeStructure'|'captureAnnotations'|'captureTrendPrices'>} [options]
+ */
+export const createLiveChartSession = (options = {}) => {
+  if (!matchesMarketIdentity(options, 'coinbase-btc-usd'))
+    throw new TypeError('Coinbase BTC/USD is required for live chart sessions.');
+  const {
+    lookbackMs = chartLookback,
+    extendPriceInput,
+    captureAnnotations = false,
+    captureTrendPrices = false,
+    observeStructure,
+  } = options;
   const chart = createChartForecastTracker({
-    lookbackMs: chartLookback,
+    lookbackMs,
+    extendPriceInput,
     captureAnnotations,
     captureTrendPrices,
+    observeStructure,
   });
-  const readReference = createLiveReferenceHistory();
   /** @type {LiveChartSample|null} */
   let sample = null;
   /** @param {{now:number|null, marketData:LiveChartFeeds, model?:unknown, modelAvailableAt?:number|null}} input */
   const observe = ({ now, marketData, model, modelAvailableAt }) => {
     if (!isMarketTime(now) || (sample && now < sample.issue.decisionAt)) return null;
     if (sample?.issue.decisionAt === now) return sample;
+    const priceFeeds = matchesMarketIdentity(marketData, 'coinbase-btc-usd') ? marketData : {};
     const issue = chart.observe(
       {
         asOf: now,
-        benchmark: marketData.presentationBenchmark,
-        benchmarkAvailableAt: marketData.benchmarkAvailableAt,
-        candles: marketData.candles,
-        candlesAvailableAt: marketData.candlesAvailableAt,
+        sourceId: 'coinbase-btc-usd',
+        candles: priceFeeds.candles,
+        candlesReceivedAt: priceFeeds.candlesReceivedAt,
+        candlesAvailableAt: priceFeeds.candlesAvailableAt,
       },
       isMarketTime(modelAvailableAt) && modelAvailableAt <= now ? model : null,
+      priceFeeds.structureHistory,
     );
-    sample = { issue, observations: readReference(marketData, now) };
+    sample = {
+      issue,
+      structure: chart.getStructure(),
+    };
     return sample;
   };
   return Object.assign(observe, {
     getObservedPrices: chart.getObservedPrices,
+    getHorizonForecasts: (trade, availableAt) =>
+      getHorizonForecasts(sample?.issue, trade, availableAt),
     getAnnotationEvidence: chart.getAnnotationEvidence,
   });
 };
 
-const getReceivedContract = (cutoff, selected, availableAt, hasError) =>
+export const getReceivedContract = (cutoff, selected, availableAt, hasError) =>
   selected &&
+  (selected.specification?.receivedAt == null ||
+    (isMarketTime(selected.specification.receivedAt) &&
+      selected.specification.receivedAt <= selected.receivedAt)) &&
   !hasError &&
   isMarketTime(availableAt) &&
   availableAt <= cutoff &&
@@ -130,17 +90,12 @@ export const projectLiveChartContract = (sample, selected, availableAt, hasError
   if (!sample) return null;
   const cutoff = sample.issue.decisionAt;
   const contract = getReceivedContract(cutoff, selected, availableAt, hasError);
-  return projectChartSettlement({
-    chartIssue: sample.issue,
-    cutoff,
-    contract,
-    observations: sample.observations,
-  });
+  return projectCoinbaseClose(sample.issue, contract);
 };
 
 /** A price path has no contract inputs. A verified schedule selects one additional
- * duration; the downstream adapter alone receives the target and exact reference slots. */
-export const assessLivePricePaths = (sample, structure, selected, availableAt, hasError) => {
+ * duration. The target is used only in the subsequent close comparison. */
+export const assessMarketPaths = (sample, structure, selected, availableAt, hasError) => {
   const cutoff = sample.issue.decisionAt;
   const market = getReceivedContract(cutoff, selected, availableAt, hasError);
   const specificationReceipt = market?.specification?.receivedAt;
@@ -152,15 +107,14 @@ export const assessLivePricePaths = (sample, structure, selected, availableAt, h
       (isMarketTime(specificationReceipt) && specificationReceipt <= market.receivedAt))
       ? market.expiresAt - cutoff
       : undefined;
-  const assessment = assessPricePaths(sample.issue, structure, remainingMs);
+  return assessPricePaths(sample.issue, structure, remainingMs);
+};
+
+export const assessLivePricePaths = (sample, structure, selected, availableAt, hasError) => {
+  const assessment = assessMarketPaths(sample, structure, selected, availableAt, hasError);
+  const market = getReceivedContract(sample.issue.decisionAt, selected, availableAt, hasError);
   return {
     ...assessment,
-    pathSettlement: projectPricePathSettlement(
-      sample,
-      selected,
-      availableAt,
-      hasError,
-      assessment.pricePaths,
-    ),
+    pathSettlement: projectCoinbasePaths(sample.issue, market, assessment.pricePaths),
   };
 };

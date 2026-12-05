@@ -7,10 +7,10 @@ import { getOpeningRound, openingRoundDurationMs } from '../../utils/roundSchedu
 
 const start = Date.UTC(2026, 11, 2, 16, 0);
 const series = {
-  sourceId: 'cf-brti',
-  instrument: 'BRTI',
+  sourceId: 'coinbase-btc-usd',
+  instrument: 'BTC-USD',
   currency: 'USD',
-  construction: 'index-seconds',
+  construction: 'native-minutes',
 };
 const mark = (kind, time, round) => ({
   kind,
@@ -172,19 +172,26 @@ it('advances the live selection at the next UTC opening and refreshes an archive
 it('lets the user search for a completed quarter hour, pin it across rollover and return to live', async () => {
   const user = userEvent.setup();
   const onChange = jest.fn();
-  const { rerender } = render(<ChartRoundSelector now={start} value={null} onChange={onChange} />);
-  const selector = screen.getByRole('combobox', { name: /chart round/i });
-  const oldest = start - 12 * openingRoundDurationMs;
+  const now = new Date(2026, 11, 2, 16).getTime();
+  const { rerender } = render(<ChartRoundSelector now={now} value={null} onChange={onChange} />);
+  const selector = screen.getByRole('combobox', { name: 'Chart round (local time)' });
+  const oldest = now - 12 * openingRoundDurationMs;
+  const localTime = new Intl.DateTimeFormat(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  const range = localTime.formatRange(oldest, oldest + openingRoundDurationMs);
   await user.click(selector);
   expect(screen.getAllByRole('option')).toHaveLength(13);
-  await user.type(selector, '13:00');
-  const archived = screen.getByRole('option', { name: /13:00/ });
+  await user.type(selector, range);
+  const archived = screen.getByRole('option');
   await user.click(archived);
   expect(onChange).toHaveBeenCalledWith(oldest);
   rerender(
-    <ChartRoundSelector now={start + openingRoundDurationMs} value={oldest} onChange={onChange} />,
+    <ChartRoundSelector now={now + openingRoundDurationMs} value={oldest} onChange={onChange} />,
   );
-  expect(screen.getByText(/13:00.*13:15/)).toBeVisible();
+  expect(screen.getByText((text) => text.endsWith(range.replace(/\s+/g, ' ')))).toBeVisible();
   await user.type(selector, 'live');
   expect(screen.getAllByRole('option')).toHaveLength(1);
   await user.keyboard('{Enter}');

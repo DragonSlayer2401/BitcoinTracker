@@ -1,3 +1,4 @@
+import { after } from 'next/server';
 import {
   advanceWebOpeningRound,
   readScheduledOpening,
@@ -36,7 +37,7 @@ export const POST = async (request) => {
     await assertEmptyRoundHeartbeat(request);
     // A dev server already running when the startup hook was added can adopt it on reload.
     if (process.env.NODE_ENV === 'development') startLocalOpeningRecorder();
-    return researchResponse(await advanceWebOpeningRound());
+    return researchResponse(await advanceWebOpeningRound(after));
   } catch (error) {
     return researchErrorResponse(error);
   }

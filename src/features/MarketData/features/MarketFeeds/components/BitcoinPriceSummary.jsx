@@ -1,9 +1,9 @@
 import Icon from '@/components/Icon';
-import { formatPercent, formatPrice, formatTime } from '@/utils/format.utils';
+import { formatDateTime, formatPercent, formatPrice, formatTime } from '@/utils/format.utils';
 import '../assets/bitcoinPriceSummary.scss';
 
-export default function BitcoinPriceSummary({ benchmarkData, compact = false }) {
-  const { current, isFresh, priceChange, reason } = benchmarkData;
+export default function BitcoinPriceSummary({ price, compact = false }) {
+  const { current, isFresh, priceChange, reason, sourceLabel, readingLabel } = price;
   const hasPriceChange = Number.isFinite(priceChange);
   const isPositive = hasPriceChange && priceChange >= 0;
 
@@ -20,13 +20,9 @@ export default function BitcoinPriceSummary({ benchmarkData, compact = false }) 
         )}
         <div>
           <h2 id="bitcoin-heading" className="section-title mb-1">
-            Kalshi reference index
+            {sourceLabel}
           </h2>
-          <span className={compact ? 'visually-hidden' : 'text-secondary small'}>
-            CF Benchmarks BRTI · via Kalshi
-          </span>
         </div>
-        {!compact && <span className="spot-chip ms-auto">INDEX</span>}
       </div>
       <div
         className={`d-flex align-items-baseline flex-wrap gap-2 ${!isFresh ? 'price-delayed' : ''}`}
@@ -39,16 +35,18 @@ export default function BitcoinPriceSummary({ benchmarkData, compact = false }) 
           </span>
         )}
         <span className="small text-secondary ms-auto">
-          {current
-            ? `Index reading ${formatTime(current.time)}${!isFresh ? ' · delayed' : ''}`
-            : null}
+          {current && (
+            <>
+              {readingLabel}{' '}
+              <time dateTime={new Date(current.time).toISOString()}>
+                {isFresh ? formatTime(current.time) : formatDateTime(current.time)}
+              </time>
+              {!isFresh && ' · last observed'}
+            </>
+          )}
         </span>
       </div>
-      {!current && (
-        <p className="small text-secondary mt-1 mb-0">
-          {reason || 'Waiting for CF Benchmarks BRTI readings…'}
-        </p>
-      )}
+      {!current && <p className="small text-secondary mt-1 mb-0">{reason}</p>}
     </section>
   );
 }

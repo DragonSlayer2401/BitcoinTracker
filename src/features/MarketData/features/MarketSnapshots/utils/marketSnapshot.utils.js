@@ -27,7 +27,7 @@ const lowerBound = (values, at) => {
 };
 
 const slotFor = (row) => {
-  if (['reference', 'candle'].includes(row.kind)) return [row.sourceId, row.kind, row.eventAt];
+  if (row.kind === 'candle') return [row.sourceId, row.kind, row.eventAt];
   if (row.kind === 'trade') return [row.sourceId, row.kind, row.tradeId];
   if (row.kind === 'liquidation' && row.sourceEventId)
     return [row.sourceId, row.kind, row.sourceEventId];
@@ -48,8 +48,6 @@ const decimalIdentity = (value) => {
   );
 };
 const comparableValue = (row) => {
-  if (row.kind === 'reference')
-    return serialize([decimalIdentity(row.price), row.repeatOfPreviousValue]);
   if (row.kind === 'candle')
     return serialize([row.open, row.high, row.low, row.close, row.volume].map(decimalIdentity));
   if (row.kind === 'trade')
@@ -84,7 +82,7 @@ const resolveSlot = (entries, cutoff) => {
     const [{ row, invalidAt }] = entries;
     if (row.availableAt > cutoff) return {};
     if (invalidAt <= cutoff) return { reason: 'conflicting_record_id' };
-    return row.repeatOfPreviousValue ? { reason: 'repeated_index_value' } : { row };
+    return { row };
   }
   const sessions = new Map();
   for (const entry of entries) {
@@ -118,7 +116,6 @@ const resolveSlot = (entries, cutoff) => {
   if (contenders.some((session) => session.conflict || session.value !== contenders[0].value))
     return { reason: 'conflicting_observations' };
   const row = contenders[0].row;
-  if (row.repeatOfPreviousValue) return { reason: 'repeated_index_value' };
   const alternativeReceipts = contenders.slice(1).map((session) => session.row);
   return { row, alternativeReceipts };
 };
@@ -185,9 +182,7 @@ const getSources = (rows, alternativeReceipts, decisionAt, freshnessMs) => {
   const sources = {};
   for (const [sourceId, metadata] of Object.entries(marketSources)) {
     const observations = rows.filter((row) => row.sourceId === sourceId);
-    const candidates = observations.filter((row) =>
-      ['reference', 'trade', 'quote'].includes(row.kind),
-    );
+    const candidates = observations.filter((row) => ['trade', 'quote'].includes(row.kind));
     const gaps = new Map();
     for (const row of observations) {
       if (row.kind === 'gap' && row.reason !== 'missing_source_timestamp')
@@ -327,9 +322,8 @@ export const createMarketReplay = ({
     });
     const observations = rows.filter((row) => row.eventAt >= startAt);
     const sources = getSources(observations, alternativeReceipts, decisionAt, freshnessMs);
-    const reference = sources['cf-brti'];
     const spot = sources['coinbase-btc-usd'];
-    const anchor = reference.available ? reference.latest : spot.available ? spot.latest : null;
+    const anchor = spot.available ? spot.latest : null;
     const tapeReceipts = [];
     for (const [row, receipts] of alternativeReceipts) {
       if (row.kind === 'trade') tapeReceipts.push(...receipts);
@@ -343,10 +337,6 @@ export const createMarketReplay = ({
       if (issue.at > decisionAt) break;
       if (issue.at >= startAt) exclusions[issue.reason] = (exclusions[issue.reason] ?? 0) + 1;
     }
-    const aligned =
-      reference.available &&
-      spot.available &&
-      Math.abs(reference.latest.eventAt - spot.latest.eventAt) <= 1000;
     const receiptOnlyObservations = [];
     for (const entry of index.receiptOnly) {
       if (entry.availableAt > decisionAt) break;
@@ -361,16 +351,6 @@ export const createMarketReplay = ({
       freshnessMs,
       provenance,
       anchor,
-      fallbackReason: anchor?.sourceId === 'coinbase-btc-usd' ? reference.reason : null,
-      basis: {
-        definition: 'coinbase-spot-minus-brti',
-        currency: 'USD',
-        maximumSkewMs: 1000,
-        value: aligned ? Number(spot.latest.price) - Number(reference.latest.price) : null,
-        reason: aligned ? null : 'contemporaneous_pair_unavailable',
-        spotEventAt: spot.latest?.eventAt ?? null,
-        indexEventAt: reference.latest?.eventAt ?? null,
-      },
       sources,
       observations,
       receiptOnlyObservations,

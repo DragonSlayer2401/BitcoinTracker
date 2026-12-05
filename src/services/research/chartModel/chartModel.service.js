@@ -9,7 +9,8 @@ export const getConfiguredChartModel = async () => {
   try {
     const artifact = JSON.parse(await readFile(path, 'utf8'));
     const model = await loadChartModelArtifact(artifact);
-    if (model.provenance === 'original-recording') return { model };
+    if (model.provenance === 'original-recording' && model.sourceId === 'coinbase-btc-usd')
+      return { model };
   } catch {
     // The configured local path and the contents of a rejected file stay on the server.
   }

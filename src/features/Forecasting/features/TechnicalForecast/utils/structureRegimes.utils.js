@@ -1,5 +1,8 @@
 // @ts-check
 import { getBarTrueRange } from './structureZones.utils.js';
+import { eventMatchesZoneRole } from './zonePrediction.utils.js';
+
+export const regimeCandleCount = 7;
 
 // Each leg contains three close-to-close changes. Prices and true ranges use the series currency.
 const measureLeg = (bars) => {
@@ -88,9 +91,9 @@ export const classifyStructureRegime = (bars, swings, zones) => {
     availableAt: latest?.availableAt ?? null,
     close: latest?.close ?? null,
   };
-  if (bars.length < 7) return unavailableRegime(cut, 'insufficient_regime_history');
+  if (bars.length < regimeCandleCount) return unavailableRegime(cut, 'insufficient_regime_history');
 
-  const window = bars.slice(-7);
+  const window = bars.slice(-regimeCandleCount);
   const prior = measureLeg(window.slice(0, 4));
   const recent = measureLeg(window.slice(3));
   const travel = prior.travel + recent.travel;
@@ -143,17 +146,22 @@ export const classifyStructureRegime = (bars, swings, zones) => {
     if (event.kind === 'change-of-character') descriptors.add('possible-reversal');
   }
   for (const event of zones.zoneEvents.filter((item) => item.barEndAt === latest.endAt)) {
-    if (!['breakout', 'breakdown', 'failed-breakout', 'failed-breakdown'].includes(event.type))
+    if (!['acceptance', 'retest', 'failed-breakout', 'failed-breakdown'].includes(event.type))
       continue;
-    const sign = ['breakout', 'failed-breakdown'].includes(event.type) ? 1 : -1;
+    const zone = zones.zones.find((item) => item.id === event.zoneId);
+    if (!eventMatchesZoneRole(event, zone) || zone.confirmationStatus !== 'confirmed') continue;
+    const sign = zone.currentRole === 'support' ? 1 : -1;
     signs.add(sign);
-    addEvent(event.type.startsWith('failed-') ? 'possible-reversal' : event.type, {
-      type: event.type,
-      direction: directionOf(sign),
-      eventId: event.id,
-      zoneId: event.zoneId,
-      observedAt: event.observedAt,
-    });
+    addEvent(
+      event.type.startsWith('failed-') ? 'possible-reversal' : sign > 0 ? 'breakout' : 'breakdown',
+      {
+        type: event.type,
+        direction: directionOf(sign),
+        eventId: event.id,
+        zoneId: event.zoneId,
+        observedAt: event.observedAt,
+      },
+    );
   }
 
   const isConsolidating = Math.abs(efficiency) <= 0.25 && (!travel || directionChanges >= 2);

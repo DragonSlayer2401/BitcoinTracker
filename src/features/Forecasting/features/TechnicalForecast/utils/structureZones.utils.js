@@ -1,84 +1,117 @@
-// @ts-check
-// Quote-currency units. The first bar in a contiguous run has no previous close.
-export const getBarTrueRange = (bar, previousClose) =>
-  Math.max(bar.high, previousClose ?? bar.high) - Math.min(bar.low, previousClose ?? bar.low);
+import { ZONE_DETECTION as rules } from '../zoneDetection.config.js';
+import {
+  fitZoneGeometry,
+  getPivotPoints,
+  getZoneScale,
+  measureZonePivot,
+} from './zoneGeometry.utils.js';
+import { discoverRangeBoundaries } from './zoneBoundaries.utils.js';
+import {
+  classifyStructureZones,
+  registerZoneEvidence,
+  updateZoneEvidence,
+  zoneEvidenceLimit,
+} from './zoneEvidence.utils.js';
+export { getBarTrueRange, getZoneScale } from './zoneGeometry.utils.js';
 
-const atrWindowBars = 14;
-const minimumAtrBars = 3;
-const zoneHalfWidthInAtr = 0.25;
+export const activeZoneLimit = 64;
 
-export const getZoneScale = (bars, index) => {
-  const firstIndex = Math.max(0, index - atrWindowBars + 1);
-  const count = index - firstIndex + 1;
-  if (count < minimumAtrBars) return null;
-  let atr = 0;
-  for (let i = firstIndex; i <= index; i += 1)
-    atr += (getBarTrueRange(bars[i], bars[i - 1]?.close) - atr) / (i - firstIndex + 1);
-  return atr > 0 ? { atr, atrBarCount: count, atrWindowStartAt: bars[firstIndex].startAt } : null;
+export const expireZoneStates = (states, at, onRetire) =>
+  states.filter((state) => {
+    if (at < state.zone.expiresAt) return true;
+    onRetire?.(state, 'no_recent_interaction');
+    return false;
+  });
+
+export const limitZoneStates = (states, onRetire) => {
+  while (states.length > activeZoneLimit) {
+    const oldest = states.reduce((a, b) =>
+      a.zone.lastEvidenceAt <= b.zone.lastEvidenceAt ? a : b,
+    );
+    onRetire?.(oldest, 'zone_capacity');
+    states.splice(states.indexOf(oldest), 1);
+  }
 };
 
 export const registerZonePivot = (states, pivot, scale, bar, index) => {
-  const side = pivot.kind === 'high' ? 'resistance' : 'support';
-  // The band uses the trailing scale and the active cluster history as well as
-  // the five pivot bars. All three inputs must be available in this vintage.
-  const observedAt = Math.max(pivot.confirmedAt, bar.availableAt);
-  // A clustered pivot reinforces the closest active band. Ties go to the oldest seed.
-  let closest = null;
-  for (const candidate of states) {
-    const { zone } = candidate;
-    if (
-      zone.side === side &&
-      zone.status === 'active' &&
-      pivot.price >= zone.lower &&
-      pivot.price <= zone.upper &&
-      (!closest ||
-        Math.abs(zone.center - pivot.price) < Math.abs(closest.zone.center - pivot.price))
-    )
-      closest = candidate;
-  }
-  if (closest) {
-    closest.zone.pivotIds.push(pivot.id);
-    closest.zone.lastReinforcedAt = observedAt;
-    return closest;
-  }
   if (!scale) return;
-  const halfWidth = zoneHalfWidthInAtr * scale.atr;
-  const lower = pivot.price - halfWidth;
-  const upper = pivot.price + halfWidth;
-  if (lower >= upper || !Number.isFinite(upper)) return;
-  states.push({
+  const side = pivot.kind === 'high' ? 'resistance' : 'support';
+  const observedAt = Math.max(pivot.confirmedAt, bar.availableAt);
+  const points = getPivotPoints(pivot);
+  const geometry = fitZoneGeometry(points, scale);
+  if (!geometry) return;
+  const nearby = states
+    .filter(({ zone }) => zone.currentRole === side && zone.status === 'active')
+    .sort(
+      (a, b) =>
+        Math.abs(a.zone.center - geometry.center) - Math.abs(b.zone.center - geometry.center),
+    );
+  for (const state of nearby) {
+    const zone = state.zone;
+    if (zone.pivotIds.includes(pivot.id)) return;
+    if (Math.abs(zone.center - geometry.center) > Math.min(zone.maximumWidth, scale.maximumWidth))
+      continue;
+    const seen = new Set(zone.pivotPoints.map((point) => point.time));
+    const fresh = points.filter((point) => !seen.has(point.time));
+    if (!fresh.length) return;
+    const combined = [
+      zone.pivotPoints[0],
+      ...[...zone.pivotPoints.slice(1), ...fresh].slice(1 - zoneEvidenceLimit),
+    ];
+    const fit = fitZoneGeometry(combined, {
+      ...zone,
+      maximumWidth: Math.min(zone.maximumWidth, scale.maximumWidth),
+    });
+    if (!fit) continue;
+    if (fit.lower !== zone.lower || fit.upper !== zone.upper) {
+      state.stateKnownAt = observedAt;
+      zone.geometryKnownAt = observedAt;
+    }
+    Object.assign(zone, fit);
+    zone.pivotPoints = combined;
+    zone.pivotIds.push(pivot.id);
+    zone.lastReinforcedAt = observedAt;
+    return state;
+  }
+  const state = {
     zone: {
-      id: `zone:${pivot.id}`,
+      id: 'zone:' + pivot.id,
       side,
-      center: pivot.price,
-      lower,
-      upper,
+      currentRole: side,
+      ...geometry,
       ...scale,
       atrWindowEndAt: bar.endAt,
       pivotIds: [pivot.id],
+      pivotPoints: points,
       firstObservableAt: observedAt,
+      geometryKnownAt: observedAt,
+      roleKnownAt: observedAt,
       lastReinforcedAt: null,
       status: 'active',
+      lifecycleState: 'active',
       touchCount: 0,
       rejectionCount: 0,
       retestCount: 0,
       breakCount: 0,
+      reversalCount: 0,
+      unrespectedBreaks: 0,
       ageBars: 0,
     },
     firstBarIndex: index,
     stateKnownAt: observedAt,
     touching: false,
     rejected: false,
-    retested: false,
     breakId: null,
-  });
-  return states.at(-1);
+    brokenRole: null,
+  };
+  states.push(state);
+  return state;
 };
 
-const getZoneContact = (zone, bar, previousClose) => {
+const getZoneContact = (zone, role, bar, previousClose) => {
   // Positive distances point beyond resistance or below support. All distances use
   // the frozen scale so a large breakout bar cannot move its own threshold.
-  const resistance = zone.side === 'resistance';
+  const resistance = role === 'resistance';
   const sign = resistance ? 1 : -1;
   const edge = resistance ? zone.upper : zone.lower;
   const distance = (price) => sign * (price - edge);
@@ -102,17 +135,40 @@ const observeZone = (state, bar, index, previousClose, zoneEvents, contacts) => 
   zone.ageBars = index - state.firstBarIndex;
   // A batch received together cannot establish a level/break first and subsequently
   // interact with it at the same receipt. A candle's range needs the level by its open.
-  if (state.stateKnownAt >= bar.availableAt || state.stateKnownAt > bar.endAt) return;
+  if (zone.status === 'invalidated') return;
+  if (state.stateKnownAt >= bar.availableAt || state.stateKnownAt > bar.endAt) {
+    // A historical page discloses many completed bars at once. They cannot emit
+    // live interactions, but sustained later closes can disprove the old level.
+    if (zone.currentRole && index > state.firstBarIndex) {
+      const beyond =
+        zone.currentRole === 'resistance' ? bar.close - zone.upper : zone.lower - bar.close;
+      state.unobservedCloses =
+        beyond >= rules.acceptanceAtr * zone.atr ? (state.unobservedCloses ?? 0) + 1 : 0;
+      if (state.unobservedCloses >= 2) {
+        zone.status = 'invalidated';
+        zone.currentRole = null;
+        zone.lifecycleState = 'invalidated';
+        zone.roleKnownAt = bar.availableAt;
+        zone.invalidationReason =
+          'Later closes in the same historical receipt had already accepted prices beyond this level.';
+      }
+    }
+    return;
+  }
+  state.unobservedCloses = 0;
+  const role = zone.currentRole ?? state.brokenRole;
   const rangeEligible = state.stateKnownAt <= bar.startAt;
-  const contact = getZoneContact(zone, bar, previousClose);
-  const emit = (type, extra = {}) => {
+  const contact = getZoneContact(zone, role, bar, previousClose);
+  const emit = (type, extra = {}, eventRole = role) => {
+    const measured =
+      eventRole === role ? contact : getZoneContact(zone, eventRole, bar, previousClose);
     const scaled = (value) => {
       const ratio = value / zone.atr;
       return Number.isFinite(ratio) ? ratio : null;
     };
-    const closeDistanceAtr = scaled(contact.closeDistance);
-    const wickPenetrationAtr = rangeEligible ? scaled(contact.wickPenetration) : null;
-    const retestDepthAtr = type === 'retest' ? scaled(contact.retestDepth) : null;
+    const closeDistanceAtr = scaled(measured.closeDistance);
+    const wickPenetrationAtr = rangeEligible ? scaled(measured.wickPenetration) : null;
+    const retestDepthAtr = type === 'retest' ? scaled(measured.retestDepth) : null;
     const scaleOverflow =
       closeDistanceAtr === null ||
       (rangeEligible && wickPenetrationAtr === null) ||
@@ -122,7 +178,7 @@ const observeZone = (state, bar, index, previousClose, zoneEvents, contacts) => 
       type,
       zoneId: zone.id,
       seedPivotId: zone.pivotIds[0],
-      side: zone.side,
+      side: eventRole,
       lower: zone.lower,
       upper: zone.upper,
       atr: zone.atr,
@@ -150,42 +206,83 @@ const observeZone = (state, bar, index, previousClose, zoneEvents, contacts) => 
   } else {
     state.touching = false;
     state.rejected = false;
-    state.retested = false;
   }
 
-  const resistance = zone.side === 'resistance';
+  const resistance = role === 'resistance';
   if (zone.status === 'broken') {
     if (contact.closeDistance <= 0) {
       emit(resistance ? 'failed-breakout' : 'failed-breakdown', { breakId: state.breakId });
       zone.status = 'active';
-      state.stateKnownAt = bar.availableAt;
-      state.breakId = null;
-      state.rejected = false;
-      state.retested = false;
-    } else if (rangeEligible && contact.overlaps && contact.openDistance > 0 && !state.retested) {
-      zone.retestCount += 1;
-      emit('retest', { breakId: state.breakId });
-      state.retested = true;
-    }
+      zone.currentRole = role;
+      zone.lifecycleState = 'reclaimed';
+    } else if (contact.closeDistance >= rules.acceptanceAtr * zone.atr) {
+      const retest =
+        rangeEligible &&
+        contact.overlaps &&
+        contact.openDistance > 0 &&
+        contact.retestDepth <= zone.upper - zone.lower + rules.acceptanceAtr * zone.atr;
+      const type = retest ? 'retest' : 'acceptance';
+      emit(type, { breakId: state.breakId });
+      state.pendingRetestId = retest ? null : state.breakId;
+      zone.status = 'active';
+      zone.currentRole = resistance ? 'support' : 'resistance';
+      zone.lifecycleState = 'role_reversed';
+      zone.reversalCount++;
+      if (retest) zone.retestCount++;
+      state.touching = false;
+    } else return;
+    state.stateKnownAt = bar.availableAt;
+    zone.roleKnownAt = bar.availableAt;
+    state.breakId = null;
+    state.brokenRole = null;
+    state.rejected = false;
     return;
   }
 
   if (contact.priorDistance <= 0 && contact.closeDistance > 0) {
     state.breakId = emit(resistance ? 'breakout' : 'breakdown');
+    state.pendingRetestId = null;
     state.stateKnownAt = bar.availableAt;
-    state.retested = false;
+    zone.roleKnownAt = bar.availableAt;
+    state.brokenRole = role;
     zone.status = 'broken';
-    zone.breakCount += 1;
+    zone.lifecycleState = 'broken';
+    zone.currentRole = null;
+    zone.breakCount++;
+    zone.unrespectedBreaks++;
+    if (zone.unrespectedBreaks >= rules.maximumUnrespectedBreaks) {
+      zone.status = 'invalidated';
+      zone.lifecycleState = 'invalidated';
+      emit('invalidation', { breakId: state.breakId });
+    }
     return;
   }
   if (!rangeEligible || !contact.overlaps || contact.priorDistance > 0 || contact.openDistance > 0)
     return;
   if (contact.wickPenetration > 0 && contact.closeDistance < 0) emit('candidate-liquidity-sweep');
-  if (contact.closesBeyondNearEdge && !state.rejected) {
+  const reaction = resistance ? zone.lower - bar.close : bar.close - zone.upper;
+  if (
+    contact.closesBeyondNearEdge &&
+    reaction >= rules.minimumRejectionAtr * zone.atr &&
+    !state.rejected
+  ) {
     zone.rejectionCount += 1;
+    zone.unrespectedBreaks = 0;
     state.rejected = true;
     emit('rejection');
     if (zone.rejectionCount >= 2) emit('repeated-rejection');
+    if (state.pendingRetestId) {
+      const previousRole = resistance ? 'support' : 'resistance';
+      const retest = getZoneContact(zone, previousRole, bar, previousClose);
+      if (
+        retest.openDistance > 0 &&
+        retest.retestDepth <= zone.upper - zone.lower + rules.acceptanceAtr * zone.atr
+      ) {
+        emit('retest', { breakId: state.pendingRetestId }, previousRole);
+        zone.retestCount++;
+        state.pendingRetestId = null;
+      }
+    }
   }
 };
 
@@ -229,16 +326,60 @@ export const advanceStructureZoneBar = (
   for (const state of states)
     observeZone(state, bar, position, previousClose, zoneEvents, contacts);
   recordUnknownOrder(contacts, bar);
-  if (!confirmations?.length) return;
   const scale = getZoneScale(bars, index);
-  for (const pivot of confirmations) {
-    const state = registerZonePivot(states, pivot, scale, bar, position);
-    if (state && onPivot) onPivot(state, pivot, bar);
+  // A volatile seed can outlive that regime. Once the completed trailing range
+  // rules out its old width, fit the actual pivots again or retire the whole fit.
+  if (scale?.maximumWidth > 0) {
+    for (const state of states) {
+      const zone = state.zone;
+      if (
+        zone.status === 'invalidated' ||
+        zone.upper - zone.lower <= scale.maximumWidth * (1 + 1e-10)
+      )
+        continue;
+      const fit = fitZoneGeometry(zone.pivotPoints, scale);
+      state.stateKnownAt = bar.availableAt;
+      if (fit) Object.assign(zone, fit, { geometryKnownAt: bar.availableAt });
+      else {
+        zone.currentRole = null;
+        zone.status = 'invalidated';
+        zone.lifecycleState = 'invalidated';
+        zone.roleKnownAt = bar.availableAt;
+        zone.invalidationReason =
+          'The pivot spread exceeded the current local volatility and trading range limits.';
+      }
+    }
+  }
+  for (const pivot of confirmations ?? []) {
+    const measured = measureZonePivot(pivot, bars, index, scale);
+    if (!measured) continue;
+    const state = registerZonePivot(states, measured, scale, bar, position);
+    if (state && onPivot) onPivot(state, measured, bar);
   }
 };
 
 /** Analyze one complete, chronological and contiguous run of market bars. */
 export const analyzeStructureZones = (bars, pivots) => {
+  const {
+    sourceId,
+    provenance,
+    instrument,
+    currency,
+    construction,
+    recordingId,
+    connectionId,
+    intervalSeconds,
+  } = bars[0] ?? {};
+  const source = {
+    sourceId,
+    provenance,
+    instrument,
+    currency,
+    construction,
+    recordingId,
+    connectionId,
+    intervalSeconds,
+  };
   const confirmedByBar = new Map();
   for (const pivot of pivots) {
     if (pivot.status !== 'confirmed') continue;
@@ -246,10 +387,28 @@ export const analyzeStructureZones = (bars, pivots) => {
       confirmedByBar.set(pivot.confirmedBarIndex, []);
     confirmedByBar.get(pivot.confirmedBarIndex).push(pivot);
   }
-  const states = [];
+  let states = [];
   const zoneEvents = [];
   for (let index = 0; index < bars.length; index += 1) {
-    advanceStructureZoneBar(states, bars, index, confirmedByBar.get(index), zoneEvents);
+    const bar = bars[index];
+    states = expireZoneStates(states, bar.startAt);
+    const pivotsAtBar = confirmedByBar.get(index) ?? [];
+    const boundaries = discoverRangeBoundaries(bars, index, states, pivotsAtBar);
+    const events = [];
+    advanceStructureZoneBar(
+      states,
+      bars,
+      index,
+      [...pivotsAtBar, ...boundaries],
+      events,
+      index,
+      bars[index - 1]?.close,
+      (state, pivot) =>
+        registerZoneEvidence(state, pivot, bar, bar.availableAt, source, null, null, true),
+    );
+    updateZoneEvidence(states, events, bars, index, bar.availableAt);
+    limitZoneStates(states);
+    zoneEvents.push(...events);
   }
-  return { zones: states.map(({ zone }) => zone), zoneEvents };
+  return { zones: classifyStructureZones(states, bars.at(-1)?.endAt), zoneEvents };
 };

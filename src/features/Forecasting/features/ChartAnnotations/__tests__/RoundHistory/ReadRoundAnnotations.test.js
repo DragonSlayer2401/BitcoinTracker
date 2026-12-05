@@ -4,12 +4,10 @@ import * as research from '@/services/research/research.repository';
 import { GET } from '@/app/api/research/round-annotations/route';
 import { createWebRoundMonitoring } from '@/services/research/roundMonitoring/roundMonitoring.service';
 import { createRoundMonitor } from '@/services/research/roundMonitoring/roundMonitor.service';
+import { getOpeningRound } from '../../../RoundForecast/utils/roundOpening.utils';
+import { createNextRoundTechnical } from '../../../RoundForecast/utils/nextRoundTrend.utils';
 import {
-  createOpeningTechnical,
-  getOpeningRound,
-} from '../../../RoundForecast/utils/roundOpening.utils';
-import {
-  indexFeeds,
+  coinbaseFeeds,
   marketAt,
   marketStart,
   observe,
@@ -45,14 +43,15 @@ afterEach(() => {
 });
 
 it('reads a late opening, successive assessments and settlement from their own vintages and preserves stable IDs on every page', async () => {
-  const { sample, structure } = observe(indexFeeds(time), time);
-  const market = marketAt(time, 49_900);
+  time = marketStart - 60_000;
+  const { sample, structure, observedPrices } = observe(coinbaseFeeds(time), time);
   await store.observeOpeningRound({
     round,
     observedAt: time,
-    technical: createOpeningTechnical(round, sample, structure),
+    technical: createNextRoundTechnical(round, sample, structure, observedPrices),
   });
-  time += 10_000;
+  time = marketStart + 10_000;
+  const market = marketAt(time, 49_900);
   const opening = await store.observeOpeningRound({
     round,
     observedAt: time,
@@ -61,13 +60,14 @@ it('reads a late opening, successive assessments and settlement from their own v
   });
   const worker = createWebRoundMonitoring({
     repository: store,
+    recoveryArchive: null,
     now: () => time,
     loadBook: null,
     loadMarket: null,
     loadFeeds: () => ({
       markets: [market],
       marketAvailableAt: time,
-      evidence: { marketData: indexFeeds(time) },
+      evidence: { marketData: coinbaseFeeds(time) },
     }),
   });
   await worker(() => {});
@@ -88,7 +88,8 @@ it('reads a late opening, successive assessments and settlement from their own v
   );
   const early = await (await query('&asOf=' + marketStart)).json();
   expect(early.annotations.map((row) => row.kind)).toContain('opening-thesis');
-  expect(early.annotations.map((row) => row.kind)).not.toContain('round-opening');
+  expect(early.annotations.map((row) => row.kind)).toContain('round-opening');
+  expect(early.annotations.map((row) => row.kind)).not.toContain('contract-target');
   const active = await (await query('&asOf=' + preclose)).json();
   const decision = active.annotations.find((row) => row.kind === 'round-opening');
   expect(decision).toMatchObject({

@@ -1,6 +1,7 @@
 import { isMarketTime } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 import { isVerifiedKalshiOutcome } from '@/features/MarketData/utils/kalshi/contract.utils';
-import { getRoundPositionContract } from '../../RoundForecast/utils/roundPosition.utils';
+import { getOpeningRoundContract } from '../../RoundForecast/utils/roundOpeningContract.utils';
+import { getRoundCallStatus } from '../../RoundForecast/utils/roundCallStatus.utils';
 import { getOpeningRound } from '../../RoundForecast/utils/roundSchedule.utils';
 import {
   isOpeningTechnicalKnown,
@@ -12,11 +13,10 @@ import { getForecastAnnotations } from './forecastAnnotations.utils';
 const by = (time, cutoff) => isMarketTime(time) && time <= cutoff;
 const words = (reason) => reason.replaceAll('_', ' ').replaceAll('-', ' ');
 
-// A position event carries a contract time. An underlying price observation can
-// have a different clock, and a contract fill is denominated in dollars per contract.
+// Round events have a timestamp even when the underlying price was unobserved.
 const event = (kind, entityId, time, availableAt, label, explanation, state, evidence, links) => ({
   entityId,
-  groupId: links.positionId ?? links.roundKey,
+  groupId: links.roundKey,
   kind,
   detectedAt: time,
   availableAt,
@@ -118,7 +118,8 @@ const getOpeningMarkers = (opening, contract, asOf) => {
       decisionLinks,
     ),
   );
-  if (contract && technical.series.sourceId === 'cf-brti') {
+  const spotOpening = technical.series.sourceId === 'coinbase-btc-usd';
+  if (contract && spotOpening) {
     const referenceTime = preRound ? decision.reference.recordedAt : decision.issuedAt;
     rows.push({
       entityId: round.key,
@@ -130,9 +131,9 @@ const getOpeningMarkers = (opening, contract, asOf) => {
       availableAt: referenceTime,
       state: 'issued',
       relevance: 'context',
-      label: 'BRTI contract target',
+      label: 'Kalshi target',
       explanation:
-        'This contract compares the official closing index average with its recorded target.',
+        'Kalshi published this target for the round. Coinbase prices show how the spot market traded relative to it.',
       geometry: { type: 'point', points: [{ time: referenceTime, price: contract.target }] },
       evidence: {
         comparison: contract.comparison,
@@ -159,22 +160,27 @@ const belongsToOpening = (row, opening, asOf) => {
     by(row.issuedAt, asOf) &&
     by(row.observedAt, row.issuedAt) &&
     row.observedAt >= technicalIssuedAt &&
-    thesis?.schemaVersion === 'round-thesis-v1' &&
-    thesis.roundKey === round.key &&
-    thesis.technicalDecisionAt === technical.decisionAt &&
-    thesis.openingDecisionAt === decisionAt &&
-    thesis.observedAt === row.observedAt &&
-    thesis.sourceId === technical.series.sourceId
+    (thesis === null ||
+      (thesis?.schemaVersion === 'round-thesis-v1' &&
+        thesis.roundKey === round.key &&
+        thesis.technicalDecisionAt === technical.decisionAt &&
+        thesis.openingDecisionAt === decisionAt &&
+        thesis.observedAt === row.observedAt &&
+        thesis.sourceId === technical.series.sourceId))
   );
 };
 
 const getRiskMarker = (assessment) => {
   const { round, thesis, observedAt, issuedAt } = assessment;
+  const usesSettlementRisk = Object.hasOwn(thesis, 'settlementRisk');
+  const status = usesSettlementRisk ? getRoundCallStatus(thesis) : thesis.status;
+  const previousStatus = usesSettlementRisk ? thesis.previousCallStatus : thesis.previousStatus;
+  const reason = usesSettlementRisk ? thesis.settlementRisk?.reason : thesis.reason;
   if (
     observedAt >= round.expiresAt ||
-    !thesis.status ||
-    typeof thesis.reason !== 'string' ||
-    thesis.status === thesis.previousStatus
+    !status ||
+    (!usesSettlementRisk && typeof reason !== 'string') ||
+    status === previousStatus
   )
     return null;
   return event(
@@ -182,17 +188,26 @@ const getRiskMarker = (assessment) => {
     assessment.id,
     issuedAt,
     issuedAt,
-    'Thesis · ' + words(thesis.status),
-    'The recorded thesis assessment reports ' + words(thesis.reason) + '.',
-    thesis.status,
+    (usesSettlementRisk ? 'Locked call · ' : 'Thesis · ') + words(status),
+    usesSettlementRisk
+      ? 'The recorded Coinbase close assessment was ' + words(status) + '.'
+      : 'The recorded thesis assessment reports ' + words(reason) + '.',
+    status,
     {
-      previousStatus: thesis.previousStatus,
+      previousStatus,
       side: thesis.side,
-      reason: thesis.reason,
+      reason: reason ?? null,
       strongFailure: thesis.strongFailure,
       observedAt,
-      anchorAt: thesis.evidence?.anchorAt ?? null,
-      observedPrice: thesis.evidence?.price ?? null,
+      anchorAt:
+        (usesSettlementRisk ? thesis.settlementRisk?.anchorAt : thesis.evidence?.anchorAt) ?? null,
+      observedPrice:
+        (usesSettlementRisk ? thesis.settlementRisk?.currentPrice : thesis.evidence?.price) ?? null,
+      ...(usesSettlementRisk && {
+        adverseProbability: thesis.settlementRisk?.adverseProbability ?? null,
+        adverseProbabilityLowerBound: thesis.settlementRisk?.adverseProbabilityLowerBound ?? null,
+        structuralStatus: thesis.status,
+      }),
       recovery: thesis.recovery?.status ?? null,
     },
     {
@@ -203,129 +218,10 @@ const getRiskMarker = (assessment) => {
   );
 };
 
-const getSaleMarker = (position, assessment) => {
-  const { thesis, issuedAt, round } = assessment;
-  const { economics } = position;
-  if (
-    !['UP', 'DOWN'].includes(position.side) ||
-    position.side !== thesis.side ||
-    position.action !== 'SELL ' + position.side ||
-    !thesis.strongFailure ||
-    typeof thesis.reason !== 'string' ||
-    !position.recommendationId ||
-    issuedAt >= round.expiresAt ||
-    !isMarketTime(economics?.validUntil) ||
-    issuedAt >= economics.validUntil ||
-    ![economics.netExitProceeds, economics.holdValue, economics.requiredAdvantage].every(
-      Number.isFinite,
-    )
-  )
-    return null;
-  return event(
-    'exit-recommendation',
-    position.recommendationId,
-    issuedAt,
-    issuedAt,
-    position.action +
-      ' · ' +
-      (position.basis === 'simulated' ? 'simulated holding' : 'hypothetical'),
-    'The recorded structural reason was ' +
-      words(thesis.reason) +
-      '. The quoted proceeds cleared the holding value and required margin at issuance.',
-    'recommended',
-    {
-      side: position.side,
-      basis: position.basis,
-      quantity: position.quantity,
-      structuralReason: thesis.reason,
-      economicReason: position.reason,
-      economics,
-      quoteValidUntil: economics.validUntil,
-    },
-    {
-      roundKey: round.key,
-      assessmentId: assessment.id,
-      recommendationId: position.recommendationId,
-      positionId: position.positionId,
-    },
-  );
-};
-
-const getLedgerMarkers = (position, round, observedAt, contract) => {
-  if (
-    position.basis !== 'simulated' ||
-    !['paper', 'advisor'].includes(position.account) ||
-    !['held', 'exited', 'settled'].includes(position.holdingStatus) ||
-    !position.positionId ||
-    !['UP', 'DOWN'].includes(position.side) ||
-    position.evidenceStatus !== 'available'
-  )
-    return [];
-  const links = { roundKey: round.key, positionId: position.positionId, account: position.account };
-  const rows = [];
-  const add = (kind, id, at, label, explanation, state, extra) => {
-    if (typeof id !== 'string' || !id || !by(at, observedAt) || at < round.startsAt) return;
-    rows.push(
-      event(
-        kind,
-        JSON.stringify([round.key, position.account, id]),
-        at,
-        at,
-        label,
-        explanation,
-        state,
-        { side: position.side, basis: position.basis, ...extra },
-        { ...links, eventId: id },
-      ),
-    );
-  };
-  add(
-    'entry-fill',
-    position.fillId,
-    position.fillAt,
-    'Simulated entry · ' + position.side,
-    'The simulated account recorded an entry fill at this time.',
-    'filled',
-    { quantity: position.entryQuantity },
-  );
-  add(
-    'exit-fill',
-    position.exitFillId,
-    position.exitFillAt,
-    'Simulated sale · ' + position.side,
-    'The simulated account recorded an executed sale at this time.',
-    'filled',
-    {},
-  );
-  if (contract && isVerifiedKalshiOutcome(position.officialOutcome, contract, position.settledAt)) {
-    add(
-      'position-settlement',
-      position.settlementId,
-      position.settledAt,
-      'Simulated position settled',
-      'The simulated account posted settlement for this holding.',
-      'settled',
-      { result: position.officialOutcome.result },
-    );
-  }
-  return rows;
-};
-
 const assessmentMarkers = (assessment, contract) => {
   const rows = [];
-  const risk = getRiskMarker(assessment);
+  const risk = assessment.thesis && getRiskMarker(assessment);
   if (risk) rows.push(risk);
-  for (const position of assessment.positions ?? []) {
-    if (
-      position?.schemaVersion !== 'round-position-v1' ||
-      position.observedAt !== assessment.observedAt ||
-      !['simulated', 'hypothetical'].includes(position.basis)
-    )
-      continue;
-    const sale = getSaleMarker(position, assessment);
-    if (sale) rows.push(sale);
-    rows.push(...getLedgerMarkers(position, assessment.round, assessment.observedAt, contract));
-  }
   const outcome = assessment.outcome;
   if (contract && isVerifiedKalshiOutcome(outcome, contract, assessment.observedAt)) {
     const side = outcome.result === 'yes' ? 'UP' : 'DOWN';
@@ -351,7 +247,7 @@ const assessmentMarkers = (assessment, contract) => {
   return rows;
 };
 
-/** Each page can include the preceding assessment to suppress repeated ledger facts at its boundary. */
+/** Each page can include the preceding assessment to suppress repeated events at its boundary. */
 export const getRoundAnnotations = ({
   opening,
   assessments = [],
@@ -383,7 +279,7 @@ export const getRoundAnnotations = ({
   const contract =
     opening.decision?.issuedAt >= opening.technicalIssuedAt &&
     ['UP', 'DOWN', 'PASS'].includes(opening.decision?.side)
-      ? getRoundPositionContract(opening, asOf)
+      ? getOpeningRoundContract(opening, asOf)
       : null;
   const rows = [...openingForecasts(opening, asOf), ...getOpeningMarkers(opening, contract, asOf)];
   const key = (item) => JSON.stringify([item.kind, item.entityId]);

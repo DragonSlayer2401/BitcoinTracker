@@ -5,8 +5,7 @@
  *
  * @typedef {string} IntegerUnits
  * @typedef {'YES'|'NO'} OutcomeSide
- * @typedef {'BUY'|'HOLD'|'SELL'} DecisionAction
- * @typedef {{id: 'kalshi'|'cf-brti'|'coinbase-btc-usd'|'bybit-btcusdt'|'forecast-model'|'paper-simulator'|'kalshi-demo'|'synthetic-fixture', kind: 'official'|'proxy'|'model'|'paper'|'demo'|'synthetic'}} DomainSource
+ * @typedef {{id: 'kalshi'|'coinbase-btc-usd'|'bybit-btcusdt'|'forecast-model'|'synthetic-fixture', kind: 'official'|'proxy'|'model'|'synthetic'}} DomainSource
  * @typedef {{start: IntegerUnits, end: IntegerUnits, step: IntegerUnits}} PriceRange
  * @typedef {{id: string, kind: 'official'|'synthetic', url: string, retrievedAt?: number, retrievedOn?: string, retrievalTimeZone?: string, documentVersion: string|null}} RuleSource
  * @typedef {{minimum: IntegerUnits, step: IntegerUnits, maximum?: IntegerUnits|null, source: RuleSource}} QuantityRules
@@ -21,7 +20,7 @@
  * @property {'unix-ms'} timestampUnit
  * @property {4} priceScale USD per contract, in ten-thousandths.
  * @property {2} quantityScale Hundredths of a contract; representational precision is not permission to trade every increment.
- * @property {6} moneyScale USD microdollars for costs, fees, cash and PnL.
+ * @property {6} moneyScale USD microdollars.
  * @property {{value:string, scale:2}|null} target Exact reference-index decimal; never a trading price.
  * @property {{id:'cf-brti',kind:'official',index:'BRTI',agency:'CF Benchmarks',unit:'USD/BTC'}} referenceSource
  * @property {ReferenceWindow|null} referenceWindow
@@ -63,11 +62,6 @@
  * @typedef {DomainRecord & {kind:'observation',version:'timestamped-observation-v1',status:'observed'|'locally-missing'|'source-agency-outage',value:string|null,unit:'USD/BTC'|'USDT/BTC'|'USD/contract'|'contracts',sourceEvidence?:{url:string,retrievedAt:number}}} TimestampedObservation
  * @typedef {DomainRecord & {kind:'forecast',version:'outcome-forecast-v1',modelVersion:string,probabilityYesUnits:IntegerUnits,probabilityScale:6,inputObservedThroughAt:number,validUntil:number}} Forecast
  * @typedef {DomainRecord & {kind:'quote',version:'market-quote-v1',side:OutcomeSide,bookSide:'bid'|'ask',priceUnits:IntegerUnits,quantityUnits:IntegerUnits,validUntil:number}} Quote One timestamped order-book level, not a promised fill.
- * @typedef {DomainRecord & {kind:'order',version:'trading-order-v1',mode:'paper'|'demo',side:OutcomeSide,action:'BUY'|'SELL',quantityUnits:IntegerUnits,limitPriceUnits:IntegerUnits,filledQuantityUnits:IntegerUnits,status:'pending'|'partially-filled'|'filled'|'canceled'|'rejected'}} Order
- * @typedef {DomainRecord & {kind:'fill',version:'trading-fill-v1',mode:'paper'|'demo',orderId:string,side:OutcomeSide,action:'BUY'|'SELL',priceUnits:IntegerUnits,quantityUnits:IntegerUnits,feeUnits:IntegerUnits}} Fill
- * @typedef {DomainRecord & {kind:'position',version:'trading-position-v1',side:OutcomeSide,quantityUnits:IntegerUnits,costBasisUnits:IntegerUnits}} Position
- * @typedef {{state:'flat',positionId:null,quantityUnits:'0'}|{state:'held',positionId:string,quantityUnits:IntegerUnits}} PositionContext
- * @typedef {DomainRecord & {kind:'decision',version:'trading-decision-v1',action:DecisionAction,side:OutcomeSide|null,position:PositionContext,quantityUnits:IntegerUnits,limitPriceUnits:IntegerUnits|null,reason:string,validUntil:number}} Decision HOLD with flat position always has zero order quantity and no limit price.
  */
 
 export {};

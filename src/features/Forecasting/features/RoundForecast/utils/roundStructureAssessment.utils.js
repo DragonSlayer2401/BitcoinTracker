@@ -1,19 +1,27 @@
 import { isKnownBoundary } from '../../TechnicalForecast/utils/boundaryCloseEvents.utils';
 import { evaluatePricePathEvents } from '../../TechnicalForecast/utils/pricePathEvents.utils';
 import { getPricePathHorizon } from '../../TechnicalForecast/utils/pricePaths.utils';
+import { hasRejectionZone } from '../../TechnicalForecast/utils/zonePrediction.utils';
+
+export const monitoringSeriesFields = [
+  'sourceId',
+  'instrument',
+  'currency',
+  'construction',
+  'recordingId',
+  'connectionId',
+];
 
 export const sameMonitoringSeries = (left, right) =>
   Boolean(
     left &&
     right &&
-    ['sourceId', 'instrument', 'currency', 'construction', 'recordingId', 'connectionId'].every(
-      (key) => (left[key] ?? null) === (right[key] ?? null),
-    ),
+    monitoringSeriesFields.every((key) => (left[key] ?? null) === (right[key] ?? null)),
   );
 
 // Inspect completed, consecutive closes at the issued boundary's own resolution.
 // A gap resets the episode. An unobserved interval cannot confirm a sustained break.
-const readCloses = (prices, issue, start, intervalSeconds) => {
+export const readCloses = (prices, issue, start, intervalSeconds) => {
   const width = intervalSeconds * 1000;
   if (
     prices?.decisionAt !== issue.decisionAt ||
@@ -113,6 +121,7 @@ const eligiblePatterns = (structure, issue, interval) =>
     .flatMap((frame) =>
       frame.formations.filter(
         (pattern) =>
+          hasRejectionZone(pattern, frame.levels) &&
           sameMonitoringSeries(pattern.source, issue.series) &&
           pattern.source.provenance === issue.provenance &&
           Number.isSafeInteger(pattern.geometryIssuedAt) &&
@@ -232,7 +241,7 @@ const observedZone = (boundary, structure, issue, start) => {
     version: zone.entityVersion,
     role: zone.currentRole,
     lifecycle: zone.lifecycleState,
-    distinctTests: zone.touchCount,
+    distinctTests: zone.strength.independentTouches ?? zone.touchCount,
     failedBreaks: zone.strength.failedBreaks,
     strength: zone.strength.assessment,
     latestChange: events.at(-1)?.type ?? null,
@@ -413,6 +422,7 @@ export const assessOriginalStructure = ({
         confirmed || emerging
           ? {
               id: (confirmed ?? emerging).id,
+              type: (confirmed ?? emerging).type ?? null,
               state: (confirmed ?? emerging).state,
               version: (confirmed ?? emerging).version,
               updatedAt: (confirmed ?? emerging).updatedAt,

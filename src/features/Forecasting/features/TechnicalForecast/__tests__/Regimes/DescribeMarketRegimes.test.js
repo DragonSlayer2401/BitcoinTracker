@@ -166,63 +166,52 @@ describe('Describe concurrent chart regimes at the market clock', () => {
       const zoneBreak = reversed.levels.zoneEvents.find(
         (event) => event.type === second && event.barEndAt === reversed.endAt,
       );
-      expect(reversed.regime.evidence).toContainEqual(
-        expect.objectContaining({
-          kind: second,
-          zoneId: zoneBreak.zoneId,
-          eventId: zoneBreak.id,
-        }),
-      );
+      // The independent swing break is observable here. A first closing zone
+      // violation still needs subsequent acceptance before its role can confirm it.
+      if (zoneBreak)
+        expect(reversed.regime.evidence).not.toContainEqual(
+          expect.objectContaining({ eventId: zoneBreak.id }),
+        );
     },
   );
 });
 
 describe('Compare completed market intervals at one cutoff', () => {
-  const observations = Array.from({ length: 120 }, (_, index) => {
-    const second = index + 1;
-    const at = start + second * 1000;
-    return {
-      sourceId: 'cf-brti',
-      kind: 'reference',
-      instrument: 'BRTI',
-      currency: 'USD',
-      recordingId: 'test-index',
-      provenance,
-      id: 'index-' + second,
-      eventAt: at,
-      receivedAt: at,
-      price: second <= 90 ? 1000 - 2 * second : 820 + (second - 90) / 2,
-    };
-  });
+  const observations = minuteRows(
+    Array.from({ length: 24 }, (_, index) => {
+      const step = index + 1;
+      return step <= 18 ? 1000 - 10 * step : 820 + (step - 18) * 2.5;
+    }),
+  );
 
   it('retains a bullish bounce as a possible retracement inside its bearish parent', () => {
     const replay = createMarketReplay({ observations, provenance });
-    const analysis = analyzeMarketStructure(replay.asOf(start + 120000));
+    const analysis = analyzeMarketStructure(replay.asOf(start + 24 * 60000));
     expect(analysis.context).toMatchObject([
       {
-        sourceId: 'cf-brti',
-        construction: 'index-seconds',
-        lower: { intervalSeconds: 5, direction: 'bullish', endAt: start + 120000 },
-        higher: { intervalSeconds: 15, direction: 'bearish', endAt: start + 120000 },
+        sourceId: 'coinbase-btc-usd',
+        construction: 'native-minutes',
+        lower: { intervalSeconds: 60, direction: 'bullish', endAt: start + 24 * 60000 },
+        higher: { intervalSeconds: 180, direction: 'bearish', endAt: start + 24 * 60000 },
         alignment: 'conflicting',
         lowerRole: 'possible-retracement',
       },
     ]);
-    const aligned = analyzeMarketStructure(replay.asOf(start + 105000));
-    // Seven closed 15s bars are first available here; the 5s leg still contains its descent.
+    const aligned = analyzeMarketStructure(replay.asOf(start + 21 * 60000));
+    // Seven closed three-minute bars are first available here. The one-minute leg still contains its descent.
     expect(aligned.context[0]).toMatchObject({
       alignment: 'aligned',
       lowerRole: 'with-parent-trend',
     });
-    expect(analyzeMarketStructure(replay.asOf(start + 104999)).context).toEqual([]);
+    expect(analyzeMarketStructure(replay.asOf(start + 21 * 60000 - 1)).context).toEqual([]);
   });
 
-  it('skips a comparison when a missing second interrupts the required lower and higher histories', () => {
-    const gapped = observations.filter((row) => row.eventAt !== start + 90000);
+  it('skips a comparison when a missing candle interrupts the required lower and higher histories', () => {
+    const gapped = observations.filter((row) => row.eventAt !== start + 18 * 60000);
     const replay = createMarketReplay({ observations: gapped, provenance });
-    const analysis = analyzeMarketStructure(replay.asOf(start + 120000));
+    const analysis = analyzeMarketStructure(replay.asOf(start + 24 * 60000));
     expect(analysis.context).toEqual([]);
-    expect(analysis.timeframes.find((frame) => frame.intervalSeconds === 5).regime.reason).toBe(
+    expect(analysis.timeframes.find((frame) => frame.intervalSeconds === 60).regime.reason).toBe(
       'insufficient_regime_history',
     );
   });

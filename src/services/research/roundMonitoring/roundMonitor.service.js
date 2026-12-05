@@ -1,47 +1,127 @@
 import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
+import { readRoundPressure } from '@/services/coinbase/roundPressure.service';
 import {
   assessRoundThesis,
   withPreviousRoundThesis,
 } from '@/features/Forecasting/features/RoundForecast/utils/roundThesis.utils';
 import { matchesOpeningReference } from '@/features/Forecasting/features/RoundForecast/utils/roundRecovery.utils';
 import {
-  assessRoundPositions,
-  getRoundPositionContract,
-} from '@/features/Forecasting/features/RoundForecast/utils/roundPosition.utils';
-import { assessLivePricePaths } from '@/features/Forecasting/features/LiveEstimates/utils/liveChartForecast.utils';
+  assessLivePricePaths,
+  createLiveChartSession,
+} from '@/features/Forecasting/features/LiveEstimates/utils/liveChartForecast.utils';
+import { getOpeningFeedsAtCutoff } from '@/features/Forecasting/features/RoundForecast/utils/openingPriceFeeds.utils';
+import { createRecoveryCandleIndex } from '@/features/Forecasting/features/RoundForecast/utils/coinbaseRecoveryComparison.utils';
+import {
+  COINBASE_RECOVERY_HISTORY_HOURS,
+  MINIMUM_RECOVERY_SAMPLES,
+} from '@/features/Forecasting/features/RoundForecast/utils/recoveryHistory.config';
 import { getKalshiOutcome } from '@/features/MarketData/utils/kalshi/contract.utils';
+import {
+  readCoinbaseRecoveryHistory,
+  refreshCoinbaseRecoveryHistory,
+} from '@/services/coinbase/coinbaseRecoveryHistory.service';
 
-export const readRoundExitPolicy = (environment = process.env) => {
-  const fields = {
-    ROUND_EXIT_SLIPPAGE_PER_CONTRACT: 'slippagePerContract',
-    ROUND_EXIT_UNCERTAINTY_PER_CONTRACT: 'uncertaintyReservePerContract',
-    ROUND_EXIT_MINIMUM_ADVANTAGE_PER_CONTRACT: 'minimumExitAdvantage',
-  };
-  const policy = {};
-  for (const [name, field] of Object.entries(fields)) {
-    const value = environment[name];
-    if (value !== undefined) {
-      // An invalid configured value disables sale advice through the policy validator.
-      policy[field] = /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : null;
-    }
-  }
-  return policy;
+export const coinbaseMonitorArchive = {
+  read: readCoinbaseRecoveryHistory,
+  refresh: refreshCoinbaseRecoveryHistory,
 };
 
-/** All inputs are observations. This service has no order, intention or account-write dependency. */
+const createHistoryReader = (archive, tiers) => {
+  let requestedHours = 12;
+  let needsMore = false;
+  const pending = new Map();
+  const refresh = (hours, schedule) => {
+    if (!archive) return null;
+    if (pending.has(hours)) return pending.get(hours);
+    const job = archive
+      .refresh(hours)
+      .catch(() => {})
+      .finally(() => pending.delete(hours));
+    pending.set(hours, job);
+    schedule?.(() => job);
+    return job;
+  };
+  const reset = () => {
+    requestedHours = 12;
+    needsMore = false;
+  };
+  const adapt = (sampleCount, history, insufficient, schedule) => {
+    if (!history) {
+      reset();
+      return;
+    }
+    needsMore = insufficient;
+    if (!insufficient && sampleCount >= MINIMUM_RECOVERY_SAMPLES)
+      requestedHours = history.lookbackHours;
+    // Fully checked hours can all be unpublished. Older windows may still
+    // qualify; access denial, retries and rate limits remain source-owned.
+    else if (insufficient && history.completedHours >= requestedHours) {
+      const next = tiers[tiers.indexOf(requestedHours) + 1];
+      if (next) {
+        requestedHours = next;
+        refresh(next, schedule);
+      }
+    }
+  };
+  const read = (at) => {
+    const requested = archive?.read(at, requestedHours);
+    const maximum = tiers.at(-1);
+    if (!requested?.pages || requestedHours === maximum) return requested;
+    // Synchronous cache lookup only. Preserve actual retrieval progress while
+    // permitting a cold visitor to compare older, already available hours now.
+    const cached = archive.read(at, maximum);
+    const hour = 3_600_000;
+    const end = Math.floor(at / hour) * hour;
+    const depth = cached.pages.reduce(
+      (oldest, page) => Math.max(oldest, (end - page.startsAt) / hour),
+      requestedHours,
+    );
+    if (depth <= requestedHours) return requested;
+    return {
+      ...requested,
+      pages: cached.pages,
+      comparisonHours: tiers.find((hours) => hours >= depth) ?? maximum,
+    };
+  };
+  return {
+    reset,
+    adapt,
+    prepare: (schedule) => refresh(needsMore ? requestedHours : 12, schedule),
+    read,
+  };
+};
+
 export const createRoundMonitor = ({
   repository,
-  loadBook = null,
   loadMarket = null,
   now = Date.now,
-  policy = readRoundExitPolicy(),
+  observeStructure,
+  recoveryArchive = null,
 }) => {
-  let quote = null;
-  let lastQuoteAttempt = null;
-  let quoteJob = null;
   let lastSettlementCheck = null;
   let beforeStart = null;
   let settlementJob = null;
+  const chart = createLiveChartSession({ sourceId: 'coinbase-btc-usd', observeStructure });
+  const candleIndex = createRecoveryCandleIndex();
+  const historyReader = createHistoryReader(recoveryArchive, COINBASE_RECOVERY_HISTORY_HOURS);
+  let activeRoundKey = null;
+  let firstRequestHour = null;
+
+  const prepareHistory = (schedule) => {
+    if (!recoveryArchive) return null;
+    const at = now();
+    const key = getOpeningRound(at)?.key;
+    if (activeRoundKey !== key) {
+      activeRoundKey = key;
+      historyReader.reset();
+    }
+    const job = historyReader.prepare(schedule);
+    const hour = Math.floor(at / 3_600_000);
+    if (firstRequestHour === hour) return null;
+    firstRequestHour = hour;
+    const history = historyReader.read(at);
+    return history?.availableHours > 0 || history?.pages?.length ? null : job;
+  };
 
   const record = async ({
     opening,
@@ -51,15 +131,16 @@ export const createRoundMonitor = ({
     sample = null,
     structure = null,
     observedPrices = null,
+    spotHistory = null,
+    spotTicker = null,
+    spotTickerAvailableAt = null,
+    spotTrades = null,
+    schedule,
     outcome = null,
   }) => {
     if (!opening?.technical || observedAt < opening.technicalIssuedAt) return null;
     const issue = sample?.issue;
-    if (
-      !outcome &&
-      (!issue || issue.decisionAt !== observedAt || observedAt >= opening.round.expiresAt)
-    )
-      return null;
+    if (!outcome && observedAt >= opening.round.expiresAt) return null;
     const marketKnown = Boolean(
       market &&
       Number.isSafeInteger(market.receivedAt) &&
@@ -68,19 +149,14 @@ export const createRoundMonitor = ({
       marketAvailableAt <= observedAt,
     );
     const contract = marketKnown ? market : null;
-    const live = sample
-      ? assessLivePricePaths(sample, structure, contract, marketAvailableAt, !marketKnown)
-      : null;
-    const ledgerContract = opening.decision
-      ? getRoundPositionContract(opening, observedAt)
-      : contract;
-    const positionEvidence = ledgerContract
-      ? await repository
-          .readRoundPositionEvidence({ market: ledgerContract, observedAt })
-          .catch(() => null)
-      : null;
-    const book = quote && quote.availableAt <= observedAt ? quote : null;
+    const live =
+      issue?.decisionAt === observedAt
+        ? assessLivePricePaths(sample, structure, contract, marketAvailableAt, !marketKnown)
+        : null;
     const id = opening.round.key + '/assessment/' + observedAt;
+    const marketPressure = outcome
+      ? readRoundPressure(observedAt, opening.round.startsAt, opening.round.expiresAt)
+      : readRoundPressure(observedAt);
     const context = {
       opening,
       observedAt,
@@ -89,26 +165,29 @@ export const createRoundMonitor = ({
       issue,
       structure,
       observedPrices,
+      spotHistory,
+      spotTicker,
+      spotTickerAvailableAt,
+      spotTrades,
       pricePaths: live?.pricePaths ?? null,
-      pathSettlement: live?.pathSettlement ?? null,
-      positionEvidence,
-      book,
-      policy,
       outcome,
     };
-    // Evaluate all trajectories outside the write transaction shared with account storage.
+    // Evaluate all trajectories outside the write transaction.
     const observedThesis = assessRoundThesis({ ...context, previous: null });
+    if (!outcome && spotHistory) {
+      const risk = observedThesis.settlementRisk;
+      historyReader.adapt(
+        risk.sampleCount,
+        { ...spotHistory.history, lookbackHours: risk.lookbackHours },
+        risk.reason === 'insufficient_comparable_coinbase_windows',
+        schedule,
+      );
+    }
     return repository.appendRoundAssessment({
       opening,
       observedAt,
       assess: (previous, issuedAt) => {
-        const thesis = withPreviousRoundThesis(observedThesis, previous?.thesis ?? null);
-        const positions = assessRoundPositions({ ...context, thesis, issuedAt }).map(
-          (position, index) => ({
-            ...position,
-            recommendationId: id + '/recommendation/' + index,
-          }),
-        );
+        const thesis = withPreviousRoundThesis(observedThesis, previous?.thesis ?? null, issuedAt);
         return {
           schemaVersion: 'round-monitoring-v1',
           id,
@@ -119,7 +198,7 @@ export const createRoundMonitor = ({
           observedAt,
           issuedAt,
           thesis,
-          positions,
+          ...(marketPressure && { marketPressure }),
           outcome,
         };
       },
@@ -131,10 +210,14 @@ export const createRoundMonitor = ({
     market,
     structure,
     observedPrices,
+    spotHistory,
+    spotTicker,
+    spotTickerAvailableAt,
+    spotTrades,
     marketAvailableAt,
     opening = null,
+    observedAt = sample?.issue?.decisionAt,
   }) => {
-    const observedAt = sample?.issue?.decisionAt;
     const round = getOpeningRound(observedAt);
     if (!round) return null;
     const original = opening ?? (await repository.readOpeningRound(round, observedAt));
@@ -146,45 +229,45 @@ export const createRoundMonitor = ({
       market,
       structure,
       observedPrices,
+      spotHistory,
+      spotTicker,
+      spotTickerAvailableAt,
+      spotTrades,
       marketAvailableAt,
     });
   };
 
-  // A quote acquired after the analysis clock first qualifies at a subsequent
-  // cutoff. A failed request cannot turn an older order book into a fresh one.
-  const refreshExitBook = async (assessment, market) => {
-    if (
-      !loadBook ||
-      !market ||
-      !assessment ||
-      assessment.outcome ||
-      market.startsAt !== assessment.round.startsAt ||
-      market.expiresAt <= now()
-    )
-      return;
-    const needsQuote =
-      assessment.thesis.strongFailure ||
-      ['at-risk', 'invalidated'].includes(assessment.thesis.status) ||
-      assessment.positions.some((position) => position.holdingStatus === 'held');
-    if (
-      !needsQuote ||
-      quoteJob ||
-      (lastQuoteAttempt?.ticker === market.ticker && now() - lastQuoteAttempt.at < 2000)
-    )
-      return;
-    lastQuoteAttempt = { ticker: market.ticker, at: now() };
-    quoteJob = Promise.resolve()
-      .then(() => loadBook(market))
-      .then((next) => {
-        quote = next;
-      })
-      .catch(() => {
-        quote = null;
-      })
-      .finally(() => {
-        quoteJob = null;
-      });
-    await quoteJob;
+  const observeFeeds = async ({
+    observedAt,
+    evidence,
+    opening,
+    market,
+    marketAvailableAt,
+    schedule,
+  }) => {
+    const round = getOpeningRound(observedAt);
+    if (!round) return null;
+    const original = opening ?? (await repository.readOpeningRound(round, observedAt));
+    if (!original?.technical || original.round.key !== round.key) return null;
+    const marketData = getOpeningFeedsAtCutoff(evidence.marketData, observedAt);
+    const archive = historyReader.read(observedAt);
+    const spotHistory = candleIndex(marketData, observedAt, archive, !archive);
+    const sample = chart({ ...evidence, now: observedAt, marketData });
+    const observedPrices = chart.getObservedPrices();
+    return record({
+      observedAt,
+      opening: original,
+      sample,
+      structure: sample?.structure,
+      observedPrices,
+      spotHistory,
+      spotTicker: marketData.spotTicker,
+      spotTickerAvailableAt: marketData.spotTickerAvailableAt,
+      spotTrades: marketData.spotTrades,
+      schedule,
+      market,
+      marketAvailableAt,
+    });
   };
 
   const settle = async (market, availableAt) => {
@@ -219,5 +302,5 @@ export const createRoundMonitor = ({
     });
     await settlementJob;
   };
-  return { observe, refreshExitBook, settle, checkSettlement };
+  return { observe, observeFeeds, prepareHistory, settle, checkSettlement };
 };

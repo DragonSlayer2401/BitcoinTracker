@@ -65,7 +65,7 @@ Apply this standard to the requested change. Limit moves of existing files to th
 ## Dashboard domains
 
 The [home route](../../src/app/page.jsx) renders a [client dashboard](../../src/app/_dashboard/TradingDashboard.jsx)
-that shares the clock and market observations across four domains.
+that shares the clock and market observations across three domains.
 
 - [MarketData](../../src/features/MarketData) selects the current and requested contracts, subscribes
   to feeds, and displays observed prices and source availability. Its PriceChart feature owns the chart controls,
@@ -75,7 +75,6 @@ that shares the clock and market observations across four domains.
   The planned opening prediction and thesis monitoring workflows are described in the
   [round forecasting architecture](../bitcoin-forecast-v2/ARCHITECTURE.md#proposed-owners-and-handoffs-for-rounds).
 - [ForecastResearch](../../src/features/ForecastResearch) owns evidence collection, replay, model
-  evaluation, and pattern studies. Its ResearchData feature presents collection health and exports.
-- [SimulatedTrading](../../src/features/SimulatedTrading) owns the PaperTrading and TradingAdvisor
-  workflows and their Research dialog. Advisor experiment rules live with TradingAdvisor.
-  Account persistence and provider calls live under `src/services/research/`.
+  evaluation, and pattern studies. Its ForecastJournal feature shows recorded round calls, whether
+  their predicted sides traded at 85¢ or higher, and the overall hit rate. Its ResearchData feature
+  presents collection health and exports.

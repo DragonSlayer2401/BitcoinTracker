@@ -10,7 +10,7 @@ const filenames = ['events.jsonl', 'snapshots.jsonl', 'labels.jsonl', 'quality.j
 const jsonLines = (rows) => rows.map((row) => `${canonical(row)}\n`).join('');
 
 export const serializeEventDataset = (dataset) => {
-  if (dataset?.schemaVersion !== 'event-dataset-v1') throw new Error('Unsupported event dataset.');
+  if (dataset?.schemaVersion !== 'event-dataset-v2') throw new Error('Unsupported event dataset.');
   const artifacts = {
     'events.jsonl': jsonLines(dataset.events),
     'snapshots.jsonl': jsonLines(dataset.snapshots),
@@ -25,7 +25,7 @@ export const serializeEventDataset = (dataset) => {
     files[name] = { bytes, sha256: hash(text) };
   }
   const identity = {
-    schemaVersion: 'event-dataset-manifest-v1',
+    schemaVersion: 'event-dataset-manifest-v2',
     configuration: dataset.configuration,
     files,
   };
@@ -77,7 +77,8 @@ export const inspectEventDataset = async (directory) => {
     throw new Error('Choose a regular dataset directory.');
   const manifest = JSON.parse(await readRegular(path.join(resolved, 'manifest.json'), 64_000));
   if (
-    manifest.schemaVersion !== 'event-dataset-manifest-v1' ||
+    manifest.schemaVersion !== 'event-dataset-manifest-v2' ||
+    manifest.configuration?.priceSourceId !== 'coinbase-btc-usd' ||
     Object.keys(manifest.files ?? {})
       .sort()
       .join(',') !== [...filenames].sort().join(',')

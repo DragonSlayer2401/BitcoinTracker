@@ -1,4 +1,8 @@
 // @ts-check
+import {
+  isCoinbaseMinuteSeries,
+  matchesMarketIdentity,
+} from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 // This schema is shared by the offline fit and the browser predictor. Only the
 // fields in the cell key condition the fitted distribution.
 export const chartModelVersions = Object.freeze({
@@ -18,14 +22,14 @@ export const chartModelPolicy = Object.freeze({
 /** @typedef {'none'|'candlestick'|'continuation'|'consolidation'|'reversal'} ChartPatternCategory */
 /** @typedef {'none'|'emerging'|'developing'|'formed'|'confirmed'} ChartPatternState */
 /** @typedef {'provisional'|'supported'|'contested'} ChartProjectionStrength */
-/** @typedef {{sourceId:'cf-brti'|'coinbase-btc-usd', construction:'index-seconds'|'native-minutes',
+/** @typedef {{sourceId:'coinbase-btc-usd', construction:'native-minutes',
  * provenance:'original-recording'|'synthetic-fixture', lookbackMs:number, decisionAt:number,
  * anchorPrice:number, anchorEventAt:number, anchorAvailableAt:number, horizonSeconds:number,
  * intervalSeconds:number, outlook:ChartModelOutlook, patternCategory:ChartPatternCategory,
  * patternType:string, patternState:ChartPatternState, projectionStrength:ChartProjectionStrength,
  * heuristicReturn:number}} ChartModelFeatureRow */
 /** @typedef {{mode:string, status:string, calibrationStatus:string, directionalProbability:unknown,
- * expectedPrice:number|null, intervalSeconds:number|null, horizonSeconds:number, outlook:string,
+ * series?:object, expectedPrice:number|null, intervalSeconds:number|null, horizonSeconds:number, outlook:string,
  * projectionStrength:string|null, primaryPattern:{category:string,type:string,state:string}|null}} ChartModelHorizonInput */
 
 export const chartForecastVersion = 'chart-price-forecast-v2';
@@ -83,7 +87,7 @@ const patterns = {
     'evening-star',
   ],
 };
-const sourceConstructions = { 'cf-brti': 'index-seconds', 'coinbase-btc-usd': 'native-minutes' };
+const sourceConstructions = { 'coinbase-btc-usd': 'native-minutes' };
 export const chartModelCellLimit =
   chartForecastHorizons.length *
   intervals.length *
@@ -174,7 +178,7 @@ export const chartModelCellKey = (row) => {
     !isChartModelProvenance(row.provenance) ||
     !isChartModelTime(row.lookbackMs) ||
     ![row.decisionAt, row.anchorEventAt, row.anchorAvailableAt].every(isChartModelTime) ||
-    row.anchorEventAt % (row.sourceId === 'cf-brti' ? 1000 : 60000) ||
+    row.anchorEventAt % 60000 ||
     row.anchorEventAt > row.anchorAvailableAt ||
     row.anchorAvailableAt > row.decisionAt ||
     row.decisionAt - row.anchorEventAt > chartModelPolicy.maximumAnchorAgeMs ||
@@ -230,13 +234,18 @@ export const extractChartModelRow = (issue, forecast) => {
     !issue.series
   )
     return null;
-  const { sourceId, construction, instrument, currency } = issue.series;
-  if (currency !== 'USD' || instrument !== (sourceId === 'cf-brti' ? 'BRTI' : 'BTC-USD'))
+  const { sourceId, construction } = issue.series;
+  if (
+    !isCoinbaseMinuteSeries(issue.series) ||
+    !matchesMarketIdentity(issue.anchor, sourceId) ||
+    !matchesMarketIdentity(forecast, sourceId) ||
+    (forecast.series && !isCoinbaseMinuteSeries(forecast.series))
+  )
     return null;
   const { intervalSeconds, horizonSeconds, outlook, primaryPattern, projectionStrength } = forecast;
   const frame = issue.timeframes?.find((entry) => entry.intervalSeconds === intervalSeconds);
   if (
-    !frame ||
+    !matchesMarketIdentity(frame, sourceId) ||
     !Number.isSafeInteger(frame.consecutiveBars) ||
     frame.consecutiveBars < 7 ||
     !isChartModelTime(frame.endAt) ||

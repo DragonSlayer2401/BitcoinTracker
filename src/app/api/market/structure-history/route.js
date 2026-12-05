@@ -1,11 +1,7 @@
-import {
-  fetchCoinbaseStructureHistory,
-  MarketDataError,
-} from '@/services/coinbase/coinbase.service';
-import { fetchBenchmarkStructureHistory } from '@/services/kalshi/benchmarkHistory/benchmarkStructureHistory.service';
-import { hasKalshiCredentials } from '@/services/kalshi/kalshi.auth';
+import { after } from 'next/server';
+import { MarketDataError } from '@/services/coinbase/coinbase.service';
+import { fetchCoinbaseStructureHistory } from '@/services/coinbase/coinbaseStructureHistory.service';
 import { kalshiResponse } from '@/services/kalshi/kalshi.http';
-import { assertResearchRequest, researchErrorResponse } from '@/services/research/research.http';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -13,24 +9,13 @@ export const runtime = 'nodejs';
 export const GET = async (request) => {
   const parameters = new URL(request.url).searchParams;
   const source = parameters.get('source');
-  if (parameters.size !== 1 || !['cf-brti', 'coinbase-btc-usd'].includes(source))
+  if (parameters.size !== 1 || source !== 'coinbase-btc-usd')
     return kalshiResponse(
       { error: 'Choose a supported structure history source.' },
       { status: 400 },
     );
-  if (source === 'cf-brti' && hasKalshiCredentials()) {
-    try {
-      assertResearchRequest(request);
-    } catch (error) {
-      return researchErrorResponse(error);
-    }
-  }
   try {
-    return kalshiResponse(
-      await (source === 'cf-brti'
-        ? fetchBenchmarkStructureHistory()
-        : fetchCoinbaseStructureHistory()),
-    );
+    return kalshiResponse(await fetchCoinbaseStructureHistory({ schedule: after }));
   } catch (error) {
     return kalshiResponse(
       { error: 'Historical market structure data is temporarily unavailable.' },

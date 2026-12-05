@@ -4,7 +4,10 @@ import { createCoinbaseFeed } from '@/services/coinbase/stream/coinbaseFeed.serv
 const useCoinbaseStream = () => {
   const [snapshot, setSnapshot] = useState({ ticker: null });
   useEffect(() => {
-    const feed = createCoinbaseFeed({ onUpdate: setSnapshot });
+    const feed = createCoinbaseFeed({
+      channels: ['ticker', 'matches', 'heartbeat'],
+      onUpdate: setSnapshot,
+    });
     feed.start();
     return feed.stop;
   }, []);

@@ -1,5 +1,10 @@
+import { getCoinbaseTradeIssue } from '../../../utils/coinbaseTrade.utils';
+import {
+  matchesObservedPriceSeries,
+  matchesMarketIdentity,
+} from '../../MarketSnapshots/utils/marketObservations.utils';
+
 const MINUTE = 60_000;
-const MAXIMUM_QUOTE_AGE_MS = 20_000;
 const candleFields = ['open', 'high', 'low', 'close', 'volume'];
 const isTime = (value) => Number.isSafeInteger(value) && value > 0;
 const isPrice = (value) => Number.isFinite(value) && value > 0 && value <= 1_000_000_000;
@@ -22,12 +27,37 @@ function isCompletedCandle(candle, now) {
 }
 
 /** Reuse Coinbase's completed OHLCV bars without inventing intraminute trades or filling gaps. */
-export function getCoinbaseChartData({ candles, ticker, now, isQuoteFresh } = {}) {
+export function getCoinbaseChartData(input = {}) {
+  const {
+    candles,
+    ticker,
+    now,
+    isQuoteFresh,
+    tickerAvailableAt,
+    tickerSource,
+    history,
+    candlesAvailableAt,
+  } = matchesMarketIdentity(input, 'coinbase-btc-usd') ? input : { now: input?.now };
   const observations = new Map();
-  if (isTime(now) && Array.isArray(candles)) {
-    for (const candle of candles) {
+  const append = (rows, availableAt) => {
+    if (
+      !Array.isArray(rows) ||
+      !isTime(now) ||
+      (availableAt != null && (!isTime(availableAt) || availableAt > now))
+    )
+      return;
+    for (const candle of rows) {
       if (!isTime(candle?.time) || candle.time % MINUTE !== 0) continue;
-      if (!isCompletedCandle(candle, now)) {
+      if (availableAt != null && candle.time + MINUTE > availableAt) continue;
+      if (!matchesObservedPriceSeries(candle, 'coinbase-btc-usd', 'native-minutes')) continue;
+      if (
+        candle.receivedAt != null &&
+        (!isTime(candle.receivedAt) ||
+          candle.receivedAt > (availableAt ?? now) ||
+          candle.time + MINUTE > candle.receivedAt)
+      )
+        continue;
+      if (!isCompletedCandle(candle, now) || !candle.volume) {
         observations.set(candle.time, null);
         continue;
       }
@@ -37,7 +67,18 @@ export function getCoinbaseChartData({ candles, ticker, now, isQuoteFresh } = {}
           observations.set(candle.time, null);
       } else observations.set(candle.time, candle);
     }
+  };
+  if (
+    history?.sourceId === 'coinbase-btc-usd' &&
+    matchesObservedPriceSeries(history, 'coinbase-btc-usd', 'native-minutes') &&
+    isTime(history.receivedAt) &&
+    history.receivedAt <= (history.availableAt ?? now) &&
+    (history.availableAt ?? now) <= now
+  ) {
+    append(history.minutes, history.availableAt ?? history.receivedAt);
+    for (const time of history.conflicts ?? []) observations.set(time, null);
   }
+  append(candles, candlesAvailableAt);
   const completedCandles = [...observations.values()]
     .filter(Boolean)
     .sort((left, right) => left.time - right.time)
@@ -64,27 +105,28 @@ export function getCoinbaseChartData({ candles, ticker, now, isQuoteFresh } = {}
     price: candle.close,
   }));
   const lastClose = readings.at(-1) ?? null;
-  const hasCurrentTicker = Boolean(
-    isTime(now) &&
-    isPrice(ticker?.price) &&
-    isTime(ticker?.time) &&
-    isTime(ticker?.receivedAt) &&
-    ticker.time <= now &&
-    ticker.receivedAt <= now &&
-    (!lastClose || ticker.time >= lastClose.time),
-  );
+  const tradeIssue = getCoinbaseTradeIssue(ticker, tickerAvailableAt ?? ticker?.receivedAt, now);
+  // A bucket end is not a trade timestamp. At a minute boundary a verified
+  // live execution can precede that boundary by a second or two.
+  const hasCurrentTicker =
+    (tradeIssue === null && isQuoteFresh === true) ||
+    ((tradeIssue === null || tradeIssue === 'stale_coinbase_trade') &&
+      (!lastClose || ticker.time >= lastClose.time));
   const current = hasCurrentTicker ? { time: ticker.time, price: ticker.price } : lastClose;
-  const isFresh = Boolean(
-    hasCurrentTicker &&
-    isQuoteFresh === true &&
-    now - ticker.time <= MAXIMUM_QUOTE_AGE_MS &&
-    now - ticker.receivedAt <= MAXIMUM_QUOTE_AGE_MS,
-  );
+  const isFresh = hasCurrentTicker && isQuoteFresh === true && tradeIssue === null;
+  const previous =
+    current && readings.findLast((point) => point.time <= current.time - 15 * MINUTE);
+  const priceChange =
+    previous && current.time - 15 * MINUTE - previous.time < MINUTE
+      ? current.price / previous.price - 1
+      : null;
   return {
     source: 'coinbase',
     readings,
     candles: completedCandles,
     current,
+    observationKind: hasCurrentTicker ? (tickerSource ?? 'rest') : 'candle',
+    priceChange,
     isFresh,
     status: isFresh ? 'live' : current ? 'stale' : 'unavailable',
     reason: isFresh

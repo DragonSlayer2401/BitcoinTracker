@@ -4,7 +4,6 @@ import {
 } from '../../../../../utils/priceIndicators.utils.js';
 
 export { CHART_INDICATOR_PERIODS };
-const SECOND = 1000;
 const MINUTE = 60_000;
 export const CHART_CANDLE_INTERVAL_MINUTES = Object.freeze([1, 3, 5, 15]);
 const candleFields = [
@@ -41,31 +40,15 @@ function hasValidCandleObservations(candle, intervalMinutes) {
     candle.high >= Math.max(candle.open, candle.close),
   );
   if (!hasValidPrices) return false;
-  if (candle.source === 'coinbase') {
-    return (
-      Number.isFinite(candle.volume) &&
-      candle.volume >= 0 &&
-      candle.sampleUnit === 'minute candles' &&
-      candle.expectedSampleCount === intervalMinutes &&
-      Number.isSafeInteger(candle.sampleCount) &&
-      candle.sampleCount > 0 &&
-      candle.sampleCount <= intervalMinutes
-    );
-  }
-  return Boolean(
-    (candle.source === undefined || candle.source === 'brti') &&
-    isTime(candle.firstSampleAt) &&
-    candle.firstSampleAt % SECOND === 0 &&
-    isTime(candle.lastSampleAt) &&
-    candle.lastSampleAt % SECOND === 0 &&
-    candle.firstSampleAt > candle.time &&
-    candle.lastSampleAt <= candle.endTime &&
-    candle.firstSampleAt <= candle.lastSampleAt &&
-    candle.expectedSampleCount === intervalMinutes * 60 &&
+  return (
+    candle.source === 'coinbase' &&
+    Number.isFinite(candle.volume) &&
+    candle.volume >= 0 &&
+    candle.sampleUnit === 'minute candles' &&
+    candle.expectedSampleCount === intervalMinutes &&
     Number.isSafeInteger(candle.sampleCount) &&
     candle.sampleCount > 0 &&
-    candle.sampleCount <= candle.expectedSampleCount &&
-    candle.sampleCount <= (candle.lastSampleAt - candle.firstSampleAt) / SECOND + 1,
+    candle.sampleCount <= intervalMinutes
   );
 }
 
@@ -74,9 +57,7 @@ function hasCompleteCandleObservations(candle) {
     candle.isComplete === true &&
     candle.isPartial !== true &&
     candle.isForming !== true &&
-    candle.sampleCount === candle.expectedSampleCount &&
-    (candle.source === 'coinbase' ||
-      (candle.firstSampleAt === candle.time + SECOND && candle.lastSampleAt === candle.endTime))
+    candle.sampleCount === candle.expectedSampleCount
   );
 }
 
@@ -86,7 +67,7 @@ export function aggregateChartCandles(oneMinuteCandles, intervalMinutes = 1, now
   const observations = new Map();
   for (const candle of oneMinuteCandles) {
     if (!isTime(candle?.time) || candle.time % MINUTE !== 0) continue;
-    const lastObservationAt = candle.source === 'coinbase' ? candle.endTime : candle.lastSampleAt;
+    const lastObservationAt = candle.endTime;
     const valid = hasValidCandleObservations(candle, 1) && lastObservationAt <= now;
     if (!valid) {
       observations.set(candle.time, null);
@@ -113,9 +94,6 @@ export function aggregateChartCandles(oneMinuteCandles, intervalMinutes = 1, now
   return [...buckets.entries()].flatMap(([endTime, bucket]) => {
     const first = bucket.candles[0];
     const last = bucket.candles.at(-1);
-    const isCoinbase = first.source === 'coinbase';
-    // Index seconds and exchange candles cannot establish one another's coverage or prices.
-    if (bucket.candles.some((candle) => (candle.source === 'coinbase') !== isCoinbase)) return [];
     const isComplete =
       endTime <= now &&
       bucket.candles.length === intervalMinutes &&
@@ -123,19 +101,15 @@ export function aggregateChartCandles(oneMinuteCandles, intervalMinutes = 1, now
     return {
       time: endTime - duration,
       endTime,
-      ...(isCoinbase
-        ? {
-            source: 'coinbase',
-            sampleUnit: 'minute candles',
-            volume: bucket.candles.reduce((total, candle) => total + candle.volume, 0),
-          }
-        : { firstSampleAt: first.firstSampleAt, lastSampleAt: last.lastSampleAt }),
+      source: 'coinbase',
+      sampleUnit: 'minute candles',
+      volume: bucket.candles.reduce((total, candle) => total + candle.volume, 0),
       open: first.open,
       high: Math.max(...bucket.candles.map((candle) => candle.high)),
       low: Math.min(...bucket.candles.map((candle) => candle.low)),
       close: last.close,
       sampleCount: bucket.sampleCount,
-      expectedSampleCount: isCoinbase ? intervalMinutes : intervalMinutes * 60,
+      expectedSampleCount: intervalMinutes,
       intervalMinutes,
       isComplete,
       isPartial: !isComplete,
@@ -156,19 +130,12 @@ export function getChartIndicators(candles, { intervalMinutes = 1 } = {}) {
     return { points, periods: CHART_INDICATOR_PERIODS };
   let state = createIndicatorState();
   let previousEndTime = null;
-  let previousSource = null;
   for (const candle of candles) {
     const isFinal =
       hasValidCandleObservations(candle, intervalMinutes) && hasCompleteCandleObservations(candle);
-    const source = candle?.source === 'coinbase' ? 'coinbase' : 'brti';
-    if (
-      !isFinal ||
-      (previousEndTime !== null && candle.time !== previousEndTime) ||
-      (previousSource !== null && source !== previousSource)
-    )
+    if (!isFinal || (previousEndTime !== null && candle.time !== previousEndTime))
       state = createIndicatorState();
     previousEndTime = isFinal ? candle.endTime : null;
-    previousSource = isFinal ? source : null;
     if (!isTime(candle?.time)) continue;
     const point = {
       time: candle.time,

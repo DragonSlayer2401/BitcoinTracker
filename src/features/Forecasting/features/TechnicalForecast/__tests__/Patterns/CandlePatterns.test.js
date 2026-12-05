@@ -262,11 +262,12 @@ describe('Recognize contextual candlesticks from completed market bars', () => {
     const gap = observations.filter((bar) => bar.startAt !== start + 2 * minute);
     expect(getFrame(gap).bars).toHaveLength(2);
     expect(detectCandlePatterns(getFrame(gap))).toEqual([]);
-    const indexFrame = getFrame(observations, observations.at(-1).receivedAt, {
-      sourceId: 'cf-brti',
-      construction: 'index-seconds',
-    });
-    expect(detectCandlePatterns(indexFrame)).toEqual([]);
+    expect(() =>
+      getFrame(observations, observations.at(-1).receivedAt, {
+        sourceId: 'unsupported-venue',
+        construction: 'native-minutes',
+      }),
+    ).toThrow(/supported/);
     expect(detectCandlePatterns(getFrame(observations, observations.at(-1).endAt - 1))).toEqual([]);
   });
 

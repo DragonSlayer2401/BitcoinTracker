@@ -9,7 +9,6 @@ const hour = 3_600_000;
 const minute = 60_000;
 const start = Date.UTC(2026, 0, 6);
 const spot = 'coinbase-btc-usd';
-const index = 'cf-brti';
 const candle = (i) => ({
   time: start + i * minute,
   open: 100 + i,
@@ -88,19 +87,13 @@ it('keeps missing minutes as gaps, excludes forming bars and isolates source and
     backfill(at),
   );
   expect(synthetic.bars[3600]).toEqual([]);
-  const seconds = Array.from({ length: 60 }, (_, i) => ({
-    time: start + 12 * hour - (59 - i) * 1000,
-    price: 200 + i,
-  }));
-  const benchmark = createChartPriceInput(hour)({
-    sourceId: index,
+  const unsupported = createChartPriceInput(hour)({
+    sourceId: 'other-market',
+    candles,
+    candlesAvailableAt: at,
     asOf: at,
-    benchmarkAvailableAt: at,
-    benchmark: { source: 'CF Benchmarks BRTI', status: 'live', receivedAt: at, samples: seconds },
   });
-  const view = observe(benchmark.snapshot, benchmark.series, backfill(at));
-  expect(view.bars[3600]).toEqual([]);
-  expect(view.bars[5].at(-1)).toMatchObject({ sourceId: index, close: 259, volume: null });
+  expect(unsupported.snapshot).toBeNull();
 });
 
 it('withdraws a previously closed minute and its dependent structures when the live feed disputes its value', () => {
@@ -143,49 +136,6 @@ it('withholds different history and live values from the very same receipt', () 
   expect(first.bars[3600].at(-1).endAt).toBe(start + 11 * hour);
 });
 
-it('orders BRTI corrections and observed gaps by the upstream receipt across cache hits and restart', () => {
-  let observe = createStructureHistory();
-  const priceInput = createChartPriceInput(hour);
-  const older = { ...candles.at(-100), volume: null },
-    sibling = { ...candles.at(-99), volume: null };
-  const revised = { ...older, high: 5000 };
-  const gap = (time, receivedAt) => ({ startAt: time, endAt: time + minute, receivedAt });
-  const rows = (clock, minutes, coverage = []) => {
-    const recent = priceInput({ sourceId: index, asOf: clock });
-    return observe(recent.snapshot, recent.series, {
-      [index]: { sourceId: index, minutes, coverage, availableAt: clock, receivedAt: clock },
-    }).bars[60];
-  };
-  rows(at + 100, [older, sibling]);
-  rows(at + 200, [
-    { ...revised, receivedAt: at + 150 },
-    { ...sibling, receivedAt: at + 150 },
-  ]);
-  const reassembled = rows(at + 300, [{ ...older, receivedAt: at }], [gap(sibling.time, at)]);
-  expect(reassembled.find((bar) => bar.startAt === older.time)).toMatchObject({
-    high: 5000,
-    availableAt: at + 200,
-  });
-  expect(reassembled.find((bar) => bar.startAt === sibling.time).availableAt).toBe(at + 100);
-  // A confirmed gap can arrive before the first price for its bucket.
-  const absent = { ...candles.at(-97), volume: null };
-  rows(at + 400, [], [gap(absent.time, at + 350)]);
-  observe = createStructureHistory(observe.checkpoint());
-  expect(
-    rows(at + 500, [{ ...absent, receivedAt: at }]).find((bar) => bar.startAt === absent.time),
-  ).toBeUndefined();
-  expect(
-    rows(at + 600, [{ ...absent, receivedAt: at + 700 }]).find(
-      (bar) => bar.startAt === absent.time,
-    ),
-  ).toBeUndefined();
-  expect(
-    rows(at + 800, [{ ...absent, receivedAt: at + 650 }]).find(
-      (bar) => bar.startAt === absent.time,
-    ),
-  ).toMatchObject({ close: absent.close, availableAt: at + 800 });
-});
-
 it('rejects truncated or inconsistent saved evidence as a unit before restoring any timeframe', () => {
   const first = createStructureHistory();
   expect(() => createStructureHistory(first.checkpoint())).not.toThrow();
@@ -209,7 +159,7 @@ it('rejects truncated or inconsistent saved evidence as a unit before restoring 
       data.series[0].frames[3][0][4] = -1;
     },
     (data) => {
-      data.series[0].sourceId = 'cf-brti';
+      data.series[0].sourceId = 'other-market';
     },
     (data) => {
       data.series.push(data.series[0]);
@@ -248,7 +198,7 @@ it('retains a same-source historical page outside a cold live tail, including af
   const detached = reader.currentSnapshot(spot, 'original-recording');
   detached.bars[60][0].high++;
   expect(reader.currentSnapshot(spot, 'original-recording')).toEqual(restored);
-  expect(reader.currentSnapshot(index, 'original-recording')).toBeNull();
+  expect(reader.currentSnapshot('other-market', 'original-recording')).toBeNull();
   expect(reader.checkpoint()).toEqual(checkpoint);
 });
 
@@ -294,45 +244,6 @@ it('preserves cached coverage during an empty live poll but withdraws a formerly
   expect(withheld.bars[3600]).toHaveLength(11);
   const later = spotInput(at + 600, candles.slice(-7));
   expect(history(later.snapshot, later.series).bars[3600]).toHaveLength(12);
-});
-
-it('withdraws the correct BRTI minute for a disputed second exactly at its closing boundary', () => {
-  const history = createStructureHistory(),
-    priceInput = createChartPriceInput(hour);
-  const minutes = candles.map(({ time }) => {
-    const open = 100 + (time - start + 1000) / minute,
-      close = 100 + (time - start + minute) / minute;
-    return { time, open, low: open, high: close, close, volume: null };
-  });
-  const samples = Array.from({ length: 75 }, (_, i) => {
-    const time = at - 1000 - (74 - i) * 1000;
-    return { time, price: 100 + (time - start) / minute };
-  });
-  const run = (rows, cutoff) =>
-    priceInput({
-      sourceId: index,
-      asOf: cutoff,
-      benchmark: {
-        source: 'CF Benchmarks BRTI',
-        status: 'live',
-        receivedAt: cutoff,
-        samples: rows,
-      },
-      benchmarkAvailableAt: cutoff,
-    });
-  const conflict = run([...samples, { ...samples.at(-1), price: 9000 }], at);
-  const changed = history(conflict.snapshot, conflict.series, {
-    [index]: { sourceId: index, minutes, receivedAt: at, availableAt: at },
-  });
-  expect(changed.bars[3600]).toHaveLength(11);
-  expect(changed.bars[60].at(-1).startAt).toBe(minutes.at(-2).time);
-  const resolved = run(samples, at + 500);
-  const fresh = history(resolved.snapshot, resolved.series);
-  expect(fresh.bars[3600]).toHaveLength(12);
-  expect(fresh.bars[60].at(-1)).toMatchObject({
-    startAt: minutes.at(-1).time,
-    availableAt: at + 500,
-  });
 });
 
 it('honors the latest explicitly withdrawn minute when a separate direct parent bar has an intervening vintage', () => {

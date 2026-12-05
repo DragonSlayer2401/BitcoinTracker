@@ -115,7 +115,12 @@ const score = async (snapshotPath, expectedDigest) => {
     endAt,
     asOf,
     scheduled: rounds.length,
-    source: snapshot.evidence.source,
+    source: {
+      storage: snapshot.evidence.source.storage,
+      tables: snapshot.evidence.source.tables.filter(
+        (name) => name.startsWith('round_') || name === 'chart_evidence_events',
+      ),
+    },
     openings: evaluateRoundOpenings({ rounds, asOf }),
     monitoring: getRoundMonitoringEvaluation({ rounds, asOf }),
     embargoRounds: rounds.length - folds.reduce((sum, fold) => sum + fold.scheduled, 0),

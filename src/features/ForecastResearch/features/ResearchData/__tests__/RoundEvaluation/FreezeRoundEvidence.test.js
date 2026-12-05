@@ -67,6 +67,8 @@ const reference = {
   referenceSource: { id: 'cf-brti' },
   closingWindow: { endAt: round.expiresAt },
   targetValue: '50000.00',
+  receivedAt: round.startsAt + 900,
+  marketReceivedAt: round.startsAt + 950,
   availableAt: round.startsAt + 1000,
 };
 let directory;
@@ -93,10 +95,7 @@ beforeEach(() => {
     CREATE TABLE round_opening_conflicts(round_key TEXT,kind TEXT,observed_at INTEGER,content_hash TEXT);
     CREATE TABLE round_monitoring_assessments(sequence INTEGER PRIMARY KEY,round_key TEXT, observed_at INTEGER,issued_at INTEGER,payload TEXT);
     CREATE TABLE chart_evidence_events(sequence INTEGER PRIMARY KEY,event_id TEXT,event TEXT,recorded_at INTEGER,payload TEXT,content_hash TEXT);
-    CREATE TABLE advisor_advice(id TEXT,evaluated_at INTEGER,action TEXT,summary_payload TEXT,summary_hash TEXT);
-    CREATE TABLE advisor_events(sequence INTEGER PRIMARY KEY,id TEXT,advice_id TEXT,kind TEXT,recorded_at INTEGER,
-      summary_payload TEXT,summary_hash TEXT,payload TEXT,content_hash TEXT);
-    CREATE TABLE paper_events(id TEXT,kind TEXT,recorded_at INTEGER,payload TEXT,content_hash TEXT);`);
+    `);
 });
 afterEach(() => {
   db.close();
@@ -139,15 +138,15 @@ testArchive(
       issuedAt: asOf,
       openingIssuedAt: issuedAt,
       outcome,
-      positions: [],
       thesis: {},
     };
+    const archivedAssessment = JSON.stringify({ ...monitor, positions: [{ action: 'SELL UP' }] });
     db.prepare('INSERT INTO round_monitoring_assessments VALUES(?,?,?,?,?)').run(
       1,
       round.key,
       monitor.observedAt,
       asOf,
-      JSON.stringify(monitor),
+      archivedAssessment,
     );
     const event = JSON.stringify(receipt);
     db.prepare('INSERT INTO chart_evidence_events VALUES(?,?,?,?,?,?)').run(
@@ -185,7 +184,7 @@ testArchive(
         {
           source: 'round_monitoring_assessments',
           sourceRowId: 1,
-          payloadSha256: hash(JSON.stringify(monitor)),
+          payloadSha256: hash(archivedAssessment),
           recordedAt: asOf,
           contract,
           outcome,
@@ -200,6 +199,7 @@ testArchive(
         },
       ],
     });
+    expect(frozen.rounds[0].assessments).toEqual([monitor]);
     expect(frozen.rounds[1].opening).toMatchObject({
       round: second,
       status: 'missed-opening',
@@ -210,88 +210,35 @@ testArchive(
     expect(readFileSync(databasePath)).toEqual(originalDb);
     expect(readFileSync(databasePath + '-wal')).toEqual(originalWal);
     db.exec('ROLLBACK');
+    db.prepare("UPDATE round_openings SET technical='null',content_hash=? WHERE round_key=?").run(
+      hash('null'),
+      round.key,
+    );
+    db.prepare("UPDATE round_opening_decisions SET decision='null' WHERE round_key=?").run(
+      round.key,
+    );
+    db.prepare('UPDATE round_monitoring_assessments SET payload=? WHERE round_key=?').run(
+      JSON.stringify({ ...monitor, thesis: null }),
+      round.key,
+    );
+    const removed = await extract();
+    expect(removed.rounds[0].opening).toMatchObject({ technical: null, decision: null });
+    expect(removed.rounds[0].outcomes[0]).toMatchObject({
+      source: 'round_monitoring_assessments',
+      contract,
+      outcome,
+    });
   },
 );
 
-testArchive(
-  'keeps realized advisor cash separate from verified exchange results and excludes unsupported payouts',
-  async () => {
-    const intent = {
-      id: 'i',
-      positionId: 'p',
-      evaluatedAt: round.startsAt + 3000,
-      contract,
-      action: 'sell',
-      side: 'yes',
-    };
-    const fill = {
-      id: 'i:execution',
-      positionId: 'p',
-      adviceId: 'i',
-      recordedAt: intent.evaluatedAt + 1000,
-      kind: 'fill',
-      action: 'sell',
-      side: 'yes',
-      quantity: 2,
-      netProceeds: 1.2,
-      contract,
-    };
-    const text = JSON.stringify(intent),
-      execution = JSON.stringify(fill);
-    db.prepare('INSERT INTO advisor_advice VALUES(?,?,?,?,?)').run(
-      'i',
-      intent.evaluatedAt,
-      'sell',
-      text,
-      hash(text),
-    );
-    db.prepare('INSERT INTO advisor_events VALUES(?,?,?,?,?,?,?,?,?)').run(
-      1,
-      fill.id,
-      'i',
-      'fill',
-      fill.recordedAt,
-      execution,
-      hash(execution),
-      execution,
-      hash(execution),
-    );
-    const appendSettlement = (id, official) => {
-      const raw = JSON.stringify({
-        id,
-        kind: 'settlement',
-        market,
-        payout: 2,
-        recordedAt: asOf,
-        kalshiOutcome: official,
-      });
-      db.prepare('INSERT INTO paper_events VALUES(?,?,?,?,?)').run(
-        id,
-        'settlement',
-        asOf,
-        raw,
-        hash(raw),
-      );
-    };
-    appendSettlement('verified', outcome);
-    appendSettlement('payout-only', null);
-    const result = await extract();
-    expect(result.rounds[0].fills).toEqual([{ account: 'advisor', intent, event: fill }]);
-    expect(result.rounds[0].outcomes).toEqual([
-      {
-        source: 'paper_events',
-        sourceRowId: 'verified',
-        payloadSha256: db.prepare("SELECT content_hash FROM paper_events WHERE id='verified'").get()
-          .content_hash,
-        recordedAt: asOf,
-        availableAt: asOf,
-        contract,
-        outcome,
-      },
-    ]);
-    expect(result.source.unverifiedLedgerSettlements.paper_events).toBe(1);
-  },
-);
+testArchive('excludes retired account evidence when reading an older chart archive', async () => {
+  db.exec('CREATE TABLE paper_events(kind TEXT, payload TEXT)');
+  db.prepare('INSERT INTO paper_events VALUES(?,?)').run('settlement', JSON.stringify(outcome));
+  const result = await extract();
+  expect(result.source.tables).not.toContain('paper_events');
+  expect(result.rounds[0].outcomes).toEqual([]);
+  expect(result.rounds[0]).not.toHaveProperty('fills');
+});
 
 testArchive(
   'rejects a corrupted original and refuses a partial interval or an unrecognized archive',

@@ -1,4 +1,6 @@
+import { isCoinbaseMinuteSeries } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 import { freezeEvidence } from './chartPatterns.utils.js';
+import { ZONE_PREDICTION } from '../zoneDetection.config.js';
 import { getPricePathEvidence } from './pricePathEvidence.utils.js';
 
 const version = 'technical-price-paths-v1';
@@ -141,11 +143,10 @@ const buildScenarios = (anchor, evidence) => {
     if (extension === objective) refs.push(formation.id);
     // A measured weakening boundary or aligned compression can release faster
     // than an established rejection. This tempo is a heuristic assumption.
-    const holds =
-      boundary.strength === 'strengthening' ||
-      boundary.strength === 'repeated_rejection' ||
-      (boundary.trendlineContact && boundary.alignedHigherLevels.length > 0);
-    const pace = boundary.strength === 'deteriorating' ? 1.25 : holds ? 0.8 : 1;
+    const pace =
+      boundary.strength === 'deteriorating'
+        ? 1 + 0.25 * (boundary.relevance ?? 0)
+        : 1 - 0.2 * (boundary.relevance ?? 0);
     const contact = (near - anchor) * side > 0 ? near : anchor;
     const retreat = (contact - center) * side > 0 ? center : oppositeRangeEdge;
     add('rejection_' + suffix, -side, [contact, retreat], outside, [boundary.id]);
@@ -182,6 +183,7 @@ const choosePrimary = (evidence, paths, rangeKind, price) => {
   const chartSide = signOf(outlook);
   const regimeSide = signOf(regime);
   if (
+    evidence.contestedLevelNearby ||
     formation?.competing ||
     confirmation === 'contradicted' ||
     (formation?.state === 'confirmed' && chartSide && signOf(formation.direction) !== chartSide)
@@ -209,7 +211,11 @@ const choosePrimary = (evidence, paths, rangeKind, price) => {
     return reversal;
   if (
     near &&
-    ['strengthening', 'repeated_rejection'].includes(boundary.strength) &&
+    ['rejection', 'repeated-rejection', 'failed-breakout', 'failed-breakdown', 'retest'].includes(
+      boundary.reaction,
+    ) &&
+    boundary.confirmationStatus === 'confirmed' &&
+    boundary.relevance >= ZONE_PREDICTION.minimumReversalWeight &&
     projectionStrength !== 'supported' &&
     exists('rejection_' + suffix)
   )
@@ -222,8 +228,7 @@ const choosePrimary = (evidence, paths, rangeKind, price) => {
   const breakout = up ? 'breakout' : 'breakdown';
   if (
     near &&
-    (boundary.strength === 'deteriorating' ||
-      descriptors.includes(breakout) ||
+    (descriptors.includes(breakout) ||
       (descriptors.includes('compression') &&
         chartSide === side &&
         confirmation === 'supported')) &&
@@ -315,7 +320,7 @@ export const createPricePathForecast = (issue, structure, { remainingMs } = {}) 
   )
     ? null
     : issue?.anchor;
-  const series = issue?.series;
+  const series = isCoinbaseMinuteSeries(issue?.series) ? issue.series : null;
   const base = {
     schemaVersion: version,
     decisionAt: issue?.decisionAt ?? null,

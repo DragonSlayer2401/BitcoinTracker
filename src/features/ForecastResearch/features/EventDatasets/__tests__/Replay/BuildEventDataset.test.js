@@ -19,7 +19,7 @@ import {
   createMarketMetadata,
   createSeriesMetadata,
   marketStart,
-} from '@/features/SimulatedTrading/features/TradingAdvisor/__tests__/helpers/marketRulesFixtures';
+} from '@/features/MarketData/features/MarketFeeds/__tests__/helpers/marketRulesFixtures';
 import { runEventDatasetCommand } from '../../../../../../../scripts/build-events.runtime';
 
 jest.mock('server-only', () => ({}));
@@ -41,12 +41,7 @@ afterEach(async () => {
 });
 
 // Synthetic recordings only; these prices and outcomes are not historical or performance evidence.
-const fixtureInputs = ({
-  missingSample = false,
-  outcome = true,
-  unsupported = false,
-  lateLevel = false,
-} = {}) => {
+const fixtureInputs = ({ outcome = true, unsupported = false, lateLevel = false } = {}) => {
   const market = createMarketMetadata(
     unsupported ? { rules_secondary: 'Unsupported synthetic contract terms.' } : {},
   );
@@ -71,17 +66,6 @@ const fixtureInputs = ({
   ];
   for (const [index, minutes] of horizons.entries()) {
     const receivedAt = closeAt - minutes * 60_000;
-    const payload = Array.from({ length: 900 }, (_, second) => ({
-      time: receivedAt - (899 - second) * 1000,
-      value: '50000.12',
-    }));
-    if (missingSample) payload.splice(100, 1);
-    inputs.push({
-      kind: 'benchmark-rest',
-      resourcePath: '/cfbenchmarks/values?id=BRTI&maxResolution=PER_SECOND',
-      receivedAt,
-      rawPayload: JSON.stringify({ data: { payload } }),
-    });
     inputs.push({
       kind: 'book-frame',
       receivedAt,
@@ -162,14 +146,14 @@ test('build → inspect → replay produces identical artifacts with five horizo
   expect(result.manifest.counts).toEqual({ events: 1, snapshots: 5, labels: 1 });
   const inspected = await inspectEventDataset(output);
   expect(inspected.verified).toBe(true);
-  expect(inspected.quality.featureReadySnapshots).toBe(5);
+  expect(inspected.quality.featureReadySnapshots).toBe(0);
   const snapshots = (await readFile(path.join(output, 'snapshots.jsonl'), 'utf8'))
     .trim()
     .split('\n')
     .map(JSON.parse);
   expect(snapshots.map((snapshot) => snapshot.horizonMinutes)).toEqual(horizons);
   expect(
-    snapshots.every((snapshot) => snapshot.schemaVersion === 'event-feature-snapshot-v1'),
+    snapshots.every((snapshot) => snapshot.schemaVersion === 'event-feature-snapshot-v2'),
   ).toBe(true);
   const labels = JSON.parse((await readFile(path.join(output, 'labels.jsonl'), 'utf8')).trim());
   expect(labels).toMatchObject({
@@ -212,13 +196,6 @@ test('changing future prices, reference revisions, book quotes and final outcome
   const decisionAt = closeAt - 12 * 60_000;
   const changed = inputs.map((input) => {
     if (input.receivedAt <= decisionAt) return input;
-    if (input.kind === 'benchmark-rest') {
-      const payload = JSON.parse(input.rawPayload);
-      payload.data.payload.forEach((sample) => {
-        sample.value = '59999.99';
-      });
-      return { ...input, rawPayload: JSON.stringify(payload) };
-    }
     if (input.kind === 'book-frame') {
       const payload = JSON.parse(input.rawPayload);
       payload.msg.yes_dollars_fp = [['0.1000', '99.25']];
@@ -240,7 +217,7 @@ test('changing future prices, reference revisions, book quotes and final outcome
   const second = buildEventDataset({ records: normalize(changed) });
   expect(JSON.stringify(second.snapshots[0])).toBe(JSON.stringify(first.snapshots[0]));
   expect(second.labels).not.toEqual(first.labels);
-  expect(second.snapshots[1].modelInputs.reference.latest.value).toBe('59999.99');
+  expect(second.snapshots[1].tradingInputs).not.toEqual(first.snapshots[1].tradingInputs);
 });
 
 test('actual opening-reference availability and later corrections are visible only after receipt', () => {
@@ -327,9 +304,8 @@ test('missing samples, excluded contracts, unresolved outcomes and unavailable d
   expect(dataset.events).toHaveLength(2);
   expect(dataset.quality.unresolvedEvents).toHaveLength(2);
   expect(dataset.quality.excludedEvents).toHaveLength(2);
-  expect(dataset.quality.missingReferenceSamples.length).toBeGreaterThan(0);
+  expect(dataset.snapshots[0].quality.reasons).toContain('coinbase_price_missing_or_stale');
   expect(dataset.quality.inadequateHistoricalDepth).toHaveLength(5);
-  expect(dataset.events[0].referenceCoverage.closing.missingSamples).toBe(60);
   expect(dataset.labels).toEqual([]);
   expect(dataset.snapshots).toHaveLength(5);
 });
@@ -378,11 +354,9 @@ test('book gaps and stale inputs remain unavailable in replay; quote changes do 
 
 test('history fetch uses documented fallback and preserves missing entitlement and actual fetch availability', async () => {
   const retrievedAt = closeAt + 7200_000;
-  const hour = Math.floor(marketStart / 3600_000) * 3600_000;
   const calls = [];
   const supplement = await fetchKalshiEventHistory({
     tickers: [ticker],
-    referenceHours: [hour],
     now: () => retrievedAt,
     request: async (resourcePath) => {
       getKalshiReadResource(resourcePath);
@@ -398,11 +372,15 @@ test('history fetch uses documented fallback and preserves missing entitlement a
             expiration_value: '50000.12',
           }),
         };
-      return { data: { payload: [{ time: hour + 1000, value: '5.000012e4' }] } };
+      throw new Error('Unexpected historical resource.');
     },
   });
-  expect(calls).toContain(`/historical/markets/${ticker}`);
-  expect(supplement.coverage.referenceHours[0].missingSeconds).toBe(3599);
+  expect(calls).toEqual([
+    '/series/KXBTC15M',
+    `/markets/${ticker}`,
+    `/historical/markets/${ticker}`,
+  ]);
+  expect(supplement.coverage.referenceHours).toEqual([]);
   const filename = path.join(directory, 'history.json');
   await writeFile(filename, JSON.stringify(supplement));
   const sourceData = await loadEventDatasetSources({ historicalFiles: [filename] });
@@ -416,7 +394,7 @@ test('history fetch uses documented fallback and preserves missing entitlement a
   expect(
     dataset.snapshots.every(
       (snapshot) =>
-        snapshot.contract === null && snapshot.modelInputs.reference.observations.length === 0,
+        snapshot.contract === null && snapshot.modelInputs.spot.observations.length === 0,
     ),
   ).toBe(true);
   expect(dataset.labels[0]).toMatchObject({
@@ -426,18 +404,25 @@ test('history fetch uses documented fallback and preserves missing entitlement a
   });
   expect(dataset.quality.inadequateHistoricalDepth).toHaveLength(5);
   const denied = await fetchKalshiEventHistory({
-    tickers: [],
-    referenceHours: [hour],
+    tickers: [ticker],
     now: () => retrievedAt,
     request: async (resourcePath) => {
       if (resourcePath.startsWith('/series/')) return createSeriesMetadata();
       throw Object.assign(new Error('Synthetic entitlement denial.'), { status: 403 });
     },
   });
-  expect(denied.requests.some((request) => request.status === 'unauthorized')).toBe(true);
+  const fetchHistory = jest.fn();
   await expect(
-    fetchKalshiEventHistory({ tickers: [], referenceHours: [retrievedAt], now: () => retrievedAt }),
-  ).rejects.toThrow(/UTC-hour/);
+    runEventDatasetCommand(
+      ['history', '--output', filename, '--reference-hour', '2026-12-01T10:00:00Z'],
+      { fetchHistory },
+    ),
+  ).rejects.toThrow(/reference-hour/);
+  expect(fetchHistory).not.toHaveBeenCalled();
+  expect(denied.requests.some((request) => request.status === 'unauthorized')).toBe(true);
+  await expect(fetchKalshiEventHistory({ tickers: [], now: () => retrievedAt })).rejects.toThrow(
+    /at least one KXBTC15M ticker/,
+  );
 });
 
 test('an incomplete or clock-regressed source is reported without silently admitting its partial data', async () => {
@@ -469,9 +454,16 @@ test('tampered dataset output fails inspection rather than replaying modified la
   );
   await writeFile(path.join(output, 'labels.jsonl'), '{}\n');
   await expect(inspectEventDataset(output)).rejects.toThrow(/checksum/);
+  const manifestFile = path.join(output, 'manifest.json');
+  const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+  await writeFile(
+    manifestFile,
+    JSON.stringify({ ...manifest, schemaVersion: 'event-dataset-manifest-v1' }),
+  );
+  await expect(inspectEventDataset(output)).rejects.toThrow(/unsupported/i);
 });
 
-test('a recorded Coinbase feed joins as a proxy with original receipt times and stays separate from BRTI', async () => {
+test('a recorded Coinbase price joins contract and book data at its original receipt time', async () => {
   const at = closeAt - 12 * 60_000;
   let now = at;
   const store = await createSpotRecordingStore({
@@ -537,10 +529,17 @@ test('a recorded Coinbase feed joins as a proxy with original receipt times and 
   const observed = createEventReplay({ records: loaded.records }).asOf(ticker, at);
   expect(observed.modelInputs.spot).toMatchObject({
     available: true,
-    sourceKind: 'proxy',
+    sourceKind: 'spot',
     latest: { price: '49999.12', receivedAt: at },
   });
-  expect(observed.modelInputs.reference.latest.value).toBe('50000.12');
+  expect(Object.keys(observed.modelInputs)).toEqual(['spot']);
+  expect(
+    createEventReplay({ records: loaded.records }).asOf(ticker, at + 6000).modelInputs.spot,
+  ).toMatchObject({
+    available: false,
+    latest: null,
+    reason: 'heartbeat_missing_or_stale',
+  });
   expect(observed.modelInputs.spot.latest.originalAvailability).toBe('synthetic-receipt');
 });
 
@@ -563,33 +562,7 @@ test('a successful historical fallback diagnostic does not exclude an otherwise 
       { sourceId: 'history', ticker, code: 'historical_request_unavailable', status: 'missing' },
     ],
   });
-  expect(dataset.events[0].status).toBe('ready');
+  expect(dataset.events[0].resolutionStatus).toBe('resolved');
+  expect(dataset.events[0].reasons).not.toContain('historical_request_unavailable');
   expect(dataset.quality.sourceIssues).toHaveLength(1);
-});
-
-test('coverage uses the latest locally known reference revision, and unresolved events remain represented', () => {
-  const inputs = fixtureInputs({ outcome: false });
-  const reference = (receivedAt, repeated) => ({
-    kind: 'benchmark-rest',
-    resourcePath: '/cfbenchmarks/values?id=BRTI',
-    receivedAt,
-    rawPayload: JSON.stringify({
-      data: {
-        payload: [{ time: closeAt - 1000, value: '50001', repeatOfPreviousValue: repeated }],
-      },
-    }),
-  });
-  const revised = [
-    ...inputs,
-    reference(closeAt - 1000, false),
-    reference(closeAt - 500, true),
-  ].sort((left, right) => left.receivedAt - right.receivedAt);
-  const dataset = buildEventDataset({ records: normalize(revised) });
-  expect(dataset.events[0]).toMatchObject({
-    status: 'unresolved',
-    resolutionStatus: 'unresolved',
-    referenceCoverage: { closingKnownAtClose: { observedSamples: 0, missingSamples: 60 } },
-  });
-  expect(dataset.snapshots.every((snapshot) => snapshot.eligibility.featureReady)).toBe(true);
-  expect(dataset.labels).toEqual([]);
 });

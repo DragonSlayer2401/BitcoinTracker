@@ -60,7 +60,7 @@ async function getResearchTransaction(client, mode, { retryBusy = true } = {}) {
     throw error;
   }
   // Releasing the reservation only after the transaction ends prevents independent
-  // research, paper-trading and adviser queues from fighting their own SQLite locks.
+  // local writers from fighting their own SQLite locks.
   return {
     execute: (...args) => transaction.execute(...args),
     executeMultiple: (...args) => transaction.executeMultiple(...args),

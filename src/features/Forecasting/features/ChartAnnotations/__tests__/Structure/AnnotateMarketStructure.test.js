@@ -77,7 +77,7 @@ it.each([
   ['resistance', 'support', formation],
   ['support', 'resistance', formation.map(([o, h, l, c]) => [200 - o, 200 - l, 200 - h, 200 - c])],
 ])(
-  'follows the original %s band through a break, %s retest and reclaim',
+  'follows the original %s band through a break, %s acceptance and a close inside the band',
   (side, reverse, prices) => {
     const prefix = replayPrices(prices);
     const original = prefix[4].frame.levels.zones.find(
@@ -94,11 +94,15 @@ it.each([
       geometry: {
         type: 'band',
         points: [
-          { time: original.detectedAt, lower: original.lower, upper: original.upper },
+          { time: original.originalAnchor.time, lower: original.lower, upper: original.upper },
           { time: original.versionIssuedAt, lower: original.lower, upper: original.upper },
         ],
       },
-      evidence: { originalAnchor: original.originalAnchor, currentRole: side },
+      evidence: {
+        originalAnchor: original.originalAnchor,
+        currentRole: side,
+        confirmationStatus: 'provisional',
+      },
     });
     expect(bandAt(11).evidence.strength).toMatchObject({
       distinctTests: 3,
@@ -110,8 +114,8 @@ it.each([
       evidence: { currentRole: reverse },
     });
     expect(bandAt(14)).toMatchObject({
-      state: 'reclaimed',
-      evidence: { currentRole: side, originalAnchor: original.originalAnchor },
+      state: 'role_reversed',
+      evidence: { currentRole: reverse, originalAnchor: original.originalAnchor },
     });
     const events = prefix[14].annotations.filter(
       (row) => row.kind === 'event-marker' && row.groupId === original.id,
@@ -139,6 +143,35 @@ it.each([
     });
   },
 );
+
+it('draws the frozen detector bounds and fitted pivots on the first batched receipt', () => {
+  const { input, frame, annotations } = replayPrices(formation, (rows) => [rows.at(-1)])[0];
+  const bands = annotations.filter((row) => row.kind === 'price-zone');
+  expect(bands.length).toBeGreaterThan(0);
+  for (const zone of frame.levels.zones) {
+    const band = bands.find((row) => row.entityId === zone.id);
+    expect(band).toMatchObject({
+      detectedAt: input.asOf,
+      availableAt: input.asOf,
+      evidence: {
+        classification: zone.classification,
+        confirmationStatus: zone.confirmationStatus,
+        strength: zone.strength,
+      },
+      explanation: zone.classificationReason,
+    });
+    const pivotPoints = zone.pivotPoints
+      .map(({ time, price }) => ({ time, price }))
+      .sort((a, b) => a.time - b.time);
+    expect(band.geometry.pivots).toEqual(pivotPoints);
+    expect(band.geometry.points).toEqual([
+      { time: pivotPoints[0].time, lower: zone.lower, upper: zone.upper },
+      { time: input.asOf, lower: zone.lower, upper: zone.upper },
+    ]);
+    expect(pivotPoints[0].time).toBeLessThan(input.asOf);
+  }
+  expect(getStructureAnnotations({ ...input, asOf: input.asOf - 1 })).toEqual([]);
+});
 
 it('separates the swing extremum from its confirmation and anchors structural breaks to their source closes', () => {
   const prices = [
@@ -252,7 +285,7 @@ it('evaluates detector-fitted lines against the same confirmed source pivots and
     }),
   ).toEqual([]);
   expect(
-    getStructureAnnotations({ ...input, series: { ...input.series, sourceId: 'cf-brti' } }),
+    getStructureAnnotations({ ...input, series: { ...input.series, sourceId: 'other-source' } }),
   ).toEqual([]);
   const zone = frame.levels.zones[0];
   const future = { ...zone, versionIssuedAt: input.asOf + 1 };

@@ -1,6 +1,6 @@
 import { createLiveChartSession } from '../../../LiveEstimates/utils/liveChartForecast.utils';
 import { createTechnicalStructureTracker } from '../../../TechnicalForecast/utils/technicalStructure.utils';
-import { coinbaseFeeds, indexFeeds, marketStart } from '../helpers/openingFixtures';
+import { coinbaseFeeds, marketStart } from '../helpers/openingFixtures';
 import {
   createNextRoundDecision,
   createNextRoundTechnical,
@@ -21,33 +21,31 @@ const predict = (feeds, time = cutoff) => {
   return createNextRoundTechnical(round, sample, structure, prices);
 };
 const sparse = (prices, at = cutoff) => {
-  const feeds = indexFeeds(at);
-  const rows = prices.map((value, index) => ({
-    time: at - (prices.length - index - 1) * 1000,
-    value: String(value),
-  }));
+  const last = Math.floor(at / 60_000) * 60_000;
   return {
-    ...feeds,
-    presentationBenchmark: {
-      ...feeds.presentationBenchmark,
-      samples: rows.map(({ time, value }) => ({ time, price: Number(value) })),
-    },
-    chartReferenceBatch: { receivedAt: at, rows },
+    candlesAvailableAt: at,
+    candles: prices.map((price, i) => ({
+      time: last - (prices.length - i) * 60_000,
+      open: price,
+      high: price,
+      low: price,
+      close: price,
+      volume: 1,
+    })),
   };
 };
 
 it.each([
   [0.02, 'UP'],
   [-0.02, 'DOWN'],
-])('issues a round direction from a receipt-dated index trend with step %s', (step, side) => {
-  const technical = predict(indexFeeds(cutoff, 50_000, step));
+])('issues a round direction from a receipt-dated Coinbase trend with step %s', (step, side) => {
+  const technical = predict(sparse([50_000 - step, 50_000]));
   const decision = createNextRoundDecision(round, technical, cutoff + 700);
   expect(technical).toMatchObject({
     schemaVersion: 'round-opening-technical-v2',
     decisionAt: cutoff,
-    series: { sourceId: 'cf-brti' },
+    series: { sourceId: 'coinbase-btc-usd' },
     anchor: { price: 50_000, eventAt: cutoff, availableAt: cutoff },
-    anchorReceipt: { value: '50000', receivedAt: cutoff, availableAt: cutoff },
     trend: { side, targetStartsAt: marketStart, targetExpiresAt: round.expiresAt },
   });
   expect(decision).toMatchObject({
@@ -65,7 +63,7 @@ it.each([
 });
 
 it('compares a trained chart forecast inside the upcoming round after a projected reversal before its opening', () => {
-  const { sample, prices, structure } = observe(indexFeeds(cutoff));
+  const { sample, prices, structure } = observe(coinbaseFeeds(cutoff, 50_000));
   const forecasts = sample.issue.forecasts.map((row) => ({
     ...row,
     mode: 'trained',
@@ -88,59 +86,38 @@ it('compares a trained chart forecast inside the upcoming round after a projecte
   });
 });
 
-it('uses the direction of sparse observed prices and preserves an exact revision when the structure is cold', () => {
-  const feeds = sparse([50_100, 50_050]);
-  const technical = predict(feeds);
-  expect(technical).toMatchObject({
-    anchorReceipt: { value: '50050', revisionId: expect.any(String) },
+it('uses sparse Coinbase closing prices when the structure is cold', () => {
+  expect(predict(sparse([50_100, 50_050]))).toMatchObject({
+    anchor: { price: 50_050, eventAt: cutoff, availableAt: cutoff },
     pricePaths: { status: 'unavailable' },
-    trend: { side: 'DOWN', method: 'observed_price_trend', comparison: { price: 50100 } },
-  });
-  const numericOnly = predict({ ...feeds, chartReferenceBatch: null });
-  expect(numericOnly).toMatchObject({
-    anchorReceipt: null,
-    anchor: { price: 50050, receivedAt: cutoff },
-    trend: { side: 'DOWN', observationCount: 2 },
+    trend: { side: 'DOWN', method: 'observed_price_trend', comparison: { price: 50_100 } },
   });
 });
 
-it('uses newer individual index readings when the selected native candle series is stale', () => {
-  const { sample, prices, structure } = observe({
-    ...coinbaseFeeds(cutoff - 300_000),
-    ...sparse([50001, 50000]),
-    chartReferenceBatch: null,
+it('uses a validated Coinbase tape when the latest Coinbase candle is flat', () => {
+  const { sample, prices, structure } = observe(sparse([50_000]));
+  const spotTrades = [50_010, 50_000].map((price, i) => ({
+    sourceId: 'coinbase-btc-usd',
+    instrument: 'BTC-USD',
+    price,
+    time: cutoff - (2 - i) * 100,
+    receivedAt: cutoff,
+    availableAt: cutoff,
+  }));
+  const forecast = (trades) =>
+    createNextRoundTechnical(round, { ...sample, spotTrades: trades }, structure, prices);
+  expect(forecast(spotTrades)).toMatchObject({
+    series: { construction: 'trade-history' },
+    trend: { side: 'DOWN', preferredTie: { sourceId: 'coinbase-btc-usd' } },
   });
-  expect(sample.issue.series.sourceId).toBe('coinbase-btc-usd');
-  expect(createNextRoundTechnical(round, sample, structure, prices)).toMatchObject({
-    series: { sourceId: 'cf-brti' },
-    anchor: { price: 50000 },
-    trend: { side: 'DOWN' },
-    chart: { roundHorizon: null },
-  });
-});
-
-it('drops a disputed index second, retaining the direction from the other original receipts', () => {
-  const { sample, prices, structure } = observe(sparse([50003, 50002, 50001]));
-  const latest = sample.observations.at(-1);
-  const dispute = {
-    ...latest,
-    revision: 2,
-    supersedesRevisionId: latest.revisionId,
-    revisionId: 'cf-brti:' + cutoff + ':2',
-    value: '60000',
-    rawValue: '60000',
-  };
-  const technical = createNextRoundTechnical(
-    round,
-    { ...sample, observations: [...sample.observations, dispute] },
-    structure,
-    prices,
-  );
-  expect(technical).toMatchObject({
-    anchor: { eventAt: cutoff - 1000, price: 50002 },
-    anchorReceipt: { revisionId: sample.observations[1].revisionId },
-    trend: { side: 'DOWN', observationCount: 2 },
-  });
+  for (const invalid of [
+    { instrument: 'ETH-USD' },
+    { receivedAt: cutoff + 1 },
+    { time: cutoff - 25_000 },
+  ])
+    expect(forecast(spotTrades.map((trade) => ({ ...trade, ...invalid }))).trend.method).toBe(
+      'single_observation_tie_up',
+    );
 });
 
 it('prefers an older directional candle over a newer flat price when both feeds are stale', () => {
@@ -167,7 +144,6 @@ it('uses Coinbase closes on their own price basis and discloses the tie when pri
   const technical = predict({ ...candles, candles: falling });
   expect(technical).toMatchObject({
     series: { sourceId: 'coinbase-btc-usd' },
-    anchorReceipt: null,
     trend: { side: 'DOWN', method: 'observed_price_trend' },
   });
   const oneCandle = { ...candles, candles: [falling.at(-1)] };
@@ -175,10 +151,6 @@ it('uses Coinbase closes on their own price basis and discloses the tie when pri
     side: 'DOWN',
     method: 'observed_candle_body',
     comparison: { open: 50009, close: 50008, availableAt: cutoff },
-  });
-  expect(predict({ ...indexFeeds(cutoff, 50000, 0), ...oneCandle })).toMatchObject({
-    series: { sourceId: 'coinbase-btc-usd' },
-    trend: { side: 'DOWN', method: 'observed_candle_body' },
   });
   for (const [prices, method] of [
     [[50000], 'single_observation_tie_up'],
@@ -198,11 +170,11 @@ it('uses Coinbase closes on their own price basis and discloses the tie when pri
 
 it('withholds an original outside the final minute or until a usable observation has actually arrived', () => {
   expect(predict({})).toBeNull();
-  expect(predict(indexFeeds(cutoff + 1000))).toBeNull();
-  expect(predict(indexFeeds(cutoff - 1), cutoff - 1)).toBeNull();
-  expect(predict(indexFeeds(marketStart), marketStart)).toBeNull();
+  expect(predict(coinbaseFeeds(cutoff + 1000))).toBeNull();
+  expect(predict(coinbaseFeeds(cutoff - 1), cutoff - 1)).toBeNull();
+  expect(predict(coinbaseFeeds(marketStart), marketStart)).toBeNull();
   expect(predict(sparse([50000], marketStart - 1000), marketStart - 1)).toMatchObject({
     decisionAt: marketStart - 1,
-    anchor: { eventAt: marketStart - 1000 },
+    anchor: { eventAt: marketStart - 60_000 },
   });
 });

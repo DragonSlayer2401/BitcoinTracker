@@ -10,10 +10,11 @@ import { createTechnicalStructureTracker } from '@/features/Forecasting/features
 import {
   createSpecifiedMarket,
   marketStart,
-} from '@/features/SimulatedTrading/features/TradingAdvisor/__tests__/helpers/marketRulesFixtures';
+} from '@/features/MarketData/features/MarketFeeds/__tests__/helpers/marketRulesFixtures';
 import { createResearchRepository } from '@/services/research/research.repository';
 import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
 import { createCollectorHealthService } from '@/services/research/collectorHealth.service';
+import { coinbaseFeeds } from '@/features/Forecasting/features/RoundForecast/__tests__/helpers/openingFixtures';
 import { runResearchCollector } from '../../runResearchCollector';
 
 jest.mock('server-only', () => ({}));
@@ -37,39 +38,44 @@ const options = (time = at, price = 50_000) => {
     quantityRuleEvidence: null,
     roundingRuleEvidence: null,
   });
-  const values = Array.from({ length: 360 }, (_, i) => ({
-    time: time - (359 - i) * 1000,
-    value: (price - (359 - i) * 0.02).toFixed(2),
-  }));
-  const samples = values.map((row) => ({ time: row.time, price: Number(row.value) }));
   return {
     once: true,
+    recoveryArchive: null,
     statePath,
     repository,
     now: () => time,
     log: jest.fn(),
     loadModel: async () => ({ model: null }),
     loadMarkets: async () => ({ markets: [market] }),
-    loadBenchmark: async () => ({
-      source: 'CF Benchmarks BRTI',
-      status: 'live',
-      available: true,
-      receivedAt: time,
-      samples,
-      current: samples.at(-1),
-    }),
-    readReferenceBatch: () => ({ receivedAt: time, rows: values.slice(-91) }),
-    loadCandles: async () => [],
+    loadCandles: async () => coinbaseFeeds(time, price).candles,
+    loadTradeForecast: async () => null,
+    loadTicker: async () => null,
+    loadTrade: async () => null,
     loadSpotHistory: () => ({ minutes: [] }),
-    loadIndexHistory: () => ({ minutes: [] }),
     loadMarket: async () => null,
+    loadReviewMarket: async () => null,
   };
 };
 
-it('predicts the next round before open and preserves that call across reference binding and a collector restart', async () => {
+it('preserves the next-round call across restarts and scores its journal from the continuous collector', async () => {
   let time = marketStart - 60_000;
   const store = createResearchRepository({ client, now: () => time });
-  const run = (price) => runResearchCollector({ ...options(time, price), repository: store });
+  const loadJournalPrices = jest.fn(async ({ ticker, startsAt, expiresAt }) => ({
+    ticker,
+    startsAt,
+    expiresAt,
+    throughAt: time,
+    highYesBps: 8500,
+    lowYesBps: 5000,
+    complete: false,
+  }));
+  const run = (price, overrides) =>
+    runResearchCollector({
+      ...options(time, price),
+      repository: store,
+      loadJournalPrices,
+      ...overrides,
+    });
   await run(50_090);
   const round = getOpeningRound(marketStart);
   const original = await store.readOpeningRound(round, time);
@@ -91,6 +97,29 @@ it('predicts the next round before open and preserves that call across reference
   await run(45_000);
   expect(await store.readOpeningRound(round, time)).toEqual(linked);
   expect(await store.readRoundAssessment(round, time)).toMatchObject({ round, observedAt: time });
+  expect(loadJournalPrices).not.toHaveBeenCalled();
+  expect((await store.readForecastJournal()).entries[0].status).toBe('pending');
+
+  const controller = new AbortController();
+  await run(45_000, {
+    once: false,
+    signal: controller.signal,
+    sleep: async () => controller.abort(),
+  });
+  expect(loadJournalPrices).toHaveBeenCalledTimes(1);
+  expect(loadJournalPrices).toHaveBeenCalledWith({
+    ticker: linked.decision.reference.ticker,
+    startsAt: round.startsAt,
+    expiresAt: round.expiresAt,
+    asOf: time,
+  });
+  expect((await store.readForecastJournal()).entries[0]).toMatchObject({
+    prediction: 'UP',
+    outcome: null,
+    status: 'correct',
+    resultReason: 'price_threshold',
+  });
+  expect(await store.readOpeningRound(round, time)).toEqual(linked);
 });
 
 it('persists the first usable startup price while contract discovery is still pending', async () => {
@@ -127,31 +156,92 @@ it('persists the first usable startup price while contract discovery is still pe
   }
 });
 
+it.each(['ticker', 'public executions'])(
+  'records independently received spot guidance from %s during collector startup while candle loading is stalled',
+  async (transport) => {
+    let time = marketStart - 60_000;
+    const store = createResearchRepository({ client, now: () => time });
+    const run = (overrides = {}) =>
+      runResearchCollector({ ...options(time, 50090), repository: store, ...overrides });
+    await run();
+    time = marketStart;
+    await run();
+    time += 120000;
+    let release;
+    const delayed = new Promise((resolve) => {
+      release = resolve;
+    });
+    const controller = new AbortController();
+    const trade = { price: 49000, time: time - 100, receivedAt: time };
+    const loadTicker = jest.fn(async () =>
+      transport === 'ticker' ? trade : { ...trade, time: time - 20_001 },
+    );
+    const loadTrade = jest.fn(async () => ({
+      ...trade,
+      sourceId: 'coinbase-btc-usd',
+      instrument: 'BTC-USD',
+      availableAt: time,
+    }));
+    await run({
+      loadTicker,
+      loadTrade,
+      loadCandles: () => delayed,
+      once: false,
+      signal: controller.signal,
+      sleep: async () => {
+        controller.abort();
+        release([]);
+      },
+      loadJournalPrices: async () => null,
+    });
+    expect(loadTicker).toHaveBeenCalledTimes(1);
+    expect(loadTrade).toHaveBeenCalledTimes(transport === 'ticker' ? 0 : 1);
+    const latest = await store.readRoundAssessment(getOpeningRound(time), time);
+    expect(latest).toMatchObject({
+      observedAt: time,
+      thesis: {
+        sourceId: 'coinbase-btc-usd',
+        status: 'unavailable',
+        settlementRisk: {
+          version: 'coinbase-minute-close-risk-v1',
+          currentPrice: trade.price,
+          anchorAt: trade.time,
+          anchorAvailableAt: time,
+        },
+      },
+    });
+  },
+);
+
 it('continues recording and releases the collector lock while optional historical pages are pending', async () => {
   const load = jest.fn(() => new Promise(() => {}));
+  const recoveryArchive = {
+    refresh: jest.fn(() => new Promise(() => {})),
+    restore: jest.fn(() => new Promise(() => {})),
+    read: () => null,
+  };
   const report = await runResearchCollector({
     ...options(),
+    recoveryArchive,
     loadSpotHistory: load,
-    loadIndexHistory: load,
     shutdownTimeoutMs: 1000,
   });
-  expect(load).toHaveBeenCalledTimes(2);
-  expect(report.sourceId).toBe('cf-brti');
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(recoveryArchive.refresh.mock.calls).toEqual([[12]]);
+  expect(report.sourceId).toBe('coinbase-btc-usd');
   expect(report.issuedHorizons).toBeGreaterThan(0);
-  await expect(runResearchCollector(options())).resolves.toMatchObject({ sourceId: 'cf-brti' });
+  await expect(runResearchCollector(options())).resolves.toMatchObject({
+    sourceId: 'coinbase-btc-usd',
+  });
 });
 
-it('archives the regular forecast, stops paper services and releases its lock while opening writes are stalled', async () => {
+it('archives the regular forecast and releases its lock while opening writes are stalled', async () => {
   const input = options();
   const blocked = new Promise(() => {});
   const observeOpeningRound = jest.fn(() => blocked);
-  const paper = { advance: jest.fn(), stop: jest.fn() };
-  const advisor = { advance: jest.fn(), stop: jest.fn() };
   const report = await runResearchCollector({
     ...input,
     repository: { ...repository, observeOpeningRound },
-    paperTradingService: paper,
-    tradingAdvisorService: advisor,
     operationTimeoutMs: 1000,
     shutdownTimeoutMs: 150,
   });
@@ -163,15 +253,11 @@ it('archives the regular forecast, stops paper services and releases its lock wh
     }),
   );
   expect((await repository.readChartEvidence({ limit: 50 })).rows).toHaveLength(1);
-  expect(
-    [paper, advisor].every(
-      (service) =>
-        service.advance.mock.calls.length === 1 && service.stop.mock.calls[0]?.[0] === 'stopped',
-    ),
-  ).toBe(true);
   expect(input.log).toHaveBeenCalledWith('Round opening storage shutdown timed out.');
   await expect(readFile(statePath + '.lock')).rejects.toMatchObject({ code: 'ENOENT' });
-  await expect(runResearchCollector(options())).resolves.toMatchObject({ sourceId: 'cf-brti' });
+  await expect(runResearchCollector(options())).resolves.toMatchObject({
+    sourceId: 'coinbase-btc-usd',
+  });
 });
 
 it('preserves source-specific structural history while saving the upcoming chart trend', async () => {
@@ -180,14 +266,14 @@ it('preserves source-specific structural history while saving the upcoming chart
   await runResearchCollector({ ...input, repository: store });
   const saved = await store.readOpeningRound(getOpeningRound(at + 20_000), at);
   const checkpoint = JSON.parse(
-    gunzipSync(await readFile(statePath + '.structure.cf-brti.json.gz')).toString('utf8'),
+    gunzipSync(await readFile(statePath + '.structure.coinbase-btc-usd.json.gz')).toString('utf8'),
   );
   expect(saved).toMatchObject({
     technicalObservedAt: at,
     technical: { decisionAt: at, trend: { side: 'UP' } },
   });
   expect(checkpoint).toMatchObject({
-    sourceId: 'cf-brti',
+    sourceId: 'coinbase-btc-usd',
     provenance: 'original-recording',
     decisionAt: at,
   });
@@ -206,7 +292,12 @@ it('reports the same-cutoff paths after structural restore when requested and pr
     pricePaths: { status: 'available', decisionAt: at },
     boundaryEvents: { status: 'available' },
     remainingEvents: { horizonMs: 20_000 },
-    pathSettlement: { status: 'available', remainingMs: 20_000, probabilityYes: null },
+    pathSettlement: {
+      status: 'unavailable',
+      remainingMs: 20_000,
+      sourceId: 'coinbase-btc-usd',
+      scenarios: [],
+    },
   });
   expect(diagnostic.pathSettlement.pathIssueId).toBe(diagnostic.pricePaths.id);
   expect(report.settlementStatus).toBe('available');
@@ -233,10 +324,12 @@ it('bounds a stalled structural restore and prevents a late read from starting a
   finishRead(null);
   await delay(0);
   expect(write).not.toHaveBeenCalled();
-  await expect(runResearchCollector(options())).resolves.toMatchObject({ sourceId: 'cf-brti' });
+  await expect(runResearchCollector(options())).resolves.toMatchObject({
+    sourceId: 'coinbase-btc-usd',
+  });
 });
 
-it('continues ticks and stops services while an active structural write retains exclusive ownership until it finishes', async () => {
+it('continues recording while an active structural write retains exclusive ownership until it finishes', async () => {
   const input = options();
   let finishWrite, startWrite;
   const waiting = new Promise((resolve) => {
@@ -247,7 +340,6 @@ it('continues ticks and stops services while an active structural write retains 
   });
   let ticks = 0;
   const controller = new AbortController();
-  const paper = { advance: jest.fn(), stop: jest.fn() };
   const write = jest.fn(async (...args) => {
     startWrite();
     await waiting;
@@ -257,7 +349,6 @@ it('continues ticks and stops services while an active structural write retains 
     ...input,
     once: false,
     signal: controller.signal,
-    paperTradingService: paper,
     now: () => at + ticks * 1000,
     shutdownTimeoutMs: 150,
     structureStorage: { read: () => null, write },
@@ -270,8 +361,6 @@ it('continues ticks and stops services while an active structural write retains 
     await first;
     expect(ticks).toBe(3);
     expect(write).toHaveBeenCalledTimes(1);
-    expect(paper.advance).toHaveBeenCalledTimes(3);
-    expect(paper.stop).toHaveBeenCalled();
     await expect(runResearchCollector(options())).rejects.toThrow('Another collector lock exists');
   } finally {
     finishWrite();
@@ -286,20 +375,18 @@ it('continues ticks and stops services while an active structural write retains 
     await delay(20);
   }
   expect(write).toHaveBeenCalledTimes(1);
-  const file = statePath + '.structure.cf-brti.json.gz';
+  const file = statePath + '.structure.coinbase-btc-usd.json.gz';
   expect(JSON.parse(gunzipSync(await readFile(file)).toString('utf8')).decisionAt).toBe(at);
   await expect(runResearchCollector(options(at + 5000))).resolves.toMatchObject({
-    sourceId: 'cf-brti',
+    sourceId: 'coinbase-btc-usd',
   });
 });
 
-it('keeps the chart issue, simulation callback and durable forecast when structure analysis throws', async () => {
+it('keeps the chart issue and durable forecast when structure analysis throws', async () => {
   const input = options();
   const write = jest.fn();
-  const paper = { advance: jest.fn(), stop: jest.fn() };
   const report = await runResearchCollector({
     ...input,
-    paperTradingService: paper,
     structureStorage: {
       read: () => null,
       write,
@@ -311,28 +398,17 @@ it('keeps the chart issue, simulation callback and durable forecast when structu
     },
   });
   expect(input.log).toHaveBeenCalledWith(
-    expect.stringContaining('Could not analyze cf-brti structure'),
+    expect.stringContaining('Could not analyze coinbase-btc-usd structure'),
   );
   expect(report.settlementStatus).toBe('available');
-  expect(paper.advance).toHaveBeenCalled();
   expect(write).not.toHaveBeenCalled();
   expect((await repository.readChartEvidence({ limit: 50 })).rows).toHaveLength(1);
 });
 
-it('archives real chart issues once per observed minute, serves matching simulation odds, and resolves only from an official result', async () => {
+it('archives real chart issues once per observed minute and resolves only from an official result', async () => {
   const old = '{"recorderId":"old","pendingRows":[{"event":"decision"}]}\n';
   await writeFile(statePath, old);
-  const captures = [];
-  const refused = [];
-  const paperTradingService = {
-    advance: async ({ market, getForecast }) => {
-      captures.push(getForecast({ contract: market, now: at }));
-      refused.push(getForecast({ contract: { ...market, target: market.target + 1 }, now: at }));
-      refused.push(getForecast({ contract: market, now: at + 1 }));
-    },
-    stop: jest.fn(),
-  };
-  const report = await runResearchCollector({ ...options(), paperTradingService });
+  const report = await runResearchCollector(options());
   const {
     rows: [issued],
   } = await repository.readChartEvidence({ limit: 50 });
@@ -342,22 +418,12 @@ it('archives real chart issues once per observed minute, serves matching simulat
     chartIssue: {
       schemaVersion: 'chart-price-forecast-v2',
       decisionAt: at,
-      series: { sourceId: 'cf-brti' },
+      series: { sourceId: 'coinbase-btc-usd' },
       provenance: 'original-recording',
     },
-    settlement: { status: 'available', cutoff: at, quality: 'chart-path-assumption' },
+    settlement: { status: 'available', cutoff: at, quality: 'coinbase-close-projection' },
   });
   expect(report.issuedHorizons).toBeGreaterThan(0);
-  expect(captures).toHaveLength(1);
-  expect(refused).toEqual([null, null]);
-  expect(captures[0]).toMatchObject({
-    available: true,
-    aboveProbability: issued.settlement.probabilityYes,
-    belowProbability: issued.settlement.probabilityNo,
-    provenance: issued.chartIssue.provenance,
-    modelVersion: 'chart-settlement-v1',
-    capturedAt: at,
-  });
   await runResearchCollector(options(at + 1000, 70_000));
   expect((await repository.readChartEvidence({ limit: 50 })).rows).toEqual([issued]);
   const expired = at + 25_000;
@@ -420,13 +486,17 @@ it('drains the exact original outbox after a failed archive write even when a la
   expect(JSON.parse(await readFile(statePath + '.chart.json', 'utf8')).pendingRows).toEqual([]);
 });
 
-it('records a withheld estimate when original BRTI receipts are missing', async () => {
-  const report = await runResearchCollector({ ...options(), readReferenceBatch: () => null });
+it('records a withheld estimate when Coinbase prices are missing', async () => {
+  const report = await runResearchCollector({ ...options(), loadCandles: () => [] });
   expect(report.settlementStatus).toBe('unavailable');
   const {
     rows: [saved],
   } = await repository.readChartEvidence({ limit: 50 });
-  expect(saved.chartIssue.series.sourceId).toBe('cf-brti');
+  expect(saved.chartIssue.series.sourceId).toBe('coinbase-btc-usd');
+  expect(saved.horizonForecasts).toEqual(report.horizonForecasts);
+  expect(saved.horizonForecasts.filter((row) => row.status === 'issued').length).toBe(
+    report.issuedHorizons,
+  );
   expect(saved.settlement).toMatchObject({
     probabilityYes: null,
     probabilityNo: null,
@@ -435,12 +505,12 @@ it('records a withheld estimate when original BRTI receipts are missing', async 
 });
 
 it('resumes technical structure separately from archived forecasts and retains an unreadable checkpoint', async () => {
-  const file = statePath + '.structure.cf-brti.json.gz';
+  const file = statePath + '.structure.coinbase-btc-usd.json.gz';
   const read = async () => JSON.parse(gunzipSync(await readFile(file)).toString('utf8'));
   await runResearchCollector(options());
   const first = await read();
   expect(first).toMatchObject({
-    sourceId: 'cf-brti',
+    sourceId: 'coinbase-btc-usd',
     decisionAt: at,
     provenance: 'original-recording',
   });
@@ -503,41 +573,4 @@ it('retains an invalid sidecar for recovery and does not substitute a new record
   });
   expect(await readFile(statePath + '.chart.json', 'utf8')).toBe(bytes);
   expect((await repository.readChartEvidence({ limit: 50 })).rows).toEqual([]);
-});
-it('recaptures a delayed execution cutoff and withholds when its newly elapsed BRTI second was never observed', async () => {
-  let executionTime = at;
-  const captures = [];
-  const service = {
-    advance: async ({ market, getForecast }) => {
-      captures.push(getForecast({ contract: market, now: at }));
-      executionTime += 1000;
-      captures.push(getForecast({ contract: market, now: executionTime }));
-    },
-    stop: jest.fn(),
-  };
-  await runResearchCollector({
-    ...options(),
-    now: () => executionTime,
-    tradingAdvisorService: service,
-  });
-  expect(captures).toHaveLength(2);
-  expect(captures[0]).toMatchObject({
-    available: true,
-    capturedAt: at,
-    provenance: 'original-recording',
-  });
-  expect(captures[1]).toMatchObject({
-    available: false,
-    capturedAt: at + 1000,
-    aboveProbability: null,
-    belowProbability: null,
-  });
-  const {
-    rows: [issued],
-  } = await repository.readChartEvidence({ limit: 50 });
-  expect(issued.settlement).toMatchObject({
-    cutoff: at,
-    status: 'available',
-    probabilityYes: captures[0].aboveProbability,
-  });
 });

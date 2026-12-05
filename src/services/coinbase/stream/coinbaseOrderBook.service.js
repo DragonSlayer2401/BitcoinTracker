@@ -161,6 +161,7 @@ export function createCoinbaseOrderBook() {
       midpoint,
       spreadBps: ((ask - bid) / midpoint) * 10_000,
       updatedAt: receivedAt,
+      eventAt: eventTime,
       snapshotAt: receivedAt,
       depth,
       depthChange60: baseline

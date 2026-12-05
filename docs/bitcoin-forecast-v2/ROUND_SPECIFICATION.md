@@ -1,5 +1,7 @@
 # Refactor Cryptocurrency Prediction Engine — Round-Based Forecasting, Price Structure, Position Management, and Visual Technical Analysis
 
+The current product uses Coinbase BTC-USD to monitor the original call and estimate its risk at the close. Kalshi publishes the official result. The specification below records earlier requirements, including retired position management, simulated trades and priced exit evaluation. [Current round warnings](FEATURES.md#round-warnings)
+
 ## 1. Fundamental objective
 
 Use Astra with Ultra reasoning and act as a senior quantitative software engineer, technical analysis specialist, and software architect.
@@ -64,7 +66,7 @@ Do not reintroduce or retain obsolete legacy prediction engines, pressure-based 
 
 Remove remaining obsolete legacy forecasting code rather than maintaining competing active implementations.
 
-Preserve useful historical research records, market data infrastructure, technical analysis functionality, volatility calculations, and mathematically correct BRTI settlement mechanics.
+Preserve useful historical research records, market data infrastructure, technical analysis functionality, volatility calculations, and verified Kalshi contract settlement terms.
 
 Maintain cryptocurrency-agnostic architecture wherever practical.
 
@@ -421,7 +423,7 @@ Use statistically coherent price paths or scenario distributions where available
 
 Do not independently generate disconnected future price estimates and pretend that they constitute a coherent price trajectory.
 
-Account for temporal dependence when forecasting BRTI settlement averages.
+Account for temporal dependence when projecting the Coinbase price at the close.
 
 ## Trained forecasting
 
@@ -596,7 +598,7 @@ Account for:
 - Failed recovery attempts.
 - Developing opposing patterns.
 - Historical breakout and recovery behavior.
-- BRTI settlement averaging.
+- Published Kalshi settlement rules.
 - Already observed settlement-window readings.
 
 Estimate the timing distribution of potential recoveries rather than merely checking whether a recovery is physically possible.

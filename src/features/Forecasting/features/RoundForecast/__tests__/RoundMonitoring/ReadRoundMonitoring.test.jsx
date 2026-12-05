@@ -1,5 +1,4 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import Forecasting from '../../../../Forecasting';
 import useRoundMonitoring from '../../hooks/useRoundMonitoring';
 import { getOpeningRound } from '../../utils/roundSchedule.utils';
@@ -9,9 +8,10 @@ const round = getOpeningRound(start);
 const next = getOpeningRound(round.expiresAt);
 const at = start + 66_000;
 const originalFetch = global.fetch;
+const upWarning = 'Confirmed reversal against the original UP call.';
 const response = (assessment) =>
   Promise.resolve({ ok: true, json: () => Promise.resolve({ assessment }) });
-const createAssessment = (entry, time = at) => ({
+const createAssessment = (entry, time = at, side = 'UP') => ({
   schemaVersion: 'round-monitoring-v1',
   id: entry.key + '/' + time,
   observedAt: time,
@@ -20,9 +20,36 @@ const createAssessment = (entry, time = at) => ({
   openingIssuedAt: entry.startsAt,
   openingDecisionAt: entry.startsAt,
   thesis: {
+    side,
+    observedAt: time,
+    settlementRisk: {
+      version: 'coinbase-minute-close-risk-v1',
+      sourceId: 'coinbase-btc-usd',
+      anchorAt: time,
+      side,
+      observedAt: time,
+      status: 'available',
+      adverseProbability: 0.98,
+      adverseProbabilityLowerBound: 0.93,
+      sampleCount: 100,
+      projectedClose: { p10: 58450, p90: 58495 },
+      currentPrice: 58480,
+      target: 58500,
+      requiredAdverseVelocityPerSecond: 0,
+      recoveryGivenCrossing: 0.02,
+    },
+    guidance: 'CONSIDER_EARLY_SALE',
+    guidanceValidUntil: Math.min(entry.expiresAt, time + 60_000),
+    sourceId: 'coinbase-btc-usd',
+    technicalDirection: side === 'UP' ? 'bullish' : 'bearish',
     status: 'invalidated',
-    reason: 'failed_reclaim',
-    regime: 'bearish',
+    reason: 'corroborated_structural_failure',
+    regime: side === 'UP' ? 'bearish' : 'bullish',
+    evidence: {
+      workingFrameSeconds: 60,
+      invalidation: { price: 58518.29, breached: true, consecutiveOutside: 2 },
+      adverseRegime: true,
+    },
     recovery: {
       status: 'adverse',
       observedSlotCount: 10,
@@ -30,23 +57,9 @@ const createAssessment = (entry, time = at) => ({
       remainingMs: 92_000,
     },
   },
-  positions: [
-    {
-      id: 'advisor/1',
-      basis: 'simulated',
-      account: 'advisor',
-      side: 'UP',
-      quantity: 2,
-      action: 'SELL UP',
-      holdingStatus: 'held',
-      reason: 'net_exit_exceeds_hold_value',
-      fillAt: entry.startsAt + 500,
-      economics: { netExitProceeds: 1.23, holdValue: 0.04, fees: 0.01, validUntil: time + 1500 },
-    },
-  ],
 });
 
-const DashboardForecast = ({ now = at, selected = round }) => {
+const DashboardForecast = ({ now = at, selected = round, side = 'UP' }) => {
   const monitoring = useRoundMonitoring(now, selected.startsAt);
   const opening = {
     startsAt: selected.startsAt,
@@ -54,7 +67,7 @@ const DashboardForecast = ({ now = at, selected = round }) => {
       round: selected,
       technicalIssuedAt: selected.startsAt,
       status: 'issued',
-      decision: { side: 'UP', issuedAt: selected.startsAt },
+      decision: { side, issuedAt: selected.startsAt },
     },
   };
   return (
@@ -73,11 +86,107 @@ const forecast = () => {
   return dialog ? within(dialog) : screen;
 };
 const monitored = () => within(forecast().getByRole('region', { name: 'Round monitoring' }));
-const guidance = () => within(screen.getByRole('region', { name: 'Position guidance' }));
+const warnings = () => within(screen.getByRole('region', { name: 'Live round warnings' }));
 const priceCall = () =>
   within(forecast().getByRole('region', { name: 'Original round prediction' }));
 
-it('shows finality for an unfilled order without implying an owned position', async () => {
+it('labels Coinbase risk, the closing price and recovery evidence while preserving Kalshi as the grading source', async () => {
+  const assessment = createAssessment(round, at, 'UP');
+  const risk = assessment.thesis.settlementRisk;
+  Object.assign(risk, {
+    version: 'coinbase-minute-close-risk-v1',
+    sourceId: 'coinbase-btc-usd',
+    reason: 'comparable_coinbase_closes',
+    adverseCount: 100,
+    projectedClose: { p10: 58_450, p90: 58_495 },
+  });
+  assessment.thesis.recovery = {
+    sourceId: 'coinbase-btc-usd',
+    status: 'estimated',
+    requirement: {
+      version: risk.version,
+      side: 'UP',
+      target: risk.target,
+      currentPrice: risk.currentPrice,
+      status: 'available',
+      sampleCount: risk.sampleCount,
+      possibleWins: 0,
+    },
+  };
+  global.fetch = jest.fn(() => response(assessment));
+  render(<DashboardForecast />);
+  expect(
+    await warnings().findByRole('heading', { name: 'Recovery unlikely on Coinbase' }),
+  ).toBeVisible();
+  expect(warnings().getByText(/comparable Coinbase windows/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Forecast details' }));
+  expect(monitored().getByRole('heading', { name: 'Coinbase close estimate' })).toBeVisible();
+  expect(monitored().getByText(/Kalshi reports the official result separately/)).toBeVisible();
+});
+
+it.each(['UP', 'DOWN'])(
+  'shows the independent Coinbase trade direction on a trade-only %s opening',
+  async (side) => {
+    const assessment = createAssessment(round, at, side);
+    Object.assign(assessment.thesis, {
+      sourceId: 'coinbase-btc-usd',
+      monitoringMethod: 'coinbase-trade-trend',
+      settlementRisk: { side, status: 'unavailable', reason: 'fresh_coinbase_trade_required' },
+      guidance: 'HOLD',
+      status: 'deteriorating',
+      reason: 'coinbase_trade_trend_against_original_call',
+      evidence: {
+        kind: 'coinbase-trade-trend',
+        count: 2,
+        first: { price: 50000, eventAt: at - 5000 },
+        latest: { price: side === 'UP' ? 49900 : 50100, eventAt: at - 1000 },
+      },
+    });
+    global.fetch = jest.fn(() => response(assessment));
+    render(<DashboardForecast side={side} />);
+    expect(
+      await warnings().findByText(
+        new RegExp('Coinbase trades moved against the original ' + side + ' call'),
+      ),
+    ).toBeVisible();
+    expect(warnings().queryByText('Consider an early sale')).toBeNull();
+  },
+);
+
+it('shows a weakening call and names the missing input when monitoring loses the original series', async () => {
+  let assessment = createAssessment(round);
+  assessment.thesis.status = 'deteriorating';
+  assessment.thesis.evidence = { adverseRegime: true };
+  Object.assign(assessment.thesis.settlementRisk, {
+    adverseProbability: 0.65,
+    adverseProbabilityLowerBound: 0.56,
+  });
+  assessment.thesis.guidance = 'HOLD';
+  global.fetch = jest.fn(() => response(assessment));
+  const view = render(<DashboardForecast />);
+  expect(
+    await warnings().findByText('Evidence is weakening for the original UP call.'),
+  ).toBeVisible();
+  assessment = createAssessment(round, at + 2000);
+  Date.now.mockReturnValue(at + 2000);
+  assessment.thesis = {
+    side: 'UP',
+    status: 'unavailable',
+    reason: 'monitoring_series_mismatch',
+    mismatch: { field: 'issue.series.sourceId', expected: 'coinbase-btc-usd', observed: null },
+  };
+  view.rerender(<DashboardForecast now={at + 2000} />);
+  expect(await warnings().findByText('Monitoring unavailable.')).toBeVisible();
+  expect(
+    warnings().getByText(/The opening used Coinbase BTC–USD. This check received no price source./),
+  ).toBeVisible();
+  showDetails();
+  expect(monitored().getByText('Monitoring unavailable.')).toBeVisible();
+  expect(monitored().getByText(/The opening used Coinbase/)).toBeVisible();
+});
+
+it('shows the official result from a historical assessment while omitting its account positions', async () => {
+  Date.now.mockReturnValue(round.expiresAt + 2000);
   const assessment = createAssessment(round, round.expiresAt);
   assessment.outcome = { result: 'yes' };
   assessment.positions = [
@@ -96,9 +205,10 @@ it('shows finality for an unfilled order without implying an owned position', as
   global.fetch = jest.fn((_url, options) => response(options.method === 'GET' ? assessment : null));
   render(<DashboardForecast now={round.expiresAt + 2000} />);
   showDetails();
-  expect(await monitored().findByText('SETTLED')).toBeVisible();
-  expect(monitored().getByText('No entry fill recorded')).toBeVisible();
-  expect(monitored().queryByText('Current thesis')).toBeNull();
+  expect(await monitored().findByText('Official result · UP')).toBeVisible();
+  expect(monitored().queryByText('SETTLED')).toBeNull();
+  expect(monitored().queryByText('No entry fill recorded')).toBeNull();
+  expect(monitored().queryByText('Chart structure')).toBeNull();
   expect(monitored().queryByText('Recovery outlook')).toBeNull();
 });
 beforeEach(() => {
@@ -109,117 +219,83 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it('preserves the original call and suppresses an expired sale quote before the next observation', async () => {
-  jest.useFakeTimers({ now: at });
-  try {
-    const assessment = createAssessment(round);
-    assessment.positions.unshift({
-      id: 'hyp/1',
-      basis: 'hypothetical',
-      side: 'DOWN',
-      action: 'HOLD DOWN',
-    });
-    global.fetch = jest.fn(() => response(assessment));
-    render(<DashboardForecast />);
-    expect(await guidance().findByText('Simulated advisor account · UP')).toBeVisible();
-    expect(guidance().getByText('SELL UP')).toBeVisible();
-    expect(guidance().getByText('Hypothetical position · DOWN')).toBeVisible();
-    expect(guidance().getByText('HOLD DOWN')).toBeVisible();
-    expect(screen.queryByText('$1.23')).toBeNull();
-    showDetails();
-    expect(await monitored().findByText('SELL UP')).toBeVisible();
-    expect(monitored().getByText('HOLD DOWN')).toBeVisible();
-    expect(monitored().getByText('Simulated advisor account · UP')).toBeVisible();
-    expect(monitored().getByText('$1.23')).toBeVisible();
-    expect(priceCall().getByText('UP')).toBeVisible();
-    act(() => jest.advanceTimersByTime(1500));
-    expect(await monitored().findByText('Exit quote expired')).toBeVisible();
-    expect(monitored().queryByText('SELL UP')).toBeNull();
-    expect(monitored().queryByText('$1.23')).toBeNull();
-    expect(monitored().getByText('10 readings observed · 50 future')).toBeVisible();
-    fireEvent.click(forecast().getByRole('button', { name: 'Close' }));
-    expect(guidance().getByText('Exit quote expired')).toBeVisible();
-    expect(screen.queryByText('SELL UP')).toBeNull();
-  } finally {
-    jest.useRealTimers();
-  }
-});
-
-it('uses the response receipt clock between dashboard ticks and shows a supported reversal immediately', async () => {
-  const time = at + 450;
-  Date.now.mockReturnValue(time);
-  let current = createAssessment(round, time);
-  global.fetch = jest.fn(() => response(current));
-  const view = render(<DashboardForecast />);
-  expect(await screen.findByText('SELL UP')).toBeVisible();
-  current = createAssessment(round, at + 2000);
-  current.positions[0].action = 'HOLD UP';
-  view.rerender(<DashboardForecast now={at + 2000} />);
-  expect(await guidance().findByText('HOLD UP')).toBeVisible();
-  expect(screen.queryByText('SELL UP')).toBeNull();
-  view.rerender(<DashboardForecast now={at + 20_000} />);
-  expect(await guidance().findByText('Awaiting a fresh recommendation')).toBeVisible();
-  expect(guidance().queryByText('HOLD UP')).toBeNull();
-});
-
-it('explains an incomplete comparison without presenting a sale or an invented hold value', async () => {
+it('holds when a legacy live assessment only has a chart reversal and archived positions', async () => {
   const assessment = createAssessment(round);
-  assessment.positions[0] = {
-    ...assessment.positions[0],
-    action: 'HOLD — ELEVATED RISK',
-    reason: 'recovery_or_hold_value_unresolved',
-    economics: {
-      ...assessment.positions[0].economics,
-      holdValue: null,
-      reason: 'qualified_hold_value_unavailable',
+  delete assessment.thesis.settlementRisk;
+  delete assessment.thesis.guidance;
+  assessment.positions = [
+    {
+      id: 'older-up',
+      basis: 'hypothetical',
+      side: 'UP',
+      quantity: 1,
+      action: 'SELL UP',
+      economics: { netExitProceeds: 0.57 },
     },
-  };
+    { id: 'older-down', basis: 'simulated', account: 'paper', side: 'DOWN', action: 'HOLD DOWN' },
+  ];
   global.fetch = jest.fn(() => response(assessment));
   render(<DashboardForecast />);
-  expect(await guidance().findByText('HOLD — ELEVATED RISK')).toBeVisible();
-  expect(
-    guidance().getByText('The available evidence leaves the value of holding unresolved.'),
-  ).toBeVisible();
-  expect(screen.queryByText('Exit comparison · Qualified hold value unavailable')).toBeNull();
+  expect(await warnings().findByText(/Waiting for a current risk assessment/)).toBeVisible();
+  expect(warnings().getByText('HOLD')).toBeVisible();
+  expect(warnings().queryByText(upWarning)).toBeNull();
+  expect(warnings().queryByText(/cash-out|hypothetical|sell up|hold down/i)).toBeNull();
   showDetails();
-  expect(await monitored().findByText('HOLD — ELEVATED RISK')).toBeVisible();
-  expect(monitored().getByText('Exit comparison · Qualified hold value unavailable')).toBeVisible();
-  expect(monitored().queryByText('Value of holding')).toBeNull();
-  expect(monitored().queryByText('SELL UP')).toBeNull();
+  expect(monitored().getByText(/Waiting for a current risk assessment/)).toBeVisible();
+  expect(monitored().queryByText('Closing window')).toBeNull();
+  expect(monitored().queryByText(/cash-out|hypothetical|sell up|hold down|0\.57/i)).toBeNull();
 });
 
-it('starts with a held position and keeps the chosen account through a reordered assessment', async () => {
-  const user = userEvent.setup();
-  let assessment = createAssessment(round);
-  const advisor = assessment.positions[0];
-  const settled = {
-    ...advisor,
-    id: 'paper/1',
-    account: 'paper',
-    action: 'SETTLED',
-    holdingStatus: 'settled',
-  };
-  const paper = { ...advisor, id: 'paper/2', account: 'paper', side: 'DOWN', action: 'HOLD DOWN' };
-  assessment.positions = [settled, advisor, paper];
+it('uses the receipt clock between dashboard ticks and labels stale warnings as historical', async () => {
+  const time = at + 450;
+  Date.now.mockReturnValue(time);
+  global.fetch = jest.fn(() => response(createAssessment(round, time)));
+  const view = render(<DashboardForecast />);
+  expect(await warnings().findByText(upWarning)).toBeVisible();
+  view.rerender(<DashboardForecast now={at + 20_000} />);
+  expect(await warnings().findByText('Waiting for a fresh price assessment.')).toBeVisible();
+  expect(warnings().getByText('Last recorded warning · ' + upWarning)).toBeVisible();
+  expect(warnings().getByText('HOLD')).toBeVisible();
+  expect(warnings().queryByText('Consider an early sale')).toBeNull();
+});
+
+it('returns to HOLD when trading status expires during a fresh settlement warning', async () => {
+  const assessment = createAssessment(round);
+  assessment.thesis.guidanceValidUntil = at + 1000;
   global.fetch = jest.fn(() => response(assessment));
   const view = render(<DashboardForecast />);
-  const picker = await guidance().findByRole('combobox', { name: 'Position to inspect' });
-  expect(guidance().getByText('SELL UP')).toBeVisible();
-  await user.type(picker, 'Paper account');
-  expect(screen.getAllByRole('option')).toHaveLength(2);
-  await user.click(screen.getByRole('option', { name: /Paper account · DOWN/ }));
-  expect(guidance().getByText('HOLD DOWN')).toBeVisible();
-  expect(guidance().queryByText('SELL UP')).toBeNull();
-
-  assessment = createAssessment(round, at + 2000);
-  assessment.positions = [advisor, { ...paper, action: 'HOLD — ELEVATED RISK' }, settled];
-  view.rerender(<DashboardForecast now={at + 2000} />);
-  expect(await guidance().findByText('HOLD — ELEVATED RISK')).toBeVisible();
-  expect(guidance().getByText('2. Paper account · DOWN')).toBeVisible();
-  showDetails();
-  expect(monitored().getByText('SETTLED')).toBeVisible();
-  expect(monitored().getByText('HOLD — ELEVATED RISK')).toBeVisible();
+  expect(await warnings().findByText('Consider an early sale')).toBeVisible();
+  view.rerender(<DashboardForecast now={at + 1000} />);
+  expect(await warnings().findByText('HOLD')).toBeVisible();
+  expect(warnings().getByText(upWarning)).toBeVisible();
+  expect(warnings().queryByText('Consider an early sale')).toBeNull();
 });
+
+it.each(['DOWN', 'UP'])(
+  'holds the locked %s call when chart structure fails far from the target',
+  async (side) => {
+    const time = round.expiresAt - 240_000;
+    Date.now.mockReturnValue(time);
+    const assessment = createAssessment(round, time, side);
+    Object.assign(assessment.thesis.settlementRisk, {
+      currentPrice: side === 'DOWN' ? 57949 : 59051,
+      adverseProbability: 0.02,
+      adverseProbabilityLowerBound: 0.005,
+    });
+    assessment.thesis.guidance = 'HOLD';
+    global.fetch = jest.fn(() => response(assessment));
+    render(<DashboardForecast now={time} side={side} />);
+    expect(
+      await warnings().findByText(/2\.0% estimated chance of an unfavorable Coinbase minute close/),
+    ).toBeVisible();
+    expect(warnings().getByText('HOLD')).toBeVisible();
+    expect(warnings().queryByText(/weakening|confirmed reversal|early sale/i)).toBeNull();
+    expect(priceCall().getByText(side)).toBeVisible();
+    showDetails();
+    expect(monitored().getByText('Invalidated')).toBeVisible();
+    expect(monitored().getByRole('heading', { name: 'Coinbase close estimate' })).toBeVisible();
+  },
+);
 
 it('discards assessments linked to a different opening decision on the same schedule', async () => {
   global.fetch = jest.fn(() =>
@@ -230,17 +306,16 @@ it('discards assessments linked to a different opening decision on the same sche
   expect(
     await monitored().findByText('Waiting for an assessment of the recorded opening.'),
   ).toBeVisible();
-  expect(monitored().queryByText('SELL UP')).toBeNull();
+  expect(monitored().queryByText(upWarning)).toBeNull();
   fireEvent.click(forecast().getByRole('button', { name: 'Close' }));
-  expect(guidance().getByText('Waiting for an assessment of the recorded opening.')).toBeVisible();
-  expect(screen.queryByText('SELL UP')).toBeNull();
+  expect(warnings().queryByText(upWarning)).toBeNull();
 });
 
 it('retains the assessment timestamp in monitoring history without a second countdown', async () => {
   const assessment = createAssessment(round);
   global.fetch = jest.fn(() => response(assessment));
   render(<DashboardForecast />);
-  expect(await guidance().findByText('SELL UP')).toBeVisible();
+  expect(await warnings().findByText(upWarning)).toBeVisible();
   expect(screen.queryByText('Time left at assessment')).toBeNull();
   expect(screen.queryByText('01:32')).toBeNull();
   showDetails();
@@ -250,21 +325,21 @@ it('retains the assessment timestamp in monitoring history without a second coun
   expect(monitored().queryByText('01:32')).toBeNull();
 });
 
-it('ignores an older selected-round read and keeps a failed refresh from presenting an old recommendation', async () => {
+it('keeps the newest accepted warning across both failed requests and expires it from the original observation', async () => {
   const current = createAssessment(round);
   const older = {
     ...createAssessment(round, at - 2000),
     thesis: { status: 'viable' },
-    positions: [],
   };
   let sendRead;
   let fails = false;
   global.fetch = jest.fn((_url, options) => {
+    if (fails) return Promise.reject(new Error('offline'));
     if (options.method === 'GET')
       return new Promise((resolve) => {
         sendRead = resolve;
       });
-    return fails ? Promise.reject(new Error('offline')) : response(current);
+    return response(current);
   });
   const view = render(<DashboardForecast />);
   showDetails();
@@ -272,13 +347,18 @@ it('ignores an older selected-round read and keeps a failed refresh from present
   await act(async () => sendRead(await response(older)));
   expect(monitored().queryByText('Viable')).toBeNull();
   fails = true;
-  view.rerender(<DashboardForecast now={at + 2000} />);
+  Date.now.mockReturnValue(at + 14_999);
+  await act(async () => view.rerender(<DashboardForecast now={at + 14_999} />));
+  expect(monitored().getByText(upWarning)).toBeVisible();
+  expect(global.fetch.mock.calls.filter(([, options]) => options.method === 'GET')).toHaveLength(2);
+  Date.now.mockReturnValue(at + 15_000);
+  view.rerender(<DashboardForecast now={at + 15_000} />);
   expect(await monitored().findByText('Refresh unavailable. Retrying.')).toBeVisible();
-  expect(monitored().queryByText('SELL UP')).toBeNull();
+  expect(monitored().queryByText(upWarning)).toBeNull();
   expect(monitored().getByText('Invalidated')).toBeVisible();
   expect(priceCall().getByText('UP')).toBeVisible();
   fireEvent.click(forecast().getByRole('button', { name: 'Close' }));
-  expect(guidance().queryByText('SELL UP')).toBeNull();
+  expect(warnings().queryByText(upWarning)).toBeNull();
 });
 
 it('continues observing the active round while another round is selected and ignores a late response after rollover', async () => {
@@ -289,33 +369,24 @@ it('continues observing the active round while another round is selected and ign
       ? new Promise((resolve) => {
           finishOld = resolve;
         })
-      : response({
-          ...createAssessment(next, next.startsAt),
-          positions: [
-            {
-              id: 'hyp/1',
-              basis: 'hypothetical',
-              side: 'DOWN',
-              quantity: 1,
-              action: 'HOLD DOWN',
-            },
-          ],
-        }),
+      : response(createAssessment(next, next.startsAt, 'DOWN')),
   );
   global.fetch = jest.fn((_url, options) => (options.method === 'POST' ? post() : response(null)));
-  const view = render(<DashboardForecast selected={next} />);
+  const view = render(<DashboardForecast selected={next} side="DOWN" />);
   showDetails();
   expect(
     await monitored().findByText('Waiting for an assessment of the recorded opening.'),
   ).toBeVisible();
   expect(post).toHaveBeenCalledTimes(1);
   current = next;
-  view.rerender(<DashboardForecast selected={next} now={next.startsAt} />);
-  expect(await monitored().findByText('HOLD DOWN')).toBeVisible();
-  expect(monitored().getByText('Hypothetical position · DOWN')).toBeVisible();
+  Date.now.mockReturnValue(next.startsAt);
+  view.rerender(<DashboardForecast selected={next} now={next.startsAt} side="DOWN" />);
+  expect(
+    await monitored().findByText('Confirmed reversal against the original DOWN call.'),
+  ).toBeVisible();
   await act(async () => finishOld(await response(createAssessment(round))));
-  expect(monitored().getByText('HOLD DOWN')).toBeVisible();
-  expect(monitored().queryByText('SELL UP')).toBeNull();
+  expect(monitored().getByText('Confirmed reversal against the original DOWN call.')).toBeVisible();
+  expect(monitored().queryByText(upWarning)).toBeNull();
   expect(
     global.fetch.mock.calls
       .filter(([, opts]) => opts.method === 'POST')
@@ -323,22 +394,52 @@ it('continues observing the active round while another round is selected and ign
   ).toBe(true);
 });
 
-it.each(['EXITED', 'SETTLED'])(
-  'retains the recorded %s state after close and does not suggest another position',
-  async (action) => {
-    const assessment = createAssessment(round, round.expiresAt);
-    assessment.positions[0] = {
-      ...assessment.positions[0],
-      action,
-      holdingStatus: action.toLowerCase(),
-    };
-    assessment.outcome = action === 'SETTLED' ? { result: 'no' } : null;
-    global.fetch = jest.fn((_url, opts) => response(opts.method === 'GET' ? assessment : null));
-    render(<DashboardForecast now={round.expiresAt + 30_000} />);
-    showDetails();
-    expect(await monitored().findByText(action)).toBeVisible();
-    expect(monitored().queryByText('$1.23')).toBeNull();
-    if (action === 'SETTLED') expect(monitored().getByText('Official result · DOWN')).toBeVisible();
-    expect(priceCall().getByText('UP')).toBeVisible();
-  },
-);
+it('rejects an assessment issued after its own receipt even when a later failed response arrives', async () => {
+  const assessment = createAssessment(round, at + 500);
+  let failObservation;
+  global.fetch = jest.fn((_url, options) =>
+    options.method === 'GET'
+      ? response(assessment)
+      : new Promise((_resolve, reject) => {
+          failObservation = reject;
+        }),
+  );
+  render(<DashboardForecast />);
+  expect(await warnings().findByText('Monitoring unavailable. Retrying.')).toBeVisible();
+  Date.now.mockReturnValue(at + 1200);
+  await act(async () => failObservation(new Error('offline')));
+  expect(warnings().getByText('Monitoring unavailable. Retrying.')).toBeVisible();
+  expect(warnings().queryByText(upWarning)).toBeNull();
+});
+
+it('ends a fresh warning at close and leaves the next round unavailable when both requests fail', async () => {
+  const observedAt = round.expiresAt - 1000;
+  let fail = false;
+  global.fetch = jest.fn(() =>
+    fail ? Promise.reject(new Error('offline')) : response(createAssessment(round, observedAt)),
+  );
+  Date.now.mockReturnValue(observedAt);
+  const view = render(<DashboardForecast now={observedAt} />);
+  expect(await warnings().findByText(upWarning)).toBeVisible();
+  fail = true;
+  Date.now.mockReturnValue(round.expiresAt);
+  await act(async () => view.rerender(<DashboardForecast now={round.expiresAt} />));
+  expect(warnings().getByText('Round closed.')).toBeVisible();
+  expect(warnings().queryByText(upWarning)).toBeNull();
+  await act(async () =>
+    view.rerender(<DashboardForecast selected={next} now={next.startsAt} side="DOWN" />),
+  );
+  expect(warnings().getByText('Monitoring unavailable. Retrying.')).toBeVisible();
+  expect(warnings().queryByText(/confirmed reversal/i)).toBeNull();
+});
+
+it('shows the final result after close and keeps the original prediction', async () => {
+  Date.now.mockReturnValue(round.expiresAt + 30_000);
+  const assessment = createAssessment(round, round.expiresAt);
+  assessment.outcome = { result: 'no' };
+  global.fetch = jest.fn((_url, opts) => response(opts.method === 'GET' ? assessment : null));
+  render(<DashboardForecast now={round.expiresAt + 30_000} />);
+  showDetails();
+  expect(await monitored().findByText('Official result · DOWN')).toBeVisible();
+  expect(priceCall().getByText('UP')).toBeVisible();
+});

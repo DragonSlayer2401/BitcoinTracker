@@ -1,27 +1,24 @@
 /** @jest-environment node */
 import { createClient } from '@libsql/client/node';
+import { getKalshiOutcome } from '@/features/MarketData/utils/kalshi/contract.utils';
 import { createResearchRepository } from '@/services/research/research.repository';
 import {
   createLiveChartSession,
   projectLiveChartContract,
 } from '@/features/Forecasting/features/LiveEstimates/utils/liveChartForecast.utils';
-import { createResearchRecorder } from '@/features/ForecastResearch/features/EvidenceCollection/utils/researchRecorder.utils';
-import { createSpecifiedMarket } from '@/features/SimulatedTrading/features/TradingAdvisor/__tests__/helpers/marketRulesFixtures';
+import {
+  createResearchRecorder,
+  isChartCollectorEvent,
+} from '@/features/ForecastResearch/features/EvidenceCollection/utils/researchRecorder.utils';
+import { createSpecifiedMarket } from '@/features/MarketData/features/MarketFeeds/__tests__/helpers/marketRulesFixtures';
 
 jest.mock('server-only', () => ({}));
 
-it('saves as-issued chart events once, rolls back conflicting batches and keeps earlier archives separate', async () => {
+it('saves as-issued chart events once, rolls back conflicting batches and rejects pre-chart payloads', async () => {
   const client = createClient({ url: 'file::memory:?cache=shared' });
   try {
     const repository = createResearchRepository({ client });
     const original = { id: 'original', aboveProbability: 0.3 };
-    await client.execute(
-      'CREATE TABLE forecast_snapshots(sequence INTEGER PRIMARY KEY, payload TEXT)',
-    );
-    await client.execute({
-      sql: 'INSERT INTO forecast_snapshots VALUES(1,?)',
-      args: [JSON.stringify(original)],
-    });
     const market = createSpecifiedMarket();
     const now = market.expiresAt - 120000;
     const contract = { ...market, receivedAt: now, status: 'active' };
@@ -40,6 +37,68 @@ it('saves as-issued chart events once, rolls back conflicting batches and keeps 
     const first = recordAt(now);
     const second = recordAt(now + 60000);
     expect(first.settlement).toMatchObject({ status: 'unavailable', probabilityYes: null });
+    const tradeSeries = { ...first.chartIssue.series, construction: 'trade-history' };
+    expect(
+      isChartCollectorEvent(
+        {
+          ...first,
+          chartIssue: { ...first.chartIssue, series: tradeSeries },
+        },
+        first.recorderId,
+      ),
+    ).toBe(true);
+    const foreignSeries = { ...first.chartIssue.series, sourceId: 'other-price-series' };
+    for (const patch of [
+      { source: 'other-venue' },
+      { chartIssue: { ...first.chartIssue, series: foreignSeries } },
+      { settlement: { ...first.settlement, version: 'chart-settlement-v1' } },
+      { horizonForecasts: [{ series: foreignSeries }] },
+      { horizonForecasts: [{ series: { ...first.chartIssue.series, product: 'OTHER-USD' } }] },
+      { chartIssue: { ...first.chartIssue, anchor: { source: 'other-venue' } } },
+      { chartIssue: { ...first.chartIssue, forecasts: [{ series: foreignSeries }] } },
+      { settlement: { ...first.settlement, venue: 'other-venue' } },
+    ]) {
+      await expect(repository.persistChartEvidence([{ ...first, ...patch }])).rejects.toMatchObject(
+        {
+          status: 400,
+        },
+      );
+    }
+    const rejected = createResearchRecorder({ state: null, recorderId: first.recorderId }).advance({
+      now,
+      market: contract,
+      chartIssue: { ...first.chartIssue, series: foreignSeries },
+      settlement: first.settlement,
+    });
+    expect(rejected).toMatchObject({ state: { markets: [] }, rows: [] });
+    const settledAt = market.expiresAt + 1;
+    const outcome = getKalshiOutcome(
+      {
+        ...contract,
+        status: 'settled',
+        result: 'yes',
+        settlementPrice: contract.target + 1,
+        settledAt,
+        receivedAt: settledAt,
+      },
+      settledAt,
+    );
+    const receipt = {
+      version: first.version,
+      recorderId: first.recorderId,
+      eventId: 'chart:' + first.recorderId + ':' + contract.ticker + ':outcome',
+      event: 'outcome',
+      contractTicker: contract.ticker,
+      recordedAt: settledAt,
+      contract: first.contract,
+      outcome,
+    };
+    expect(outcome).not.toBeNull();
+    await expect(
+      repository.persistChartEvidence([
+        { ...receipt, horizonForecasts: [{ series: foreignSeries }] },
+      ]),
+    ).rejects.toMatchObject({ status: 400 });
     expect(await repository.persistChartEvidence([first])).toEqual({ inserted: 1, duplicates: 0 });
     expect(await repository.persistChartEvidence([first])).toEqual({ inserted: 0, duplicates: 1 });
     const conflict = { ...first, settlement: { ...first.settlement, reason: 'different' } };
@@ -50,7 +109,6 @@ it('saves as-issued chart events once, rolls back conflicting batches and keeps 
     await expect(repository.persistChartEvidence([original])).rejects.toMatchObject({
       status: 400,
     });
-    expect((await repository.readForecastSnapshotEvents()).rows).toEqual([original]);
     expect(await repository.getResearchStatus()).toMatchObject({
       forecastCount: 1,
       evidenceCount: 1,
