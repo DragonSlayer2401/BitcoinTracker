@@ -4,6 +4,7 @@ import { createClient } from '@libsql/client/node';
 import { GET } from '@/app/api/research/forecast-journal/route';
 import { createResearchRepository } from '@/services/research/research.repository';
 import { createRoundReviewRecorder } from '@/services/research/forecastJournal/forecastJournalRecording.service';
+import { getJournalTradeScore } from '@/services/research/forecastJournal/forecastJournalPrices.repository';
 import { getResearchWriteTransaction } from '@/services/research/research.connection';
 import { readOpeningPriceInputs } from '@/services/research/openingRound/openingRoundObserver.service';
 import {
@@ -19,10 +20,10 @@ import {
   getKalshiOutcome,
 } from '@/features/MarketData/utils/kalshi/contract.utils';
 import {
-  coinbaseFeeds,
   marketAt,
   marketStart,
   observe,
+  patternFeeds,
 } from '@/features/Forecasting/features/RoundForecast/__tests__/helpers/openingFixtures';
 import {
   createMarketMetadata,
@@ -43,10 +44,10 @@ const read = async (query) => {
   return body;
 };
 const readCalls = (before) => read('?view=calls' + (before == null ? '' : '&before=' + before));
-const original = (i, step = 0.02) => {
+const original = (i, step = 1) => {
   const round = getOpeningRound(at(i));
   const now = round.startsAt - 60000;
-  const { sample, structure } = observe(coinbaseFeeds(now, 50000, step), now);
+  const { sample, structure } = observe(patternFeeds(now, 50000, step), now);
   const technical = createNextRoundTechnical(round, sample, structure, null);
   return {
     round,
@@ -141,7 +142,7 @@ const history = async () => {
       .rows.length,
     0,
   );
-  const second = original(1, -0.02);
+  const second = original(1, -1);
   const third = original(2);
   for (const item of [first, second, third]) await archived(item);
   const late = original(3);
@@ -649,7 +650,7 @@ const prices = async () => {
 
     // Unbound contracts are linked only through their own verified final receipts.
     // Two closed calls with opposite final results alternate even when one request fails.
-    const down = original(1, -0.02);
+    const down = original(1, -1);
     const up = original(2);
     await archived(down);
     await archived(up);
@@ -755,12 +756,28 @@ const priceQueue = async () => {
   assert.equal(await claim(live), closed);
   await bind(next);
   assert.equal(await claim(live + 29_999), null);
+  // Do not let an archive backlog postpone a retry for a late closing candle.
+  const older = original(-1);
+  await archived(older);
+  const archivedOutcome = official(older.round, 'yes', { ticker: 'KXBTC15M-OLDER' });
+  await writer.persistChartEvidence([archivedOutcome]);
   assert.equal(await claim(live + 30_000), closed);
   // Neither request has yielded the latest candle. Both rounds can be checked
   // at +75s, so give the closing round its turn before retrying the live one.
   assert.equal(await claim(live + 60_000), live);
   assert.equal(await claim(live + 75_000), closed);
-  assert.equal(await claim(live + 75_001), live);
+  // A failed live read is eligible again 15 seconds later. Give an unattempted
+  // archive its turn before retrying that same published minute.
+  assert.equal(await claim(live + 75_001), older.round.startsAt);
+  assert.equal(await claim(live + 91_000), live);
+  await writer.recordForecastJournalPrices({
+    ...older.round,
+    ticker: archivedOutcome.contractTicker,
+    throughAt: older.round.expiresAt,
+    highYesBps: null,
+    lowYesBps: null,
+    complete: true,
+  });
   await writer.recordForecastJournalPrices({
     ...next.round,
     ticker: marketAt(clock, 50000).ticker,
@@ -785,18 +802,21 @@ const priceQueue = async () => {
 
 const guardPrices = async () => {
   for (const [index, resolution] of [
-    'complete',
+    'missing_comparison',
     'opposite_settles',
-    'opposite_hits',
+    'both_hit',
     'agree',
+    'neither_hits',
   ].entries()) {
     const round = getOpeningRound(at(index));
     clock = round.startsAt - 60_000;
-    const marketData = coinbaseFeeds(clock);
+    const marketData = patternFeeds(clock, 50_060, resolution === 'agree' ? 1 : -1);
+    // Keep the observed fallback rising even when lower swing highs and lows support DOWN.
+    if (resolution !== 'agree')
+      Object.assign(marketData.candles.at(-16), { close: 50_059, low: 50_058 });
     const { sample, observedPrices } = readOpeningPriceInputs(clock, { marketData });
     const anchor = sample.issue.anchor.price;
-    // The observed fallback rises. A flat trained endpoint below its estimated
-    // open gives the live call DOWN. Reverse only that estimate for the agreement case.
+    // A trained endpoint at the anchor puts the flat-chart guard into play.
     const forecasts = sample.issue.forecasts.map((entry) => ({
       ...entry,
       mode: 'trained',
@@ -808,12 +828,27 @@ const guardPrices = async () => {
     const technical = createNextRoundTechnical(round, packet, packet.structure, observedPrices);
     const liveSide = resolution === 'agree' ? 'UP' : 'DOWN';
     assert.equal(technical.trend.side, liveSide);
+    assert.equal(technical.trend.method, 'trained_chart_trend');
+    assert.equal(technical.trend.pattern.direction, liveSide === 'UP' ? 'bullish' : 'bearish');
     await writer.observeOpeningRound({
       round,
-      technical,
+      technical:
+        resolution === 'missing_comparison'
+          ? { ...technical, readiness: { firstCheckedAt: clock, lastReason: null } }
+          : technical,
       observedAt: clock,
-      comparisonEvidence: { marketData, sample: packet, observedPrices },
+      comparisonEvidence:
+        resolution === 'missing_comparison' ? null : { marketData, sample: packet, observedPrices },
     });
+    if (resolution === 'agree') {
+      // An older agreement has its pre-open midpoint receipt and no newer guard or retry record.
+      await client.execute({
+        sql: `UPDATE round_opening_guard_comparisons
+          SET comparison=json_remove(comparison,'$.live','$.liveMidpointOnly','$.downContinuation')
+          WHERE round_key=?`,
+        args: [round.key],
+      });
+    }
     clock = round.startsAt + 100;
     const market = createSpecifiedMarket({
       raw: createMarketMetadata({ startsAt: round.startsAt }),
@@ -833,19 +868,47 @@ const guardPrices = async () => {
       ...round,
       ticker: market.ticker,
       throughAt: clock,
-      highYesBps: resolution === 'agree' || resolution === 'opposite_hits' ? 9000 : 8000,
-      lowYesBps: 1000,
+      highYesBps: resolution === 'agree' ? 8500 : 8499.99,
+      lowYesBps: ['opposite_settles', 'both_hit', 'missing_comparison'].includes(resolution)
+        ? 1500
+        : 1500.01,
       complete: false,
     };
     await writer.recordForecastJournalPrices(prices);
-    clock = round.expiresAt - 1;
-    assert.equal(await writer.nextForecastJournalPriceCheck(), null);
+    const tradeScores = async () => {
+      const proof = await client.execute({
+        sql: 'SELECT * FROM forecast_journal_prices WHERE starts_at=? AND ticker=?',
+        args: [round.startsAt, market.ticker],
+      });
+      return ['UP', 'DOWN'].map((side) => getJournalTradeScore(side, proof.rows[0]));
+    };
+    assert.deepEqual(await tradeScores(), [
+      prices.highYesBps === 8500 ? 'correct' : 'pending',
+      prices.lowYesBps === 1500 ? 'correct' : 'pending',
+    ]);
+    clock += 60_000;
+    assert.equal((await writer.nextForecastJournalPriceCheck())?.startsAt, round.startsAt);
+    if (resolution === 'both_hit') {
+      // DOWN hit first. Persist the later UP hit and stop before the closing minute.
+      await writer.recordForecastJournalPrices({
+        ...prices,
+        throughAt: clock,
+        highYesBps: 8500,
+        lowYesBps: 8499.99,
+      });
+      clock += 60_000;
+      assert.deepEqual(await tradeScores(), ['correct', 'correct']);
+      assert.equal(await writer.nextForecastJournalPriceCheck(), null);
+    }
     clock = round.expiresAt + 1000;
     if (resolution === 'opposite_settles')
       await writer.persistChartEvidence([official(round, 'yes', { ticker: market.ticker })]);
     const candidate = await writer.nextForecastJournalPriceCheck();
-    if (resolution === 'complete') {
+    if (resolution !== 'both_hit') {
       assert.equal(candidate?.startsAt, round.startsAt);
+      // The exchange can return the final bar while an interior minute is still missing.
+      await writer.recordForecastJournalPrices({ ...prices, throughAt: round.expiresAt });
+      assert.ok((await tradeScores()).includes('pending'));
       assert.equal(await writer.nextForecastJournalPriceCheck(), null);
       clock += 30_000;
       assert.equal((await writer.nextForecastJournalPriceCheck())?.startsAt, round.startsAt);
@@ -854,14 +917,16 @@ const guardPrices = async () => {
         throughAt: round.expiresAt,
         complete: true,
       });
+      assert.deepEqual(await tradeScores(), [
+        prices.highYesBps === 8500 ? 'correct' : 'incorrect',
+        prices.lowYesBps === 1500 ? 'correct' : 'incorrect',
+      ]);
     } else assert.equal(candidate, null);
     clock += 5 * 60_000;
     assert.equal(await writer.nextForecastJournalPriceCheck(), null);
-    const latest = (await writer.readForecastJournal()).entries[0];
-    assert.deepEqual(
-      [latest.prediction, latest.status, latest.resultReason],
-      [liveSide, 'correct', 'price_threshold'],
-    );
+    const latest = (await readCalls()).entries[0];
+    assert.equal(latest.prediction, liveSide);
+    assert.equal(latest.status, resolution === 'neither_hits' ? 'incorrect' : 'correct');
   }
 };
 const reviews = async () => {
@@ -872,7 +937,7 @@ const reviews = async () => {
   clock = at(1) + 10_000;
   await writer.persistChartEvidence([win]);
   await writer.maintainRoundReviews();
-  const third = original(3, -0.02);
+  const third = original(3, -1);
   clock = third.observedAt;
   await writer.observeOpeningRound(third);
   clock = at(4) + 10_000;

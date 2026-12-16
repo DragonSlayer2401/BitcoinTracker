@@ -708,6 +708,14 @@ const ChartViewport = ({
                 <i className="legend-line projected" /> Projected price
               </span>
             )}
+            {visibleEngineRows.some((row) => row.kind === 'regime-transition') && (
+              <span>
+                <i aria-hidden="true" className="legend-regime" /> Regime change
+              </span>
+            )}
+            {visibleEngineRows.some((row) => row.kind === 'supertrend-level') && (
+              <span>Supertrend (300, 2) · 1m</span>
+            )}
             {visibleEngineRows.length > 0 && <span>Hover or tap a marking for details.</span>}
           </figcaption>
           <span id={`${chartId}-instructions`} className="visually-hidden">
@@ -736,6 +744,7 @@ const ChartViewport = ({
         </>
       )}
       <ChartOverlayControls
+        reviewing={reviewing}
         preferences={preferences}
         onPreferencesChange={setPreferences}
         visibleRows={visibleEngineRows}

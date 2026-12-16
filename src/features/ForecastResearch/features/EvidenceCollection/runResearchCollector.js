@@ -9,6 +9,7 @@ import {
 } from '@/services/coinbase/coinbaseTradeForecast.service';
 import { createCoinbaseRoundPriceReader } from '@/services/coinbase/coinbaseRoundPrice.service';
 import {
+  getHorizonForecasts,
   hasCurrentChartEvidence,
   tradeForecastHorizons,
 } from '@/features/Forecasting/features/TechnicalForecast/utils/chartHorizonReport.utils';
@@ -29,6 +30,7 @@ import {
   readOpeningPriceInputs,
 } from '@/services/research/openingRound/openingRoundObserver.service';
 import { getOpeningFeedsAtCutoff } from '@/features/Forecasting/features/RoundForecast/utils/openingPriceFeeds.utils';
+import { createOpeningCandleReader } from '@/services/research/openingRound/openingRoundInputs.service';
 import {
   getOpeningRound,
   nextRoundLeadMs,
@@ -138,6 +140,7 @@ export const runResearchCollector = async ({
   let marketBatch = { availableAt: null, markets: [] };
   let feeds = {};
   const readTrade = createCoinbaseRoundPriceReader({ loadTicker, loadTrade, now });
+  const readCandles = createOpeningCandleReader({ loadCandles, now });
   let model = null;
   let modelAvailableAt = null;
   let lastEvidenceAt = null;
@@ -208,43 +211,44 @@ export const runResearchCollector = async ({
             [sourceId]: { ...batch, availableAt: now() },
           },
         };
+        captureOpeningPrice('history');
       },
       historyTasks,
     );
   };
-  let starting = true;
-  const captureStartupPrice = (source) => {
-    if (!starting || !opening) return;
+  let finishedFor = null;
+  const predictNext = async (observedAt, readPrices, evidence, poll) => {
+    if (openingClosed) return;
+    const record = await opening.predictNext(observedAt, readPrices, evidence, { poll });
+    const startsAt = getOpeningRound(observedAt).expiresAt;
+    if (record?.technical || opening.isFinished(startsAt)) finishedFor = startsAt;
+  };
+  const captureOpeningPrice = (source, poll = false) => {
+    if (!opening || openingClosed || signal?.aborted) return;
     const observedAt = now();
     const round = getOpeningRound(observedAt);
-    if (round.expiresAt - observedAt > nextRoundLeadMs) return;
+    if (round.expiresAt - observedAt > nextRoundLeadMs || finishedFor === round.expiresAt) return;
     const evidence = { marketData: feeds, model, modelAvailableAt };
-    // Startup normally awaits all feeds. A delayed model or market request must
-    // not consume the final opportunity when a price has already been received.
+    const readPrices = () => readOpeningPriceInputs(observedAt, evidence, session);
+    // A delayed model, market request or chart write must not consume the
+    // opportunity to issue as soon as the required price actually arrives.
     refresh(
-      'next-round-startup-' + source,
+      'next-round-receipt-' + source,
       0,
-      () =>
-        !openingClosed &&
-        opening.predictNext(
-          observedAt,
-          () => readOpeningPriceInputs(observedAt, evidence),
-          evidence,
-        ),
+      () => predictNext(observedAt, readPrices, evidence, poll),
       openingTasks,
     );
   };
   const refreshFeeds = () => {
     const at = now();
+    const round = getOpeningRound(at);
     const retryPrice =
-      opening &&
-      getOpeningRound(at).expiresAt - at <= nextRoundLeadMs &&
-      (!feeds.candles?.length || warnings.has('candles'));
+      opening && round.expiresAt - at <= nextRoundLeadMs && finishedFor !== round.expiresAt;
     refreshHistory('coinbase-btc-usd', loadSpotHistory);
     return Promise.all([
       readTrade(refresh, (trade) => {
         feeds = { ...feeds, ...trade };
-        captureStartupPrice('spot-trades');
+        captureOpeningPrice('spot-trades');
       }),
       needsTradeForecast &&
         refresh('trade-forecast', 5000, async () => {
@@ -255,10 +259,9 @@ export const runResearchCollector = async ({
         const { markets } = await loadMarkets();
         marketBatch = { markets, availableAt: now() };
       }),
-      refresh('candles', retryPrice ? 1000 : 30_000, async () => {
-        const candles = await loadCandles();
-        feeds = { ...feeds, candles, candlesAvailableAt: now() };
-        captureStartupPrice('spot');
+      readCandles(refresh, 30_000, retryPrice, (batch) => {
+        feeds = { ...feeds, ...batch };
+        captureOpeningPrice('spot');
       }),
       refresh('chart-model', 300_000, async () => {
         try {
@@ -273,6 +276,18 @@ export const runResearchCollector = async ({
         }
       }),
     ]);
+  };
+  const retryOpening = () => {
+    const at = now();
+    const current = getOpeningRound(at);
+    if (
+      signal?.aborted ||
+      current.expiresAt - at > nextRoundLeadMs ||
+      finishedFor === current.expiresAt
+    )
+      return;
+    captureOpeningPrice('poll', true);
+    refreshFeeds();
   };
   const heartbeat = (status) => {
     if (!repository.writeCollectorHeartbeat) return Promise.resolve();
@@ -312,11 +327,11 @@ export const runResearchCollector = async ({
       refresh('startup-health', 0, () => heartbeat('starting')),
       operationTimeoutMs,
     );
+    captureOpeningPrice('startup', true);
     await waitForCollectorTask(refreshFeeds(), Math.min(250, operationTimeoutMs)).catch((error) => {
       if (error.code !== 'COLLECTOR_OPERATION_TIMEOUT') throw error;
       log('Some chart feeds are still pending. Available evidence will be used.');
     });
-    starting = false;
     const refreshOutcomes = () =>
       refresh('outcomes', 5000, async () => {
         const pending = store.getState()?.markets ?? [];
@@ -370,7 +385,8 @@ export const runResearchCollector = async ({
       const trade = feeds.tradeForecast,
         tradeAt = feeds.tradeForecastAvailableAt;
       let horizonForecasts;
-      const readHorizons = () => (horizonForecasts ??= session.getHorizonForecasts(trade, tradeAt));
+      const readHorizons = () =>
+        (horizonForecasts ??= getHorizonForecasts(sample?.issue, trade, tradeAt));
       needsTradeForecast =
         !sample ||
         tradeForecastHorizons.some((seconds) => {
@@ -422,16 +438,15 @@ export const runResearchCollector = async ({
         refresh('round-settlement', 15_000, () => monitor.checkSettlement(), monitoringTasks);
       if (round) {
         const slot = Math.floor(round.startsAt / (round.expiresAt - round.startsAt)) % 2;
-        if (round.expiresAt - observedAt <= nextRoundLeadMs) {
+        if (round.expiresAt - observedAt <= nextRoundLeadMs && finishedFor !== round.expiresAt) {
           const evidence = { marketData: feeds, model, modelAvailableAt };
           refresh(
             'next-round-' + slot,
             0,
-            () =>
-              !openingClosed &&
-              opening.predictNext(observedAt, () => ({ sample, observedPrices }), evidence),
+            () => predictNext(observedAt, () => ({ sample, observedPrices }), evidence, true),
             openingTasks,
           );
+          if (!once) refreshFeeds();
         }
         refresh(
           'round-reference-' + slot,
@@ -454,7 +469,12 @@ export const runResearchCollector = async ({
             settlement,
             outcomes: observedOutcomes,
           });
-          await waitForCollectorTask(pendingWrite, operationTimeoutMs);
+          // Keep the same one-second checks during a slow chart archive write.
+          // The shared feed readers suppress duplicate in-flight requests.
+          const retryTimer = opening && !once ? setInterval(retryOpening, 1000) : null;
+          await waitForCollectorTask(pendingWrite, operationTimeoutMs).finally(() =>
+            clearInterval(retryTimer),
+          );
           pendingWrite = null;
           lastSuccessfulTickAt = now();
           failureCode = null;
@@ -508,6 +528,8 @@ export const runResearchCollector = async ({
       throw error;
     }
   } finally {
+    // Stop accepting feed callbacks before taking the shutdown snapshot.
+    openingClosed = true;
     let releaseSafely = true;
     // Drain structure writes alongside the final heartbeat. An active write still owns the lock.
     const structureShutdown = waitForCollectorTask(structure.drain(), shutdownTimeoutMs)
@@ -518,7 +540,6 @@ export const runResearchCollector = async ({
       Promise.allSettled(openingTasks.values()),
       shutdownTimeoutMs,
     ).catch(() => {
-      openingClosed = true;
       log('Round opening storage shutdown timed out.');
     });
     try {

@@ -11,6 +11,7 @@ import {
   marketAt,
   marketStart,
   observe,
+  patternFeeds,
 } from '../../../RoundForecast/__tests__/helpers/openingFixtures';
 
 jest.mock('server-only', () => ({}));
@@ -44,7 +45,7 @@ afterEach(() => {
 
 it('reads a late opening, successive assessments and settlement from their own vintages and preserves stable IDs on every page', async () => {
   time = marketStart - 60_000;
-  const { sample, structure, observedPrices } = observe(coinbaseFeeds(time), time);
+  const { sample, structure, observedPrices } = observe(patternFeeds(time), time);
   await store.observeOpeningRound({
     round,
     observedAt: time,

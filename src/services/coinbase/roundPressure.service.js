@@ -1,6 +1,7 @@
 import 'server-only';
 import WebSocket from 'ws';
 import { createCoinbaseStream } from './stream/coinbaseStream.service';
+import { createDerivativesStream } from '../derivatives/derivativesStream.service';
 import {
   pressureDefinition,
   pressureIntervalMs as bucketMs,
@@ -25,6 +26,30 @@ const moveBps = (row) => Math.log(row.endPrice / row.startPrice) * 10_000;
 export const createRoundPressureCapture = () => {
   const windows = new Map();
   let latest = null;
+  let derivatives = null;
+  // Keep the venue's clock separate. No USDT price is substituted for BTC-USD.
+  const acceptDerivatives = (snapshot) => {
+    const { source, symbol, status, asOf, quality, windows, liquidations } = snapshot;
+    derivatives =
+      status === 'live' && quality?.available
+        ? {
+            source,
+            symbol,
+            status,
+            asOf,
+            quality: {
+              available: true,
+              lastTradeAt: quality.lastTradeAt,
+              lastLiquidationAt: quality.lastLiquidationAt,
+            },
+            windows: { 60: windows[60] },
+            liquidations: {
+              available: liquidations.available,
+              windows: { 60: liquidations.windows[60] },
+            },
+          }
+        : null;
+  };
   const accept = ({ flow, quality, liquidity, status }) => {
     const impact = flow?.impact;
     const capturedAt = impact?.asOf;
@@ -85,12 +110,18 @@ export const createRoundPressureCapture = () => {
     }
   };
   const read = (cutoff, from = cutoff - 90_000, through = cutoff) => {
-    if (!latest || latest.capturedAt > cutoff) return null;
+    const context =
+      derivatives && derivatives.asOf <= cutoff && cutoff - derivatives.asOf <= 5000
+        ? { derivatives }
+        : null;
+    if (!latest || latest.capturedAt > cutoff)
+      return context && { ...context, capturedAt: derivatives.asOf };
     const current = cutoff - latest.capturedAt <= 5000;
     return {
       definition: pressureDefinition,
       source: 'coinbase-btc-usd',
       capturedAt: latest.capturedAt,
+      ...context,
       reason: current ? latest.reason : 'Coinbase feed snapshot is stale.',
       depth: current ? latest.depth : null,
       windows: [...windows.values()].filter(
@@ -98,22 +129,29 @@ export const createRoundPressureCapture = () => {
       ),
     };
   };
-  return { accept, read };
+  return { accept, acceptDerivatives, read };
 };
 
-let active = null;
+// Next's recorder and heartbeat can load distinct copies of this server
+// module. Share the owner within one process, including during a hot reload.
+const pressureOwner = Symbol.for('bitcointracker.roundPressure.v2');
 export const startRoundPressureCapture = () => {
-  if (!active) {
+  if (!process[pressureOwner]) {
     const capture = createRoundPressureCapture();
     const feed = createCoinbaseStream({
       captureExecutions: true,
       onUpdate: capture.accept,
       WebSocketImpl: 'WebSocket' in globalThis ? globalThis.WebSocket : WebSocket,
     });
-    active = { capture, feed, owners: 0 };
+    const futures = createDerivativesStream({
+      onUpdate: capture.acceptDerivatives,
+      WebSocketImpl: 'WebSocket' in globalThis ? globalThis.WebSocket : WebSocket,
+    });
+    process[pressureOwner] = { capture, feed, futures, owners: 0 };
     feed.start();
+    futures.start();
   }
-  const owner = active;
+  const owner = process[pressureOwner];
   owner.owners++;
   let released = false;
   return () => {
@@ -121,9 +159,10 @@ export const startRoundPressureCapture = () => {
     released = true;
     if (--owner.owners === 0) {
       owner.feed.stop();
-      active = null;
+      owner.futures.stop();
+      delete process[pressureOwner];
     }
   };
 };
 
-export const readRoundPressure = (...args) => active?.capture.read(...args) ?? null;
+export const readRoundPressure = (...args) => process[pressureOwner]?.capture.read(...args) ?? null;

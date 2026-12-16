@@ -102,11 +102,18 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
       compact={compact}
     />
   );
+  const averaging = live && thesis?.closingAverage && (
+    <p className="chart-note">
+      Kalshi averages 60 BRTI readings in the final minute. The Coinbase close estimate cannot
+      measure the portion already averaged.
+    </p>
+  );
   if (compact) {
     return (
       <section className="live-round-warnings" aria-label="Live round warnings">
         {recoveryReading}
         {callStatus}
+        {averaging}
         {tradeReading}
         {!thesis && !outcome && waiting}
         {outcome && (
@@ -124,6 +131,7 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
         <>
           {recoveryReading}
           {callStatus}
+          {averaging}
           {tradeReading}
           <p className="chart-note">
             {live ? 'Assessed' : 'Last assessment'}{' '}
@@ -169,8 +177,24 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
                 </div>
                 {thesis.regime && (
                   <div>
-                    <dt>Market regime</dt>
+                    <dt>Short-term chart direction</dt>
                     <dd>{outlookLabel(thesis.regime)}</dd>
+                  </div>
+                )}
+                {thesis.marketRegime && (
+                  <div>
+                    <dt>Market regime at assessment</dt>
+                    <dd>
+                      {outlookLabel(thesis.marketRegime.regime)}
+                      {thesis.marketRegime.changedSinceOpening &&
+                        ' · Conditions changed since opening'}
+                    </dd>
+                  </div>
+                )}
+                {Number.isFinite(thesis.marketRegime?.invalidationBuffer) && (
+                  <div>
+                    <dt>Extra distance to confirm a break</dt>
+                    <dd>{formatPrice(thesis.marketRegime.invalidationBuffer)}</dd>
                   </div>
                 )}
                 {Number.isFinite(thesis.evidence?.price) && (

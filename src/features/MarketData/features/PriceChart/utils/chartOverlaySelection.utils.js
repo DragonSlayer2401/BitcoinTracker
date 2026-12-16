@@ -2,6 +2,8 @@ export const chartOverlayGroups = [
   ['levels', 'Support and resistance'],
   ['patterns', 'Chart patterns'],
   ['structure', 'Market structure'],
+  ['regime', 'Market regime changes'],
+  ['supertrend', 'Supertrend (300, 2) levels'],
   ['trendlines', 'Trendlines and channels'],
   ['momentum', 'Momentum divergence'],
   ['paths', 'Forecast paths'],
@@ -17,6 +19,8 @@ export const defaultOverlayPreferences = {
   levels: true,
   patterns: true,
   structure: true,
+  regime: true,
+  supertrend: false,
   trendlines: true,
   momentum: true,
   paths: true,
@@ -36,6 +40,8 @@ const groupsByKind = {
   'observed-range': 'structure',
   'event-marker': 'structure',
   'swing-marker': 'structure',
+  'regime-transition': 'regime',
+  'supertrend-level': 'supertrend',
   trendline: 'trendlines',
   channel: 'trendlines',
   'divergence-line': 'momentum',
@@ -120,7 +126,8 @@ const getFocusGroup = (row) => {
     return 'zone/' + (row.evidence?.classification ?? row.evidence?.currentRole ?? row.label);
   }
   if (group === 'patterns' && closedStates.has(row.state)) return 'history';
-  if (['paths', 'round', 'invalidations', 'ranges'].includes(group)) return group;
+  if (group === 'supertrend') return row.id;
+  if (['paths', 'round', 'invalidations', 'ranges', 'regime'].includes(group)) return group;
   return 'context';
 };
 
@@ -145,7 +152,7 @@ export const getFocusedChartOverlays = (rankedRows, selectedId) => {
     } else if (group === 'paths') {
       const primary = rows.filter((row) => row.relevance === 'primary');
       representative = preferredKind(primary.length ? primary : rows, projectionKinds);
-    } else if (group === 'round') {
+    } else if (group === 'round' || group === 'regime') {
       representative = rows.reduce((latest, row) =>
         row.detectedAt > latest.detectedAt ? row : latest,
       );
@@ -158,6 +165,7 @@ export const getFocusedChartOverlays = (rankedRows, selectedId) => {
 // Give distinct evidence its own slot so repeated touches cannot crowd out a
 // resistance level, a preserved opening call, or the two sides of a divergence.
 const getSlot = (row, group, detail) => {
+  if (group === 'regime' || group === 'supertrend') return [row.id, 1];
   if (group === 'levels') {
     if (row.kind === 'event-marker') return ['zone events', 2];
     if (detail === 'all') return [row.id, 1];

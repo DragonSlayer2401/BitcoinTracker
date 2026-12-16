@@ -1,7 +1,7 @@
 import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import { isMarketTime } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
+import { KALSHI_SERIES } from '@/features/MarketData/utils/kalshi/contract.utils';
 import { ResearchDataError } from '../researchDataError';
-import { SUPPORT_TRIAL_START } from '@/features/Forecasting/features/RoundForecast/utils/openingModel.config';
 
 const minute = 60_000;
 const upHitMicros = 850_000;
@@ -61,58 +61,33 @@ export const getJournalPriceObservation = (input, now) => {
   return { ticker, startsAt, expiresAt, throughAt, high, low, complete: Number(complete) };
 };
 
+export const getJournalTradeScore = (side, prices) => {
+  if (side !== 'UP' && side !== 'DOWN') return 'pending';
+  if (side === 'UP' && prices?.high_yes_micros >= upHitMicros) return 'correct';
+  if (
+    side === 'DOWN' &&
+    prices?.low_yes_micros != null &&
+    prices.low_yes_micros <= downHitYesMicros
+  )
+    return 'correct';
+  return prices?.complete ? 'incorrect' : 'pending';
+};
+
 // Registered research trials grade either a traded threshold or a settlement win.
 export const getJournalScore = (prediction, outcome, prices) => {
-  const hit =
-    prediction === 'UP'
-      ? prices?.high_yes_micros != null && prices.high_yes_micros >= upHitMicros
-      : prices?.low_yes_micros != null && prices.low_yes_micros <= downHitYesMicros;
-  if (hit) return { status: 'correct', reason: 'price_threshold' };
+  if (getJournalTradeScore(prediction, prices) === 'correct')
+    return { status: 'correct', reason: 'price_threshold' };
   if (prediction === outcome) return { status: 'correct', reason: 'settlement' };
   if (outcome && prices?.complete) return { status: 'incorrect', reason: 'settlement' };
   return { status: 'pending', reason: null };
 };
 
-// Only a newly issued disagreement can request extra tape. Keeping its round
-// start separately lets the scheduler use the journal's primary key.
-export const queueOpeningGuardPriceCheck = async (tx, startsAt, comparison) => {
-  const variants = [
-    comparison.midpointOnly,
-    comparison.flatOnly,
-    comparison.combined,
-    comparison.observedSupport,
-  ].filter(Boolean);
-  // Both constant-side baselines require a verdict on the registered trial rounds.
-  if (
-    (!comparison.observedSupport || startsAt < SUPPORT_TRIAL_START) &&
-    variants.every((variant) => variant.side === comparison.incumbent.side)
-  )
-    return;
-  await tx.execute(
-    'CREATE TABLE IF NOT EXISTS opening_guard_price_checks (starts_at INTEGER PRIMARY KEY)',
-  );
-  await tx.execute({
-    sql: 'INSERT OR IGNORE INTO opening_guard_price_checks(starts_at) VALUES (?)',
-    args: [startsAt],
-  });
-};
-
-const hasGuardQueue = async (tx) =>
+const hasGuardComparisons = async (tx) =>
   (
     await tx.execute(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='opening_guard_price_checks'",
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='round_opening_guard_comparisons'",
     )
   ).rows.length > 0;
-
-export const finishOpeningGuardPriceCheck = async (tx, startsAt, prediction, outcome, prices) => {
-  const opposite = prediction === 'UP' ? 'DOWN' : 'UP';
-  if (!prices?.complete && getJournalScore(opposite, outcome, prices).status === 'pending') return;
-  if (await hasGuardQueue(tx))
-    await tx.execute({
-      sql: 'DELETE FROM opening_guard_price_checks WHERE starts_at=?',
-      args: [startsAt],
-    });
-};
 
 export const readJournalPrices = async (tx, round, ticker) => {
   if (!ticker) return null;
@@ -150,49 +125,45 @@ export const saveJournalPrices = async (tx, observation) => {
     sql: 'UPDATE forecast_journal SET status=?,result_reason=? WHERE starts_at=?',
     args: [status, reason, startsAt],
   });
-  await finishOpeningGuardPriceCheck(
-    tx,
-    startsAt,
-    rows[0].prediction,
-    rows[0].outcome,
-    proof.rows[0],
-  );
   return { recorded: true };
 };
 
 export const findJournalPriceCheck = async (tx, now) => {
   const latestMinute = Math.floor(now / minute) * minute;
   const recentlyClosedSince = now - 5 * minute;
-  const guardRounds = (await hasGuardQueue(tx))
-    ? 'UNION SELECT starts_at FROM opening_guard_price_checks WHERE starts_at<:latestMinute'
+  // The new live receipt is sufficient even if the optional comparison failed.
+  // Keep older guard agreements eligible too. Only inspect opening evidence
+  // for due, incomplete rounds that the ordinary journal has already credited.
+  const hasComparison = (await hasGuardComparisons(tx))
+    ? 'OR EXISTS (SELECT 1 FROM round_opening_guard_comparisons g WHERE g.round_key=due.roundKey)'
     : '';
-  // Closing publishes a new, final candle. Give recently closed and live rounds
-  // the same priority so a lagging live candle cannot consume every retry.
+  // Check newly published minutes first. Retry a late closing candle before
+  // older gaps, then share the remaining checks by least recent attempt.
   const { rows } = await tx.execute({
-    sql: `WITH candidates AS MATERIALIZED (
-        SELECT starts_at FROM forecast_journal INDEXED BY journal_price_queue
-        WHERE status='pending' AND ticker IS NOT NULL AND starts_at<:latestMinute
-        UNION SELECT starts_at FROM forecast_journal
-        WHERE status='correct' AND result_reason IS NOT 'price_threshold'
-          AND ticker IS NOT NULL AND starts_at<:latestMinute
-        ${guardRounds}
-      )
-      SELECT j.starts_at AS startsAt,j.expires_at AS expiresAt,j.ticker
-      FROM candidates c CROSS JOIN forecast_journal j ON j.starts_at=c.starts_at
+    sql: `WITH due AS MATERIALIZED (
+      SELECT j.starts_at,j.expires_at,j.ticker,j.price_attempt_at,j.status,j.result_reason,
+        'kalshi/${KALSHI_SERIES}/BTC-USD/'||j.starts_at||'/'||j.expires_at AS roundKey
+      FROM forecast_journal j
       LEFT JOIN forecast_journal_prices p
         ON p.starts_at=j.starts_at AND p.expires_at=j.expires_at AND p.ticker=j.ticker
-      WHERE j.ticker IS NOT NULL AND (j.result_reason IS NOT 'price_threshold' OR (j.expires_at<=:now
-        AND (j.outcome IS NULL OR j.outcome=j.prediction)
-        AND CASE j.prediction WHEN 'UP' THEN COALESCE(p.low_yes_micros,1000001)>${downHitYesMicros}
-          ELSE COALESCE(p.high_yes_micros,-1)<${upHitMicros} END))
-        AND COALESCE(p.complete,0)=0
+      WHERE j.starts_at<:latestMinute AND j.ticker IS NOT NULL AND COALESCE(p.complete,0)=0
+        AND (COALESCE(p.high_yes_micros,-1)<${upHitMicros} OR COALESCE(p.low_yes_micros,1000001)>${downHitYesMicros})
         AND (j.expires_at<=:now OR COALESCE(p.through_at,0)<:latestMinute)
         AND (j.price_attempt_at IS NULL OR (j.expires_at<=:now AND j.price_attempt_at<j.expires_at)
           OR j.price_attempt_at <= CASE
             WHEN j.expires_at>:now THEN :liveRetryBefore
             WHEN j.expires_at>=:recentlyClosedSince THEN :closedRetryBefore
             ELSE :archiveRetryBefore END)
-      ORDER BY (j.expires_at>=:recentlyClosedSince) DESC, j.price_attempt_at ASC, j.starts_at DESC LIMIT 1`,
+      )
+      SELECT starts_at AS startsAt,expires_at AS expiresAt,ticker FROM due
+      WHERE status='pending' OR (status='correct' AND result_reason IS NOT 'price_threshold')
+        ${hasComparison}
+        OR EXISTS (SELECT 1 FROM round_openings o WHERE o.round_key=due.roundKey
+          AND CASE WHEN json_valid(o.technical) THEN json_type(o.technical,'$.readiness')='object' END)
+      ORDER BY (expires_at>=:recentlyClosedSince AND
+        COALESCE(price_attempt_at,0)<MIN(expires_at,:latestMinute)) DESC,
+        (expires_at BETWEEN :recentlyClosedSince AND :now) DESC,
+        price_attempt_at ASC, starts_at DESC LIMIT 1`,
     args: {
       now,
       latestMinute,

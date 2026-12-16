@@ -5,7 +5,7 @@ import {
 } from '../../../RoundForecast/utils/roundOpening.utils';
 import {
   observe,
-  coinbaseFeeds,
+  patternFeeds,
   marketStart,
   marketAt,
 } from '../../../RoundForecast/__tests__/helpers/openingFixtures';
@@ -19,7 +19,7 @@ import { buildChartAnnotationSet } from '../../utils/chartAnnotationContract.uti
 
 const round = getOpeningRound(marketStart);
 const cutoff = marketStart - 60_000;
-const { sample, structure, observedPrices } = observe(coinbaseFeeds(cutoff, 50000, -1), cutoff);
+const { sample, structure, observedPrices } = observe(patternFeeds(cutoff, 50000, -1), cutoff);
 const issue = sample.issue;
 const technical = createNextRoundTechnical(round, sample, structure, observedPrices);
 const pricePaths = technical.pricePaths;

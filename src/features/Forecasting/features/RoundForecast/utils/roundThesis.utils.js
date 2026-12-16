@@ -16,6 +16,7 @@ import {
   readCloses,
 } from './roundStructureAssessment.utils';
 import { matchesOpeningReference } from './roundRecovery.utils';
+import { getOpeningRoundContract } from './roundOpeningContract.utils';
 
 export { getRoundCallStatus, getRoundTriggerEvidence } from './roundCallStatus.utils';
 
@@ -37,6 +38,7 @@ const assessCurrentThesis = ({
   structure,
   pricePaths,
   observedPrices,
+  marketRegime,
   spotTrades,
   market,
   marketAvailableAt,
@@ -241,6 +243,7 @@ const assessCurrentThesis = ({
     pricePaths,
     observedPrices,
     current,
+    marketRegime,
   });
   return {
     ...base,
@@ -299,8 +302,24 @@ export const withPreviousRoundThesis = (thesis, previous, issuedAt = thesis.obse
 };
 
 export const assessRoundThesis = (input) => {
-  const thesis = assessCurrentThesis(input);
+  const context = input.marketRegime;
+  const marketRegime =
+    context &&
+    context.availableAt <= input.observedAt &&
+    context.endAt === input.issue?.anchor?.eventAt &&
+    context.price === input.issue?.anchor?.price
+      ? context
+      : null;
+  const thesis = assessCurrentThesis({ ...input, marketRegime });
   const settlementRisk = assessCoinbaseCloseRisk(input);
+  const closingWindow = input.opening?.decision?.reference?.closingWindow;
+  const inAverage =
+    closingWindow?.sampleCount === 60 &&
+    closingWindow.sampleIntervalMs === 1000 &&
+    closingWindow.startAt === closingWindow.endAt - 60_000 &&
+    closingWindow.startAt <= input.observedAt &&
+    input.observedAt < closingWindow.endAt &&
+    getOpeningRoundContract(input.opening, input.observedAt);
   const recovery = {
     sourceId: 'coinbase-btc-usd',
     status: settlementRisk.status === 'available' ? 'estimated' : 'unavailable',
@@ -319,6 +338,25 @@ export const assessRoundThesis = (input) => {
   };
   const assessment = {
     ...thesis,
+    // Scheduled slots are not received BRTI observations. A Coinbase ticker
+    // or candle cannot reconstruct the elapsed part of the official average.
+    ...(inAverage && {
+      closingAverage: {
+        source: 'cf-brti',
+        sampleCount: closingWindow.sampleCount,
+        remainingSlots: Math.ceil(
+          (closingWindow.endAt - input.observedAt) / closingWindow.sampleIntervalMs,
+        ),
+        observedAverage: null,
+      },
+    }),
+    ...(marketRegime && {
+      marketRegime: describeReassessment(
+        marketRegime,
+        input.opening.technical.marketRegime,
+        settlementRisk,
+      ),
+    }),
     settlementRisk,
     guidanceValidUntil: getEarlySaleDeadline(
       thesis.side,
@@ -332,4 +370,44 @@ export const assessRoundThesis = (input) => {
     { ...assessment, strongFailure: getRoundCallStatus(assessment) === 'confirmed-reversal' },
     input.previous,
   );
+};
+
+// Context for reviewing the original thesis. Keep the empirical recovery
+// distribution, contract settlement projection and early-sale gates independent.
+const describeReassessment = (current, opening, risk) => {
+  const {
+    schemaVersion,
+    regime,
+    volatility,
+    crisis,
+    crisisSources,
+    confidence,
+    readings,
+    endAt,
+    availableAt,
+    patternReliability,
+    invalidationBuffer,
+  } = current;
+  const movement = readings.atr * Math.sqrt(risk.remainingMs / 60_000);
+  return {
+    schemaVersion,
+    regime,
+    volatility,
+    crisis,
+    crisisSources,
+    confidence,
+    endAt,
+    availableAt,
+    patternReliability,
+    invalidationBuffer,
+    persistence: readings.persistence,
+    changedSinceOpening: opening
+      ? opening.regime !== regime || opening.volatility !== volatility || opening.crisis !== crisis
+      : null,
+    remainingAtrScale: movement > 0 ? movement : null,
+    targetDistanceInRanges:
+      movement > 0 && Number.isFinite(risk.distanceFromTarget)
+        ? Math.abs(risk.distanceFromTarget) / movement
+        : null,
+  };
 };

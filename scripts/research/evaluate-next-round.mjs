@@ -16,7 +16,12 @@ import {
   matchesOpeningGuardIncumbent,
 } from '../../src/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils.js';
 import { regimeCandleCount } from '../../src/features/Forecasting/features/TechnicalForecast/utils/structureRegimes.utils.js';
-import { isRecordedSupportVersion } from '../../src/features/Forecasting/features/RoundForecast/utils/openingModel.config.js';
+import {
+  DOWN_CONTINUATION_VERSION,
+  isRecordedSupportVersion,
+} from '../../src/features/Forecasting/features/RoundForecast/utils/openingModel.config.js';
+import { isDownContinuationComparison } from '../../src/features/Forecasting/features/RoundForecast/utils/downContinuationComparison.utils.js';
+import { evaluateDownContinuationCohorts } from '../../src/features/ForecastResearch/features/DirectionalLearning/utils/downContinuationEvaluation.utils.js';
 import { classifyRoundOpening } from '../../src/features/ForecastResearch/features/DirectionalLearning/utils/roundEvaluationEvidence.utils.js';
 import {
   evaluateNextRoundComparisons,
@@ -32,6 +37,8 @@ const cohorts = {
   diagnostic: ['2026-12-02T07:45:00Z', '2026-12-04T17:00:00Z'],
   forward: ['2026-12-05T00:00:00Z', '2026-12-06T00:00:00Z'],
 };
+// December 5 in Chicago supplied the hypothesis. Start with the next local day's open.
+const downContinuationStart = Date.UTC(2026, 11, 6, 6);
 const diagnosticManifest = {
   expectedIssuedCalls: 56,
   expectedIssuedManifestSha256: '763551864ea4b050546904e55c96113ac81ebdb3c58cbbfa45a4db2eea5263d2',
@@ -39,6 +46,7 @@ const diagnosticManifest = {
 const usage = [
   'pnpm research:evaluate-next-round diagnostic --database LOCAL.sqlite [--weak-evidence] [--details]',
   'pnpm research:evaluate-next-round forward --database LOCAL.sqlite [--weak-evidence] [--details]',
+  'pnpm research:evaluate-next-round down-continuation --database LOCAL.sqlite [--details] [--start UTC --end UTC]',
   'For an exploratory post-diagnosis window, supply both --start and --end UTC quarter-hours (end exclusive).',
 ].join('\n');
 const dateAt = (stamp) => {
@@ -125,25 +133,95 @@ const readGuardComparison = (item, round, opening) => {
   return comparison;
 };
 
-const readArchive = (db, startAt, endAt, diagnostic, asOf, { weakEvidence, allowReplay }) => {
+const readDownContinuation = (item, round, opening) => {
+  const receipt = readGuardComparison(item, round, opening);
+  if (!receipt) return null;
+  const { live, downContinuation } = receipt;
+  const supportIsLive = isRecordedSupportVersion(opening.technical.modelVersion);
+  const liveMidpointOnly =
+    receipt.liveMidpointOnly ?? (supportIsLive ? null : receipt.midpointOnly);
+  if (Object.hasOwn(receipt, 'downContinuation')) {
+    assert.ok(
+      opening.decision.modelVersion === opening.technical.modelVersion &&
+        live?.rule === opening.decision.reason &&
+        (!opening.technical.readiness ||
+          downContinuation?.modelVersion === DOWN_CONTINUATION_VERSION) &&
+        isDownContinuationComparison(receipt, opening.technical),
+      `Invalid pre-open DOWN continuation comparison for ${round.key}`,
+    );
+  }
+  assert.ok(
+    !liveMidpointOnly ||
+      (hasSide(liveMidpointOnly.side) &&
+        hasSource(liveMidpointOnly.sourceId) &&
+        typeof liveMidpointOnly.rule === 'string' &&
+        liveMidpointOnly.rule.length > 0 &&
+        (!receipt.liveMidpointOnly ||
+          liveMidpointOnly.liveModelVersion === opening.technical.modelVersion)),
+    `Invalid midpoint comparison for ${round.key}`,
+  );
+  return { issuedAt: item.issued_at, live, downContinuation, liveMidpointOnly };
+};
+
+const readCallTiming = (round, technical) => {
+  if (!technical.readiness) return null;
+  const { firstCheckedAt, lastReason } = technical.readiness;
+  assert.ok(
+    isNextRoundCutoff(round, firstCheckedAt) &&
+      firstCheckedAt <= technical.decisionAt &&
+      (lastReason === null || (typeof lastReason === 'string' && lastReason.length > 0)),
+    `Invalid pre-open check for ${round.key}`,
+  );
+  return { firstCheckedAt, lastReason, waitMs: technical.decisionAt - firstCheckedAt };
+};
+
+const hasTable = (db, table) =>
+  db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+
+const readDeadlineMisses = (db, rows, startAt, endAt, asOf) => {
+  const gaps = hasTable(db, 'round_opening_gaps')
+    ? db.prepare('SELECT recorded_at FROM round_opening_gaps WHERE round_key=? AND recorded_at<=?')
+    : null;
+  const checks = hasTable(db, 'round_opening_checks')
+    ? db.prepare(`SELECT first_checked_at,last_checked_at,reason FROM round_opening_checks
+      WHERE round_key=? AND (last_checked_at IS NULL OR last_checked_at<=?)`)
+    : null;
+  const issued = new Set(rows.map((row) => row.startsAt));
+  const misses = [];
+  for (let at = startAt; at < endAt && at <= asOf; at += openingRoundDurationMs) {
+    if (issued.has(at)) continue;
+    const { key } = getOpeningRound(at);
+    const gap = gaps?.get(key, asOf);
+    const check = checks?.get(key, asOf);
+    // A missing archive row alone cannot tell us that the recorder ran.
+    if (!gap && !check?.last_checked_at) continue;
+    misses.push({
+      startsAt: at,
+      recordedAt: gap?.recorded_at ?? null,
+      instrumented: Boolean(check),
+      firstCheckedAt: check?.first_checked_at ?? null,
+      lastCheckedAt: check?.last_checked_at ?? null,
+      reason: check?.reason ?? 'unknown',
+    });
+  }
+  return misses;
+};
+
+const readArchive = (db, startAt, endAt, asOf, table, readComparison) => {
   const calls = db.prepare(`SELECT o.technical,o.content_hash,o.observed_at,o.issued_at,
        d.issued_at AS decision_issued_at,d.decision
      FROM round_openings o JOIN round_opening_decisions d ON d.round_key=o.round_key
      WHERE o.round_key=? AND d.issued_at<=?`);
   const journal = db.prepare(`SELECT j.prediction,
        CASE WHEN j.expires_at<=:asOf THEN j.outcome END AS outcome,j.issued_at,
-       p.high_yes_micros,p.low_yes_micros,p.complete
+       p.high_yes_micros,p.low_yes_micros,p.complete,p.through_at
      FROM forecast_journal j LEFT JOIN forecast_journal_prices p
        ON p.starts_at=j.starts_at AND p.expires_at=j.expires_at AND p.ticker=j.ticker
        AND p.through_at>j.starts_at AND p.through_at<=j.expires_at AND p.through_at<=:asOf
        AND (p.complete=0 OR p.through_at=j.expires_at)
      WHERE j.starts_at=:startsAt AND j.expires_at=:expiresAt AND NOT EXISTS (
        SELECT 1 FROM forecast_journal_dirty q WHERE q.round_key=:roundKey AND q.refresh_at<=:asOf)`);
-  const table = weakEvidence ? 'round_opening_guard_comparisons' : 'round_opening_comparisons';
-  const hasPairs = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
-    .get(table);
-  const comparisons = hasPairs
+  const comparisons = hasTable(db, table)
     ? db.prepare(
         `SELECT opening_hash,issued_at,comparison FROM ${table} WHERE round_key=? AND issued_at<=?`,
       )
@@ -204,22 +282,16 @@ const readArchive = (db, startAt, endAt, diagnostic, asOf, { weakEvidence, allow
       lookbackMs: technical.chart.lookbackMs,
       usableCandleCount: frame?.consecutiveBars ?? null,
       outcome: label?.outcome ?? null,
-      prices: label
-        ? {
-            high_yes_micros: label.high_yes_micros,
-            low_yes_micros: label.low_yes_micros,
-            complete: label.complete,
-          }
-        : null,
-      ...(weakEvidence
-        ? {
-            guardComparison: readGuardComparison(comparisonRow, round, opening),
-            ...(allowReplay && { guardReplay: replayOpeningGuards(technical) }),
-          }
-        : {
-            comparison: readPair(comparisonRow, round, opening),
-            ...(diagnostic && { archivedDirection: replayArchivedDirection(technical) }),
-          }),
+      prices:
+        label?.through_at != null
+          ? {
+              high_yes_micros: label.high_yes_micros,
+              low_yes_micros: label.low_yes_micros,
+              complete: label.complete,
+              throughAt: label.through_at,
+            }
+          : null,
+      ...readComparison(comparisonRow, round, opening),
     });
   }
   return {
@@ -245,16 +317,36 @@ const { values, positionals } = parseArgs({
 if (values.help) console.log(usage);
 else {
   const [mode] = positionals;
-  assert.ok(positionals.length === 1 && Object.hasOwn(cohorts, mode) && values.database, usage);
-  assert.ok((values.start === undefined) === (values.end === undefined), usage);
-  assert.ok(mode === 'forward' || values.start === undefined, usage);
-  const startAt = dateAt(values.start ?? cohorts[mode][0]);
-  const endAt = dateAt(values.end ?? cohorts[mode][1]);
+  const downContinuation = mode === 'down-continuation';
   assert.ok(
-    startAt < endAt && (mode === 'diagnostic' || startAt >= dateAt(cohorts.diagnostic[1])),
+    positionals.length === 1 &&
+      (downContinuation || Object.hasOwn(cohorts, mode)) &&
+      values.database,
     usage,
   );
+  assert.ok((values.start === undefined) === (values.end === undefined), usage);
+  assert.ok(mode !== 'diagnostic' || values.start === undefined, usage);
+  assert.ok(!downContinuation || !values['weak-evidence'], usage);
   const asOf = Date.now();
+  let startAt, endAt;
+  if (downContinuation) {
+    startAt = values.start === undefined ? downContinuationStart : dateAt(values.start);
+    endAt =
+      values.end === undefined
+        ? Math.max(startAt, getOpeningRound(asOf).expiresAt)
+        : dateAt(values.end);
+    assert.ok(
+      startAt >= downContinuationStart && (values.end === undefined || endAt > startAt),
+      usage,
+    );
+  } else {
+    startAt = dateAt(values.start ?? cohorts[mode][0]);
+    endAt = dateAt(values.end ?? cohorts[mode][1]);
+    assert.ok(
+      startAt < endAt && (mode === 'diagnostic' || startAt >= dateAt(cohorts.diagnostic[1])),
+      usage,
+    );
+  }
   const db = new DatabaseSync(resolve(values.database), { readOnly: true });
   try {
     db.exec('PRAGMA query_only=ON');
@@ -263,25 +355,55 @@ else {
     const weakEvidence = values['weak-evidence'];
     const earlyStart = dateAt('2026-12-04T18:00:00Z');
     const allowReplay = diagnostic || endAt <= earlyStart;
-    const { rows, ...schedule } = readArchive(db, startAt, endAt, diagnostic, asOf, {
-      weakEvidence,
-      allowReplay,
-    });
+    const table =
+      weakEvidence || downContinuation
+        ? 'round_opening_guard_comparisons'
+        : 'round_opening_comparisons';
+    const { rows, ...schedule } = readArchive(
+      db,
+      startAt,
+      endAt,
+      asOf,
+      table,
+      (row, round, opening) => {
+        const { technical } = opening;
+        if (downContinuation)
+          return {
+            liveModelVersion:
+              technical.modelVersion ?? opening.decision.modelVersion ?? 'unversioned',
+            closed: round.expiresAt <= asOf,
+            readiness: readCallTiming(round, technical),
+            comparison: readDownContinuation(row, round, opening),
+          };
+        if (weakEvidence)
+          return {
+            guardComparison: readGuardComparison(row, round, opening),
+            ...(allowReplay && { guardReplay: replayOpeningGuards(technical) }),
+          };
+        return {
+          comparison: readPair(row, round, opening),
+          ...(diagnostic && { archivedDirection: replayArchivedDirection(technical) }),
+        };
+      },
+    );
+    const misses = downContinuation ? readDeadlineMisses(db, rows, startAt, endAt, asOf) : null;
     const matchesAudit =
       schedule.issuedManifestSha256 === diagnosticManifest.expectedIssuedManifestSha256;
     const registeredForward =
       startAt === dateAt(cohorts.forward[0]) && endAt === dateAt(cohorts.forward[1]);
     const earlyForward =
       weakEvidence && startAt === earlyStart && endAt === dateAt(cohorts.forward[0]);
-    const cohort = diagnostic
-      ? matchesAudit
-        ? 'diagnostic'
-        : 'diagnostic-window-mismatch'
-      : registeredForward
-        ? 'registered-forward'
-        : earlyForward
-          ? 'registered-early-forward'
-          : 'exploratory';
+    const cohort = downContinuation
+      ? 'prospective-down-continuation'
+      : diagnostic
+        ? matchesAudit
+          ? 'diagnostic'
+          : 'diagnostic-window-mismatch'
+        : registeredForward
+          ? 'registered-forward'
+          : earlyForward
+            ? 'registered-early-forward'
+            : 'exploratory';
     console.log(
       JSON.stringify(
         {
@@ -292,9 +414,15 @@ else {
           readAt: new Date(asOf).toISOString(),
           scheduled: (endAt - startAt) / openingRoundDurationMs,
           ...schedule,
-          ...(weakEvidence
-            ? evaluateOpeningGuards(rows, { allowReplay })
-            : evaluateNextRoundComparisons(rows, { diagnostic })),
+          ...(downContinuation
+            ? {
+                ...evaluateDownContinuationCohorts(rows, misses),
+                unaccountedOpenings: schedule.openedWithoutIssuedCall - misses.length,
+                ...(values.details && { misses }),
+              }
+            : weakEvidence
+              ? evaluateOpeningGuards(rows, { allowReplay })
+              : evaluateNextRoundComparisons(rows, { diagnostic })),
           ...(values.details && { rows }),
         },
         null,

@@ -1,11 +1,10 @@
 import 'server-only';
 import { createNextRoundComparison } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundCandidate.utils';
+import { isDownContinuationComparison } from '@/features/Forecasting/features/RoundForecast/utils/downContinuationComparison.utils';
 import {
   createOpeningGuardComparison,
   isNextRoundCutoff,
-  matchesOpeningGuardIncumbent,
 } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
-import { queueOpeningGuardPriceCheck } from '../forecastJournal/forecastJournalPrices.repository';
 import { getResearchWriteTransaction } from '../research.connection';
 import { getCanonicalResearchJson } from '../research.validation';
 
@@ -31,7 +30,6 @@ const writeComparison = async ({ client, now, opening, openingHash }, table, com
       args: [round.key, openingHash, issuedAt, payload],
     });
     if (insert.rowsAffected && comparison.schemaVersion === 'opening-guards-v1') {
-      await queueOpeningGuardPriceCheck(transaction, round.startsAt, comparison);
       await transaction.execute({
         sql: `INSERT INTO round_learning_dirty(round_key,refresh_at) VALUES(?,0)
           ON CONFLICT(round_key) DO UPDATE SET refresh_at=0`,
@@ -63,13 +61,22 @@ export const recordOpeningGuardComparison = async (input) => {
   const { round, technical } = input.opening;
   const { sample, observedPrices } = input.evidence;
   if (!sample || !isNextRoundCutoff(round, input.now())) return;
-  const comparison = createOpeningGuardComparison(round, sample, sample.structure, observedPrices);
-  if (
-    comparison?.schemaVersion !== 'opening-guards-v1' ||
-    comparison.roundKey !== round.key ||
-    comparison.decisionAt !== technical.decisionAt ||
-    !matchesOpeningGuardIncumbent(comparison, technical)
-  )
+  const comparison = createOpeningGuardComparison(
+    round,
+    sample,
+    sample.structure,
+    observedPrices,
+    technical.modelVersion,
+    input.evidence.marketData,
+  );
+  if (!isDownContinuationComparison(comparison, technical))
     throw new Error('Opening guards could not reproduce the issued forecast.');
-  await writeComparison(input, 'round_opening_guard_comparisons', comparison);
+  // Keep the exact minute receipts in the optional research row, outside the
+  // live decision and the payload served to every dashboard poll.
+  const { regimeMinutes } = input.evidence;
+  await writeComparison(
+    input,
+    'round_opening_guard_comparisons',
+    regimeMinutes ? { ...comparison, regimeMinutes } : comparison,
+  );
 };

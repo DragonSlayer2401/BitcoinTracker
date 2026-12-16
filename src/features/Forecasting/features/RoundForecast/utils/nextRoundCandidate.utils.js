@@ -4,7 +4,7 @@ import { freezeEvidence } from '../../TechnicalForecast/utils/chartPatterns.util
 import { regimeCandleCount } from '../../TechnicalForecast/utils/structureRegimes.utils';
 import { ZONE_DETECTION } from '../../TechnicalForecast/zoneDetection.config';
 import {
-  createNextRoundTechnical,
+  createResearchRoundTechnical,
   isNextRoundCutoff,
   projectedTrend,
   readObservedTrend,
@@ -90,9 +90,9 @@ export const createNextRoundComparison = (round, observedAt, evidence) => {
     spotTrades: marketData.spotTrades,
   };
   const prices = chart.getObservedPrices();
-  const incumbent = createNextRoundTechnical(round, sample, sample.structure, prices);
+  const incumbent = createResearchRoundTechnical(round, sample, sample.structure, prices);
   if (!incumbent) return null;
-  const candidate = createNextRoundTechnical(
+  const candidate = createResearchRoundTechnical(
     round,
     sample,
     sample.structure,

@@ -1,6 +1,8 @@
 import 'server-only';
 import {
   INCUMBENT_OPENING_VERSION,
+  LEGACY_INCUMBENT_OPENING_VERSION,
+  LEGACY_SUPPORT_OPENING_VERSION,
   SUPPORT_OPENING_VERSION,
   SUPPORT_TRIAL_START,
 } from '@/features/Forecasting/features/RoundForecast/utils/openingModel.config';
@@ -14,23 +16,35 @@ import {
   summarizeSupportTrial,
 } from '@/features/ForecastResearch/features/DirectionalLearning/utils/supportTrial.utils';
 
+const versions = [
+  INCUMBENT_OPENING_VERSION,
+  SUPPORT_OPENING_VERSION,
+  LEGACY_INCUMBENT_OPENING_VERSION,
+  LEGACY_SUPPORT_OPENING_VERSION,
+];
+// Keep the recorded promotion or rollback, but always enforce today's pattern rule.
+const activeVersionFor = (version) =>
+  version === SUPPORT_OPENING_VERSION || version === LEGACY_SUPPORT_OPENING_VERSION
+    ? SUPPORT_OPENING_VERSION
+    : INCUMBENT_OPENING_VERSION;
+
 const getHistory = async (tx, asOf) =>
   (
     await tx.execute({
       sql: `SELECT version,action,recorded_at AS recordedAt,effective_open AS effectiveOpen,reason
-    FROM opening_model_history WHERE recorded_at<=? AND version IN (?,?) ORDER BY sequence`,
-      args: [asOf, INCUMBENT_OPENING_VERSION, SUPPORT_OPENING_VERSION],
+    FROM opening_model_history WHERE recorded_at<=? AND version IN (?,?,?,?) ORDER BY sequence`,
+      args: [asOf, ...versions],
     })
   ).rows;
 
 export const getOpeningModelVersion = async (tx, round, decisionAt) => {
   if (round.startsAt < SUPPORT_TRIAL_START) return INCUMBENT_OPENING_VERSION;
   const { rows } = await tx.execute({
-    sql: `SELECT version FROM opening_model_history WHERE recorded_at<=? AND effective_open<=? AND version IN (?,?)
+    sql: `SELECT version FROM opening_model_history WHERE recorded_at<=? AND effective_open<=? AND version IN (?,?,?,?)
       ORDER BY sequence DESC LIMIT 1`,
-    args: [decisionAt, round.startsAt, INCUMBENT_OPENING_VERSION, SUPPORT_OPENING_VERSION],
+    args: [decisionAt, round.startsAt, ...versions],
   });
-  return rows[0]?.version ?? INCUMBENT_OPENING_VERSION;
+  return activeVersionFor(rows[0]?.version);
 };
 
 const latestBlock = async (tx, asOf) => {
@@ -122,8 +136,9 @@ export const readCandidateLearning = async (tx, asOf) => {
   const previousBlock = tx ? await latestBlock(tx, asOf) : null;
   const history = tx ? await getHistory(tx, asOf) : [];
   const lastChange = history.at(-1);
-  const activeVersion =
-    history.findLast((row) => row.effectiveOpen <= asOf)?.version ?? INCUMBENT_OPENING_VERSION;
+  const activeVersion = activeVersionFor(
+    history.findLast((row) => row.effectiveOpen <= asOf)?.version,
+  );
   // Keep the frozen evidence for the deployment available after switching versions.
   const first = getSupportTrialWindow(1);
   const emptyRows = [];

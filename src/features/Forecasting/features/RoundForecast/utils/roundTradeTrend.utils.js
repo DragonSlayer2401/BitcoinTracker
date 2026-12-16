@@ -34,6 +34,16 @@ export const readRoundTradePrices = (rows, cutoff, startsAt = cutoff - openingRo
   return [...prices.values()].filter(Boolean).sort((a, b) => a.eventAt - b.eventAt);
 };
 
+export const readLatestRoundTrade = (
+  { spotTicker, spotTickerAvailableAt, spotTrades },
+  cutoff,
+  startsAt,
+) => {
+  const ticker = readFreshCoinbaseTrade(spotTicker, spotTickerAvailableAt, spotTickerAvailableAt);
+  const trades = ticker ? [...(spotTrades ?? []), ticker] : spotTrades;
+  return readRoundTradePrices(trades, cutoff, startsAt).at(-1);
+};
+
 export const readOpeningTradeTrend = (rows, cutoff) => {
   const observations = readRoundTradePrices(rows, cutoff);
   const anchor = observations.at(-1);

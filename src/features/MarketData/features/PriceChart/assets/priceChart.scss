@@ -239,6 +239,12 @@
   .legend-line.projected {
     border-top: 2px dashed #83d5ff;
   }
+  .legend-regime {
+    width: 0.5rem;
+    height: 0.5rem;
+    transform: rotate(45deg);
+    background: #89e8ff;
+  }
   .settlement-average-label {
     color: #80c7ff;
   }

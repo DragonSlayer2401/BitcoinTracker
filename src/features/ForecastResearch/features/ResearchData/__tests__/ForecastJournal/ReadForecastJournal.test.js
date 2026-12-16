@@ -12,7 +12,7 @@ it.each([
     'reviews wins, losses and missed rounds through a recorder restart without duplicating evidence',
   ],
   ['priceQueue', 'checks the final candle on close and shares retries with the live round'],
-  ['guardPrices', 'finishes missing tape after close only for unresolved guard disagreements'],
+  ['guardPrices', 'collects both sides through close or two hits even if a comparison is missing'],
   [
     'prices',
     'tracks exact traded-price thresholds, live and historical, independently from settlement',

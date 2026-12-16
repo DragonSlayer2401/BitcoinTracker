@@ -2,7 +2,7 @@ import { getRoundAssessment } from '@/features/Forecasting/features/RoundForecas
 
 const endpoint = '/api/research/round-monitoring';
 
-const requestAssessment = async (url, method, signal) => {
+const requestAssessment = async (url, method, signal, onPressure) => {
   const response = await fetch(url, {
     method,
     signal,
@@ -10,7 +10,9 @@ const requestAssessment = async (url, method, signal) => {
     cache: 'no-store',
   });
   if (!response.ok) throw new Error('Round monitoring is unavailable.');
-  const assessment = getRoundAssessment((await response.json()).assessment);
+  const body = await response.json();
+  if (!signal?.aborted) onPressure?.(body.regimePressure ?? null);
+  const assessment = getRoundAssessment(body.assessment);
   if (assessment === null) return null;
   if (
     assessment?.schemaVersion !== 'round-monitoring-v1' ||
@@ -24,7 +26,7 @@ const requestAssessment = async (url, method, signal) => {
   return assessment;
 };
 
-export const observeCurrentRound = (_startsAt, signal) =>
-  requestAssessment(endpoint, 'POST', signal);
+export const observeCurrentRound = (_startsAt, signal, onPressure) =>
+  requestAssessment(endpoint, 'POST', signal, onPressure);
 export const readRoundAssessment = (startsAt, signal) =>
   requestAssessment(endpoint + '?startsAt=' + startsAt, 'GET', signal);

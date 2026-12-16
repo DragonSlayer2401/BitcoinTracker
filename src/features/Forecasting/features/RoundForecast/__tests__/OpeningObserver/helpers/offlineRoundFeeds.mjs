@@ -16,10 +16,11 @@ globalThis.fetch = async (resource) => {
   ) {
     const end = Date.parse(url.searchParams.get('end')) / 1000;
     return Response.json(
-      Array.from({ length: 15 }, (_, i) => [
-        end - (15 - i) * 60,
-        50_000 + i,
-        50_002 + i,
+      // Alternating high and low pivots form the same rising channel as patternFeeds.
+      Array.from({ length: 60 }, (_, i) => [
+        end - (60 - i) * 60,
+        49_999 + i - (i % 10 === 6 ? 12 : 0),
+        50_002 + i + (i % 10 === 1 ? 12 : 0),
         50_000 + i,
         50_001 + i,
         10,

@@ -1,10 +1,14 @@
 # Next-round direction evaluation
 
-The live recorder issues one immutable UP or DOWN prediction in the minute before each Kalshi round opens. New predictions and their comparisons use Coinbase BTC-USD candles and trades. Kalshi supplies the contract target and verified outcome. The recorder saves research comparisons for the longer-lookback rule, the midpoint and flat-chart guards, and the observed-support correction. The dashboard and position guidance use the live call. The recorder evaluates corrections in the background. [Observed support trial](#observed-support-for-projected-up-calls)
+[Market regime weighting](market-regime.md#opening-and-monitoring) ranks eligible projections using Coinbase price behavior and, during corroborated stress, fresh spot and futures pressure. The original priority choice is retained for comparison.
+
+The live recorder can issue one immutable UP or DOWN prediction in the minute before each Kalshi round opens when [chart patterns support the projected side](ARCHITECTURE.md#immutable-round-openings). New predictions and their comparisons use Coinbase BTC-USD candles and trades. Kalshi supplies the contract target and verified outcome. The recorder saves research comparisons for the longer-lookback rule, the midpoint and flat-chart guards, and the observed-support correction. The dashboard and position guidance use the live call. The recorder evaluates corrections in the background. [Observed support trial](#observed-support-for-projected-up-calls)
 
 The registered experiments in this document use the journal rule that was in effect at registration. That rule credits a side that traded at 85¢ or higher during the round or won at settlement. The dashboard’s current **85¢ hit rate** requires an observed trade at or above the threshold. [Forecast journal scoring](ARCHITECTURE.md#forecast-journal)
 
 ## Candidate rule
+
+The longer-lookback study retains its registered price-based fallbacks as research controls. Only a qualifying chart projection can supply a new live prediction.
 
 At the first usable cutoff in the pre-open minute, find the last closed UTC 15-minute candle. The candle ending at the upcoming open is still forming. The seven candles required for the trend span 105 minutes before that last close. Issuing at exactly one minute before the open requires 119 minutes of retained input. A later retry needs up to 120 minutes when rounded up to whole minutes. This calculation is independent of the visible chart range.
 
@@ -67,9 +71,9 @@ The observed fallback compares the first and last prices in its 15-minute window
 
 Evaluate all three variants against the actual incumbent on identical rounds. Report coverage for missing calls, missing comparisons and unresolved labels. Count changed sides independently of score. For the two scorecards, compare all four sides only where every required verdict is known. An official win is a match to the verified exchange settlement. The registered 85¢ rule also credits a side that traded at 85¢ or higher and needs complete trade coverage to call an opposite settlement a loss.
 
-When a freshly recorded guard chooses the opposite side, the recorder also checks that side's trade evidence after the round closes if its journal verdict is still pending. The ordinary journal continues to show the original prediction. The evaluator reads the archive without modifying it.
+New guard comparisons enroll both sides for trade collection, including rounds where every rule agrees. The recorder keeps checking until it has all 15 completed Kalshi trade candles or both sides have traded at 85¢. The ordinary journal shows the original prediction. The evaluator reads the archive without modifying it.
 
-The original 56 calls are the diagnostic cohort above. The first prospective check covers **December 4 at 18:00 UTC through December 5 at 00:00 UTC** (24 scheduled opens, end exclusive). Its interim counts verify collection and cannot trigger activation. The main fresh evaluation uses the 96 scheduled opens on **December 5 UTC**. Missing pre-open evidence stays missing. The incumbent remains live pending review of the completed fresh comparison.
+The original 56 calls are the diagnostic cohort above. The first prospective check covers **December 4 at 18:00 UTC through December 5 at 00:00 UTC** (24 scheduled opens, end exclusive). Its interim counts verify collection and cannot trigger activation. The main fresh evaluation uses the 96 scheduled opens on **December 5 UTC**. Missing pre-open evidence stays missing. The [completed fresh comparison](#fresh-guard-results-for-december-6-2026) supports keeping the incumbent live.
 
 ### What the original 56 show
 
@@ -103,9 +107,35 @@ The December 4 18:00 UTC round has a live prediction and no pre-open guard compa
 
 After that server adopted the updated recorder, the 18:15 UTC round issued DOWN at **18:14:00.047 UTC**. The recorder saved all three research decisions with an issue time of **18:14:00.092 UTC**, linked to the same original technical record. Each retained the downward trend path. At the pre-open check there was one paired round, zero side changes and no resolved verdict under either scoring method.
 
+### Fresh guard results for December 6, 2026
+
+The two read-only reports ran at 00:30 UTC. All 89 saved pre-open comparisons matched the original live forecast, including its hash, side, selected rule, price anchor and underlying decision evidence. Each used Coinbase BTC-USD prices. The registered journal rule credits either a trade at 85¢ or higher on the selected side or a win at official settlement.
+
+| UTC window         | Scheduled opens | Live calls issued | Without live call | Issued without comparison | Paired and scored on both targets |
+| ------------------ | --------------: | ----------------: | ----------------: | ------------------------: | --------------------------------: |
+| Dec 4, 18:00–24:00 |              24 |                12 |                12 |                         1 |                                11 |
+| Dec 5, full day    |              96 |                78 |                18 |                         0 |                                78 |
+
+Every paired round had a known official and journal verdict for all four calls. In the early window, each variant changed **0** calls, corrected **0** misses and lost **0** correct calls on either target. The incumbent and all three variants scored **6/11** on each. The unpaired live call was the December 4 18:00 UTC opening.
+
+The main comparison below uses the same 78 rounds in every row. “Corrected” counts incumbent misses that became wins. “Lost” counts incumbent wins that became misses.
+
+| Rule on Dec 5  | Calls changed | Official correct | Official corrected / lost | Journal correct | Journal corrected / lost |
+| -------------- | ------------: | ---------------: | ------------------------: | --------------: | -----------------------: |
+| Live incumbent |             — |            37/78 |                         — |           43/78 |                        — |
+| Midpoint only  |             6 |            39/78 |                     4 / 2 |           45/78 |                    4 / 2 |
+| Flat only      |             2 |            35/78 |                     0 / 2 |           42/78 |                    0 / 1 |
+| Both guards    |             8 |            37/78 |                     4 / 4 |           44/78 |                    4 / 3 |
+
+All eight changes were from UP to DOWN. On five midpoint changes the price was moving away, and on one it had crossed the midpoint. Across the two windows, the flat guard rejected 11 exactly flat and two near-flat charts. The observed fallback retained the original side in 11 of those 13 cases. It changed one near-flat call and one exactly flat call. Both settled UP. On the exactly flat round, the fallback DOWN also traded at 85¢, so the journal credited both sides.
+
+**Keep the incumbent live.** The midpoint gain of two official wins came from three corrections on the 36 calls issued by the earlier unversioned model. On the 42 calls from the then-current `coinbase-opening-path-v1` model, midpoint alone corrected one miss and lost two correct calls. Flat alone corrected none and lost two. Together they corrected one and lost four, reducing official wins from 27/42 to 24/42. Only eight calls changed across the full main comparison, and 18 scheduled opens had no live call to score. These results support continued research on the midpoint rule and give no basis for enabling either guard on the current model.
+
 ## Observed support for projected UP calls
 
-The original diagnostic found that 2 of 11 primary-path UP calls settled UP. These diagnostic calls used the earlier mixed-source rules. The recorder now tests `coinbase-observed-support-up-v1` against `coinbase-opening-path-v1` on Coinbase BTC-USD prices. A primary path projecting UP may supply its call only when the last two consecutive completed one-minute closes on the chart feed rose and the current anchor is at least the latest close. Both closes need valid receipt times at the prediction cutoff. The same five-second new-minute allowance applies. Flat, falling or unavailable closes cause the candidate to continue through the ordinary chart and observed-price rules. The candidate always issues a side when the incumbent can issue one. Its source, exact closes, selected rule and side accompany the live forecast hash in the immutable pre-open guard record.
+The original diagnostic found that 2 of 11 primary-path UP calls settled UP. These diagnostic calls used the earlier mixed-source rules. The original Coinbase comparison paired `coinbase-observed-support-up-v1` with `coinbase-opening-path-v1`. New openings use `coinbase-observed-support-up-v2` and `coinbase-opening-path-v2`. Both require chart-pattern evidence. A previously recorded promotion or rollback retains its choice of rule. The recorder preserves archived versions and excludes old pairs from new promotion scores.
+
+The UP support rule accepts a primary path projecting UP only when the last two consecutive completed one-minute closes rose and the current anchor is at least the latest close. A missing close delays issuance only when this rule is live. A failed confirmation immediately tries the chart forecast with the same pattern requirement. A candidate without a qualifying call is recorded as missing. The immutable guard record links the evidence to the original live forecast hash.
 
 ### Registered promotion rule
 
@@ -115,8 +145,34 @@ Promotion requires valid immutable live and candidate calls plus a verified offi
 
 The decision uses official direction only. The 85¢ panel requires known verdicts for all four methods on the same round. Pre-close exit warnings have their own monitor score. The 75–80% target is measured separately across the live system's scheduled rounds.
 
-After an inconclusive block the incumbent stays active and the recorder continues the next registered comparison. A qualifying block writes its scorecard and version transition in one transaction. The candidate takes effect at a future open whose prediction minute has yet to begin. Each issued call retains its version. To restore `coinbase-opening-path-v1`, run the following command against the recorder's configured research database. It appends a reason and future effective round to the version history. A rolled-back candidate requires a new registration before another deployment.
+After an inconclusive block the incumbent stays active and the recorder continues the next registered comparison. A qualifying block writes its scorecard and version transition in one transaction. The candidate takes effect at a future open whose prediction minute has yet to begin. Each issued call retains its version. To restore `coinbase-opening-path-v2`, run the following command against the recorder's configured research database. It appends a reason and future effective round to the version history. A rolled-back candidate requires a new registration before another deployment.
 
 ```sh
 pnpm exec tsx --tsconfig jsconfig.json --conditions=react-server scripts/research/rollback-opening-model.mjs --reason "Reason for reverting the opening rule"
 ```
+
+## Selling confirmation for DOWN continuation
+
+On December 2–4, 2026, the live model correctly predicted official settlement on 16 of 20 DOWN calls made by its primary `trend_down` path. The December 5 observations that suggested the rule contained 3 wins in 15 such calls, including 2 of 10 from the earlier model and 1 of 5 from `coinbase-opening-path-v1`. These counts use the round's opening date in Chicago. December 5 is diagnostic. The prospective comparison starts **December 6 at 00:00 Chicago time (06:00 UTC)** and includes each scheduled open through the report's cutoff.
+
+The research candidate `coinbase-down-continuation-v2` checks only a live DOWN call selected by the primary `trend_down` path. It accepts that path when the second of the two most recent consecutive, completed Coinbase BTC-USD minute candles closed strictly lower than the first and the latest price is at or below the second close. Both candles must have arrived by the live decision cutoff. The latest close must end at the most recent UTC minute boundary. An eligible Coinbase execution at or after that boundary supplies the latest price. Otherwise the latest completed close supplies it.
+
+Fresh evidence that fails either test skips the downtrend path and lets the existing chart and observed-price rules choose a side immediately. The fallback can still choose DOWN. Missing or stale candles, or a newer execution that is already more than 20 seconds old, leave the candidate side and rule empty with a reason. The live call and midpoint comparison proceed independently. Every other live call keeps its side. [Pre-round readiness and deadline](ARCHITECTURE.md#immutable-round-openings)
+
+The winning recorder saves the live decision, the candidate and an independent midpoint-only decision before the round opens. The receipt links to the original live forecast and records the live version, candle closes and their end and availability times, the latest price and its timestamps, and the check's reason. Each experiment changes one rule on top of the active live version. The DOWN candidate has no activation rule.
+
+Run the report against the local archive. Add `--details` for individual decisions, confirmation evidence, official outcomes and trade coverage. To select a smaller prospective window, pass both `--start` and `--end` as UTC quarter-hour timestamps. The end is exclusive.
+
+```sh
+pnpm research:evaluate-next-round down-continuation --database data/bitcoin-research.db
+```
+
+The read-only report separates `fresh` calls with recorded timing or a v2 comparison from `legacy` calls. The earlier v1 experiment allowed a five-second grace period for the previous minute. Its original receipts remain readable. Missing confirmation evidence is excluded from the paired DOWN results in both groups. No later price or settlement can fill a pre-open gap.
+
+Read `downContinuation` and `midpointOnly` separately under `fresh.overall` and `fresh.byLiveModelVersion`. Each shows how many live calls changed, including changes still awaiting a verdict. The `official` and `traded85c` panels compare the candidate and live call on identical rounds with both verdicts known. A correction turns a live miss into a hit. A spoiled winner turns a live hit into a miss. Their difference is the gain in correct calls on that panel. With no scored pairs, those counts are unknown (`null`).
+
+An official hit requires the verified settlement direction. An 85¢ hit requires a qualifying trade on that side. A miss requires all 15 trade minutes through the close. Both sides can hit, or both can miss. `tradeEvidenceBySide` shows known and pending verdicts independently. `missingPreOpenComparisons` counts absent receipts. `missingEvidence` counts recorded DOWN checks that could not be evaluated. Each scoring panel distinguishes pending pairs from the subset still pending after close.
+
+`fresh.overall.timing` reports calls ready on the first request, calls that needed a retry and calls without timing evidence. Retry wait is the time from the first actual check to the usable price cutoff, in milliseconds. The report gives minimum, mean and maximum waits, with individual waits under `--details`. A late start or time spent committing a ready call alone does not establish a retry.
+
+`openedWithoutIssuedCall` covers the entire selected window. `fresh.noSupportingPattern` counts complete charts that lacked a qualifying setup separately from timing failures. `fresh.missedDeadline` and `fresh.missedByReason` cover pre-open attempts that ran out of time. `missedWithoutCheck` counts recorded gaps without a pre-open attempt, including downtime discovered on restart. The recorder cannot assign those gaps to a model version. Scheduled openings with no evidence at all appear separately as `unaccountedOpenings`.

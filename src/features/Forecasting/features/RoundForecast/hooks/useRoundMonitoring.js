@@ -1,3 +1,4 @@
+import { useCallback, useState } from 'react';
 import {
   observeCurrentRound,
   readRoundAssessment,
@@ -18,10 +19,15 @@ const isIssuedByReceipt = (assessment, receivedAt) => assessment.issuedAt <= rec
 const useRoundMonitoring = (now, selectedStart) => {
   const active = getOpeningRound(now);
   const startsAt = selectedStart ?? active?.startsAt;
+  const [pressure, setPressure] = useState(null);
+  const observe = useCallback(
+    (start, signal) => observeCurrentRound(start, signal, setPressure),
+    [],
+  );
   const observation = useRoundRequest(
     active?.startsAt,
     Math.floor(now / 2000),
-    observeCurrentRound,
+    observe,
     latest,
     isIssuedByReceipt,
   );
@@ -37,6 +43,7 @@ const useRoundMonitoring = (now, selectedStart) => {
   const refreshFailed = Boolean(current?.failed || read?.failed);
   return {
     assessment,
+    regimePressure: pressure ?? observation?.record?.marketPressure ?? assessment?.marketPressure,
     receivedAt: Math.max(current?.receivedAt ?? 0, read?.receivedAt ?? 0),
     checked: Boolean(read || current),
     refreshFailed,

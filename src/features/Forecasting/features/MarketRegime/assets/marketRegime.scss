@@ -1,0 +1,144 @@
+.bitcoin-tracker .market-regime,
+.tracker-modal .regime-analysis {
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+
+  h3 {
+    font-size: 0.95rem;
+    margin: 0;
+    font-weight: 600;
+  }
+
+  p {
+    color: #bccdc2;
+    margin: 0.25rem 0 0;
+    line-height: 1.45;
+  }
+
+  .regime-delay {
+    color: #f6c77d;
+  }
+
+  .regime-reading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.85rem;
+    margin-top: 0.2rem;
+
+    strong {
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    [data-regime='bullish'] {
+      color: var(--tracker-green);
+    }
+
+    [data-regime='bearish'],
+    .regime-crisis {
+      color: var(--tracker-red);
+    }
+
+    span::first-letter {
+      text-transform: uppercase;
+    }
+  }
+}
+
+.bitcoin-tracker .market-regime {
+  border-block-start: 1px solid var(--tracker-border);
+  padding-block: 0.5rem 0.65rem;
+}
+
+.tracker-modal .regime-analysis {
+  h3 {
+    margin-block: 1rem 0.5rem;
+  }
+
+  dd {
+    margin: 0;
+  }
+
+  dt {
+    font-weight: 500;
+    color: var(--tracker-muted);
+  }
+
+  .regime-metrics,
+  .regime-indicators {
+    display: grid;
+    gap: 0.75rem 1.25rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    margin: 0.75rem 0 0;
+  }
+
+  .regime-metrics {
+    border-radius: 5px;
+    padding: 0.65rem;
+    background: var(--tracker-surface);
+
+    dd {
+      font-size: 0.95rem;
+      font-weight: 600;
+
+      &::first-letter {
+        text-transform: uppercase;
+      }
+    }
+  }
+
+  .regime-indicators {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+
+    > div {
+      padding-block-start: 0.6rem;
+      border-block-start: 1px solid var(--tracker-border);
+    }
+
+    > div:last-child {
+      grid-column: 1 / -1;
+    }
+
+    summary {
+      min-height: 1.75rem;
+      margin-top: 0.5rem;
+      color: #89e8ff;
+
+      &:focus-visible {
+        outline: 2px solid var(--tracker-green);
+        outline-offset: 2px;
+      }
+    }
+  }
+
+  ol,
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.1rem 0.75rem;
+    padding-block: 0.35rem;
+
+    p {
+      width: 100%;
+      margin: 0;
+    }
+  }
+
+  .regime-changes li {
+    padding-inline-start: 0.7rem;
+    border-inline-start: 2px solid #89e8ff;
+
+    time {
+      color: var(--tracker-muted);
+    }
+  }
+}

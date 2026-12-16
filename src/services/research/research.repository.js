@@ -295,6 +295,8 @@ export const readChartForecasts = async (parameters) =>
   (await getDefaultRepository()).readChartForecasts(parameters);
 export const observeOpeningRound = async (input) =>
   (await getDefaultRepository()).observeOpeningRound(input);
+export const recordOpeningWait = async (input) =>
+  (await getDefaultRepository()).recordOpeningWait(input);
 export const readOpeningRound = async (round, asOf = Date.now()) =>
   (await getDefaultRepository()).readOpeningRound(round, asOf);
 export const readRoundAssessment = async (round, asOf = Date.now()) =>

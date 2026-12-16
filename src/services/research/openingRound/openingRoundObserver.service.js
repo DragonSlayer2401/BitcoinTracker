@@ -3,15 +3,23 @@ import {
   nextRoundLeadMs,
 } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import { createLiveChartSession } from '@/features/Forecasting/features/LiveEstimates/utils/liveChartForecast.utils';
-import { createNextRoundTechnical } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
+import { assessNextRoundOpening } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
+import { NO_OPENING_PATTERN } from '@/features/Forecasting/features/RoundForecast/utils/openingModel.config';
 import { getOpeningFeedsAtCutoff } from '@/features/Forecasting/features/RoundForecast/utils/openingPriceFeeds.utils';
 import { isKalshiContract } from '@/features/MarketData/utils/kalshi/contract.utils';
+import { analyzeMarketRegime } from '@/features/Forecasting/features/MarketRegime/utils/marketRegime.utils';
 
 export const needsRoundReference = (record) =>
   record?.decision?.schemaVersion === 'round-opening-decision-v2' && !record.decision.reference;
 
-export const readOpeningPriceInputs = (observedAt, evidence) => {
-  const chart = createLiveChartSession({ captureTrendPrices: true, sourceId: 'coinbase-btc-usd' });
+export const readOpeningPriceInputs = (observedAt, evidence, session) => {
+  // Keep the collector's restored history between ticks. The chart freezes a
+  // given millisecond, so a second packet at that time needs a separate view.
+  const previous = session?.getObservedPrices();
+  const chart =
+    previous && previous.decisionAt < observedAt
+      ? session
+      : createLiveChartSession({ captureTrendPrices: true, sourceId: 'coinbase-btc-usd' });
   const marketData = getOpeningFeedsAtCutoff(evidence.marketData, observedAt);
   const sample = chart({ ...evidence, marketData, now: observedAt });
   return { sample, observedPrices: chart.getObservedPrices() };
@@ -25,30 +33,96 @@ export const createOpeningRoundObserver = (repository, readPressure = () => null
   let lastMarket = null;
   let checkedAt = 0;
 
-  const predictNext = async (observedAt, readPrices, evidence) => {
+  const waitForInput = async (attempt, observedAt, reason, retry) => {
+    if (reason === NO_OPENING_PATTERN) attempt.finishedAt = observedAt;
+    if (retry) attempt.lastReason = reason;
+    if (!repository.recordOpeningWait) return null;
+    // Save a change of reason once, even if the scheduler, ticker and candle
+    // reader all see the same incomplete packet.
+    const state = { reason, retry: Boolean(attempt.lastReason) };
+    if (attempt.wait?.reason === reason && attempt.wait.retry === state.retry) return null;
+    attempt.wait = state;
+    try {
+      const saved = await repository.recordOpeningWait({
+        round: attempt.round,
+        firstCheckedAt: attempt.firstCheckedAt,
+        observedAt,
+        ...state,
+      });
+      if (saved?.rowsAffected === 0) {
+        const existing = await repository.readOpeningRound?.(attempt.round, observedAt);
+        if (existing?.technical) attempt.record = existing;
+      }
+      if (reason === NO_OPENING_PATTERN) attempt.finished = true;
+    } catch (error) {
+      if (attempt.wait === state) attempt.wait = null;
+      throw error;
+    }
+    return attempt.record;
+  };
+
+  const predictNext = async (observedAt, readPrices, evidence, { poll = true } = {}) => {
     const current = getOpeningRound(observedAt);
     if (!current || current.expiresAt - observedAt > nextRoundLeadMs) return null;
     const round = getOpeningRound(current.expiresAt);
     if (upcoming?.round.key !== round.key)
-      upcoming = { round, technical: null, record: null, writing: null };
+      upcoming = { round, firstCheckedAt: observedAt, lastReason: null, record: null };
     const attempt = upcoming;
     if (attempt.record) return attempt.record;
+    if (attempt.finished) return null;
     if (attempt.writing) return attempt.writing;
+    if (attempt.finishedAt)
+      return waitForInput(attempt, attempt.finishedAt, NO_OPENING_PATTERN, false);
     if (!attempt.technical) {
+      if (poll && attempt.wait && observedAt > attempt.firstCheckedAt)
+        attempt.lastReason = attempt.wait.reason;
       const prices = readPrices();
       const { observedPrices } = prices;
       const sample = prices.sample && {
         ...prices.sample,
         spotTrades: evidence?.marketData?.spotTrades,
       };
-      const technical = createNextRoundTechnical(round, sample, sample?.structure, observedPrices);
+      const feeds = evidence?.marketData;
+      const closeAt = round.startsAt - nextRoundLeadMs;
+      const hasClose = sample?.issue?.anchor?.eventAt === closeAt;
+      const marketPressure = hasClose
+        ? (readPressure(observedAt) ?? evidence?.marketPressure)
+        : null;
+      const regime =
+        hasClose &&
+        analyzeMarketRegime({
+          marketData: feeds,
+          cutoff: observedAt,
+          pressure: marketPressure,
+          retainMinutes: true,
+        });
+      if (hasClose) sample.marketRegime = regime.current;
+      const outage = feeds?.candlesFailedAt >= closeAt && feeds.candlesFailedAt <= observedAt;
+      // A ticker alone cannot supply a chart, including during a candle outage.
+      const { technical, reason: chartReason } =
+        sample?.issue?.decisionAt === observedAt && hasClose
+          ? assessNextRoundOpening(round, sample, sample.structure, observedPrices)
+          : {};
+      if (!technical) {
+        if (chartReason)
+          return waitForInput(attempt, observedAt, chartReason, chartReason !== NO_OPENING_PATTERN);
+        const reason = outage
+          ? 'candle_feed_unavailable'
+          : observedPrices?.snapshot?.bars?.[60]?.length
+            ? 'stale_completed_candle'
+            : 'missing_completed_candle';
+        const retry =
+          outage ||
+          (feeds?.candlesAvailableAt >= closeAt && feeds.candlesAvailableAt <= observedAt) ||
+          Boolean(attempt.lastReason);
+        return waitForInput(attempt, observedAt, reason, retry);
+      }
       if (technical?.series.sourceId === 'coinbase-btc-usd') {
         const available = (time) =>
           Number.isSafeInteger(time) && time > 0 && time <= observedAt ? time : null;
-        const feeds = evidence?.marketData;
-        const marketPressure = readPressure(observedAt) ?? evidence?.marketPressure;
         attempt.technical = {
           ...technical,
+          readiness: { firstCheckedAt: attempt.firstCheckedAt, lastReason: attempt.lastReason },
           ...(available(marketPressure?.capturedAt) && { marketPressure }),
           inputAvailability: {
             candlesAt: available(feeds?.candlesAvailableAt),
@@ -64,6 +138,7 @@ export const createOpeningRoundObserver = (repository, readPressure = () => null
         ...evidence,
         sample,
         observedPrices,
+        ...(attempt.technical?.marketRegime && { regimeMinutes: regime.regimeMinutes }),
         marketPressure: attempt.technical?.marketPressure ?? null,
       };
     }
@@ -77,6 +152,17 @@ export const createOpeningRoundObserver = (repository, readPressure = () => null
         technical: attempt.technical,
         comparisonEvidence: attempt.comparisonEvidence,
       });
+      if (record?.finalReason === NO_OPENING_PATTERN) {
+        attempt.technical = null;
+        attempt.comparisonEvidence = null;
+        attempt.finished = true;
+        return null;
+      }
+      if (record?.waitingReason) {
+        attempt.technical = null;
+        attempt.comparisonEvidence = null;
+        return waitForInput(attempt, observedAt, record.waitingReason, true);
+      }
       if (!record?.technical)
         throw new Error('The next-round prediction did not issue before the open.');
       return record;
@@ -106,6 +192,8 @@ export const createOpeningRoundObserver = (repository, readPressure = () => null
       if (observedAt - checkedAt < 1000) return lastView;
     }
     const stored = await repository.readOpeningRound?.(round, observedAt);
+    if (!stored && upcoming?.round.key === round.key && upcoming.technical)
+      await waitForInput(upcoming, upcoming.technical.decisionAt, 'opening_deadline', true);
     const view =
       stored &&
       (!market || !stored.technical || (lastMarket === market && !needsRoundReference(stored)))
@@ -124,5 +212,10 @@ export const createOpeningRoundObserver = (repository, readPressure = () => null
     }
     return view;
   };
-  return { predictNext, observe };
+  const isFinished = (startsAt) =>
+    upcoming?.round.startsAt === startsAt && Boolean(upcoming.record || upcoming.finished);
+  const hasSnapshot = (startsAt) =>
+    isFinished(startsAt) ||
+    (upcoming?.round.startsAt === startsAt && Boolean(upcoming.technical || upcoming.finishedAt));
+  return { predictNext, observe, hasSnapshot, isFinished };
 };

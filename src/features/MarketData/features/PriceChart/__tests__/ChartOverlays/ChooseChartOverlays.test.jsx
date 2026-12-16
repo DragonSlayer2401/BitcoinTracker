@@ -209,11 +209,13 @@ it('inspects formation evidence, conditions, objectives and pivots from the keyb
   expect(screen.queryByRole('region', { name: 'Selected chart marking' })).toBeNull();
 });
 
-it('offers all ten overlay toggles and lets a user show only completed formations on a selected timeframe', async () => {
+it('offers overlay toggles and lets a user show only completed formations on a selected timeframe', async () => {
   const user = userEvent.setup();
   render(<Controls />);
   fireEvent.click(screen.getByText('Overlay settings'));
-  expect(screen.getAllByRole('checkbox')).toHaveLength(10);
+  expect(screen.getAllByRole('checkbox')).toHaveLength(12);
+  expect(screen.getByLabelText('Market regime changes')).toBeChecked();
+  expect(screen.getByLabelText('Supertrend (300, 2) levels')).not.toBeChecked();
   fireEvent.click(screen.getByLabelText('Chart patterns'));
   expect(
     screen.getByText('No markings match this timeframe and the enabled overlays.'),

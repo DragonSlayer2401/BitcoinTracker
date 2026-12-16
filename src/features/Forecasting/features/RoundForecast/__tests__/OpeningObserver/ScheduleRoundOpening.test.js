@@ -10,7 +10,7 @@ import {
   startLocalOpeningRecorder,
 } from '@/services/research/openingRound/openingRoundScheduler.service';
 import { getOpeningRound } from '../../utils/roundSchedule.utils';
-import { marketStart, marketAt, coinbaseFeeds } from '../helpers/openingFixtures';
+import { marketStart, marketAt, patternFeeds } from '../helpers/openingFixtures';
 
 jest.mock('server-only', () => ({}));
 jest.mock('@/services/coinbase/roundPressure.service', () => ({
@@ -51,7 +51,7 @@ it('records the opening and its official settlement without a browser even when 
   refreshCoinbaseRecoveryHistory.mockClear().mockImplementationOnce(() => history);
   const worker = createOpeningRoundWebService({
     repository,
-    loadCandles: () => coinbaseFeeds(Date.now()).candles,
+    loadCandles: () => patternFeeds(Date.now()).candles,
     loadTicker: async () => null,
     loadTrade: async () => null,
     loadModel: async () => ({ model: null }),
@@ -137,6 +137,63 @@ it('records the opening and its official settlement without a browser even when 
   }
 });
 
+it('rechecks the new minute on each opening tick and issues on its first complete receipt', async () => {
+  const firstCheckedAt = marketStart - 60_000;
+  const readyAt = firstCheckedAt + 7000;
+  jest.useFakeTimers({ now: marketStart - 75_000 });
+  const client = createClient({ url: ':memory:' });
+  const repository = createResearchRepository({ client });
+  const round = getOpeningRound(marketStart);
+  const checks = [];
+  const worker = createOpeningRoundWebService({
+    repository,
+    loadCandles: () => {
+      const at = Date.now();
+      checks.push(at);
+      return at < readyAt
+        ? patternFeeds(firstCheckedAt - 1, 51_000, -1).candles
+        : patternFeeds(at).candles;
+    },
+    // The alternate trend arrives first, while the closing candle is still outstanding.
+    loadTicker: () => ({
+      price: 50_000 + Math.floor((marketStart - Date.now()) / 1000),
+      time: Date.now() - 100,
+      receivedAt: Date.now(),
+    }),
+    loadModel: () => ({ model: null }),
+    loadSpotHistory: () => ({ minutes: [] }),
+  });
+  const stop = startOpeningRoundScheduler({
+    prepare: worker.prepare,
+    drainFeeds: worker.drain,
+  });
+  try {
+    await jest.advanceTimersByTimeAsync(21_999);
+    expect(await repository.readOpeningRound(round)).toBeNull();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(checks.filter((at) => at >= firstCheckedAt)).toEqual(
+      Array.from({ length: 8 }, (_, i) => firstCheckedAt + 1000 * i),
+    );
+    const opening = await repository.readOpeningRound(round);
+    expect(opening).toMatchObject({
+      status: 'issued',
+      technical: {
+        decisionAt: readyAt,
+        readiness: { firstCheckedAt, lastReason: 'stale_completed_candle' },
+        anchor: { eventAt: firstCheckedAt, availableAt: readyAt },
+      },
+      decision: { issuedAt: readyAt, side: 'UP' },
+    });
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(checks.at(-1)).toBe(readyAt);
+    expect(await repository.readOpeningRound(round)).toEqual(opening);
+  } finally {
+    await stop();
+    client.close();
+    jest.useRealTimers();
+  }
+});
+
 it('checks the new active round while the previous round is busy and retries a reference write', async () => {
   jest.useFakeTimers({ now: marketStart - 500 });
   const round = getOpeningRound(marketStart);
@@ -217,7 +274,7 @@ it('waits for the old owner to drain once when a running dev server adopts share
     ...process.env,
     NODE_ENV: 'development',
   });
-  process[key] = Object.assign(oldStop, { protocol: 'owned-round-recorder-v2' });
+  process[key] = Object.assign(oldStop, { protocol: 'owned-round-recorder-coinbase-v1' });
   globalThis[key] = priorGlobalStop;
   try {
     startLocalOpeningRecorder();

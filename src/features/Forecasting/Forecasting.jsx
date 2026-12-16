@@ -4,6 +4,7 @@ import SearchableSelect from '@/components/SearchableSelect';
 import LiveEstimates from './features/LiveEstimates/LiveEstimates';
 import OpeningPrediction from './features/RoundForecast/components/OpeningPrediction';
 import RoundMonitoring from './features/RoundForecast/components/RoundMonitoring';
+import MarketRegime from './features/MarketRegime/MarketRegime';
 import { formatCountdown, formatRoundLabel } from '@/utils/format.utils';
 import './assets/forecasting.scss';
 
@@ -21,6 +22,7 @@ const Forecasting = ({
   onSelectMarket,
   opening,
   monitoring,
+  marketRegime,
   selectedHorizon,
   onHorizonChange,
 }) => {
@@ -60,6 +62,7 @@ const Forecasting = ({
           />
         )}
       </div>
+      {compact && marketRegime && <MarketRegime analysis={marketRegime} />}
       <LiveEstimates
         estimates={estimates}
         now={now}

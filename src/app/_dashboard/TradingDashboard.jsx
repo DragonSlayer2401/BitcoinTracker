@@ -15,6 +15,8 @@ import ChartRoundSelector from '@/features/Forecasting/features/RoundForecast/co
 import { openingRoundDurationMs } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import { chartPriceSeries } from '@/features/Forecasting/features/TechnicalForecast/utils/chartPriceInput.utils';
 import { matchesAnnotationSeries } from '@/features/Forecasting/features/ChartAnnotations/utils/chartAnnotationContract.utils';
+import { createRegimeChartAnnotations } from '@/features/Forecasting/features/ChartAnnotations/utils/regimeChartAnnotations.utils';
+import useMarketRegime from '@/features/Forecasting/features/MarketRegime/hooks/useMarketRegime';
 import useLiveChartForecast from '@/features/Forecasting/features/LiveEstimates/hooks/useLiveChartForecast';
 import { useTradeHorizonForecast } from '@/features/Forecasting/features/LiveEstimates/hooks/useTradeHorizonForecast';
 import TrackerHeader from './TrackerHeader';
@@ -28,6 +30,7 @@ const TradingDashboard = () => {
   const marketData = useMarketData({ now, preferredTicker });
   const opening = useOpeningRound(now, marketData.selectedMarket?.startsAt);
   const monitoring = useRoundMonitoring(now, marketData.selectedMarket?.startsAt);
+  const marketRegime = useMarketRegime(marketData, monitoring.regimePressure);
   const chartModel = useConfiguredChartModel();
   const [reviewStart, setReviewStart] = useState(null);
   const roundHistory = useRoundChartHistory({ now, startsAt: reviewStart });
@@ -44,6 +47,10 @@ const TradingDashboard = () => {
     () => (reviewStart === null ? getAnnotations?.() : null),
     [getAnnotations, reviewStart],
   );
+  const regimeAnnotations = useMemo(
+    () => (reviewStart === null ? createRegimeChartAnnotations(marketRegime) : null),
+    [marketRegime, reviewStart],
+  );
   const chartRows = useMemo(() => {
     const coinbase = chartPriceSeries['coinbase-btc-usd'];
     const forChart = (bundle) =>
@@ -51,8 +58,11 @@ const TradingDashboard = () => {
       matchesAnnotationSeries(bundle.series, coinbase)
         ? bundle.annotations
         : [];
-    return { market: forChart(liveAnnotations), round: forChart(roundHistory.snapshot) };
-  }, [liveAnnotations, roundHistory.snapshot]);
+    return {
+      market: [...forChart(liveAnnotations), ...forChart(regimeAnnotations)],
+      round: forChart(roundHistory.snapshot),
+    };
+  }, [liveAnnotations, regimeAnnotations, roundHistory.snapshot]);
   const { dashboardPrice, hasRequestError, isRefreshing, refreshMarketData } = marketData;
 
   return (
@@ -87,6 +97,7 @@ const TradingDashboard = () => {
               now={now}
               opening={opening}
               monitoring={monitoring}
+              marketRegime={marketRegime}
               marketData={marketData}
               onSelectMarket={setPreferredTicker}
               estimates={{

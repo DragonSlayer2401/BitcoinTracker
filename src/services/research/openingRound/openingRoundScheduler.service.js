@@ -141,7 +141,7 @@ export const startLocalOpeningRecorder = () => {
   // Next can load this hook more than once during local development.
   const key = Symbol.for('bitcointracker.openingRoundScheduler');
   // A long-running dev server can own the timer even while the standalone recorder is open.
-  const protocol = 'owned-round-recorder-coinbase-v1';
+  const protocol = 'owned-round-recorder-market-regime-v1';
   if (process[key]?.protocol === protocol) return;
   const previous = new Set(
     [globalThis[key], process[key]].filter((stop) => typeof stop === 'function'),

@@ -1,4 +1,5 @@
 import { isKnownBoundary } from '../../TechnicalForecast/utils/boundaryCloseEvents.utils';
+import { hasCurrentClose } from '../../TechnicalForecast/utils/chartPriceInput.utils';
 import { evaluatePricePathEvents } from '../../TechnicalForecast/utils/pricePathEvents.utils';
 import { getPricePathHorizon } from '../../TechnicalForecast/utils/pricePaths.utils';
 import { hasRejectionZone } from '../../TechnicalForecast/utils/zonePrediction.utils';
@@ -21,7 +22,13 @@ export const sameMonitoringSeries = (left, right) =>
 
 // Inspect completed, consecutive closes at the issued boundary's own resolution.
 // A gap resets the episode. An unobserved interval cannot confirm a sustained break.
-export const readCloses = (prices, issue, start, intervalSeconds) => {
+export const readCloses = (
+  prices,
+  issue,
+  start,
+  intervalSeconds,
+  { includeStale = false } = {},
+) => {
   const width = intervalSeconds * 1000;
   if (
     prices?.decisionAt !== issue.decisionAt ||
@@ -31,10 +38,15 @@ export const readCloses = (prices, issue, start, intervalSeconds) => {
   )
     return [];
   const bars = prices.snapshot.bars?.[intervalSeconds] ?? [];
-  let nextEnd = Math.floor(issue.decisionAt / width) * width;
+  let nextEnd = bars.at(-1)?.endAt;
+  if (
+    !Number.isSafeInteger(nextEnd) ||
+    nextEnd % width ||
+    nextEnd > issue.decisionAt ||
+    (!includeStale && !hasCurrentClose(issue.decisionAt, nextEnd, width))
+  )
+    return [];
   let index = bars.length - 1;
-  if (bars[index]?.endAt === nextEnd - width && issue.decisionAt - nextEnd < Math.min(width, 5000))
-    nextEnd -= width;
   const tail = [];
   for (; index >= 0; index--) {
     const bar = bars[index];
@@ -63,7 +75,7 @@ export const readCloses = (prices, issue, start, intervalSeconds) => {
   return tail.reverse();
 };
 
-const assessLevel = (level, bars, currentPrice) => {
+const assessLevel = (level, bars, currentPrice, buffer = 0) => {
   const support = level.role === 'support';
   const distance = (value) => (support ? value - level.lower : level.upper - value);
   let consecutive = 0;
@@ -81,13 +93,14 @@ const assessLevel = (level, bars, currentPrice) => {
       failedReclaimBar = bar;
     consecutive++;
   }
-  const breached = consecutive > 0 && distance(currentPrice) < 0;
+  const breached = consecutive > 0 && distance(currentPrice) < -buffer;
   return {
     closeCount: bars.length,
     consecutiveOutside: consecutive,
     lastCloseAt: bars.at(-1)?.endAt ?? null,
     lastCloseAvailableAt: bars.at(-1)?.availableAt ?? null,
     distance: distance(currentPrice),
+    ...(buffer > 0 && { invalidationBuffer: buffer }),
     brokeAt: breakBar?.endAt ?? null,
     breakAvailableAt: breakBar?.availableAt ?? null,
     reclaimedAt: reclaimBar?.endAt ?? null,
@@ -256,19 +269,23 @@ export const assessOriginalStructure = ({
   pricePaths,
   observedPrices,
   current,
+  marketRegime,
 }) => {
   const original = opening.technical;
   const seed = original.pricePaths?.evidence ?? original.observedStructure;
   const start = opening.round.startsAt;
   const remainingMs = opening.round.expiresAt - issue.decisionAt;
-  const primary = original.pricePaths?.paths?.find(
-    (path) => path.id === original.pricePaths.primaryPathId,
-  );
+  const followsChart = original.trend?.weighting && original.trend.method !== 'primary_path_trend';
+  const selectedChart = followsChart ? original.chart.roundHorizon : null;
+  const primary = followsChart
+    ? null
+    : original.pricePaths?.paths?.find((path) => path.id === original.pricePaths.primaryPathId);
   const direction = original.thesis.outlook;
   const sign = direction === 'bullish' ? 1 : direction === 'bearish' ? -1 : 0;
   const adverseRole = sign > 0 ? 'support' : 'resistance';
   const opposite = sign > 0 ? 'bearish' : 'bullish';
   const price = issue.anchor.price;
+  const buffer = marketRegime?.invalidationBuffer ?? 0;
   const levels = seed.boundaries
     .filter((level) => isKnownBoundary(level, start))
     .map((level) => {
@@ -282,21 +299,32 @@ export const assessOriginalStructure = ({
         lower: level.lower,
         upper: level.upper,
         intervalSeconds: level.intervalSeconds,
-        ...assessLevel(level, bars, price),
+        ...assessLevel(level, bars, price, buffer),
         tracked: observedZone(level, structure, issue, start),
         projection: projectBoundary(pricePaths, level, seed.observedRange, remainingMs),
       };
     });
   const guarding = levels.find((level) => level.role === adverseRole);
-  const invalidation = primary?.invalidation;
+  const invalidation = selectedChart?.invalidations?.[0] ?? primary?.invalidation;
   const validInvalidation =
     sign && Number.isFinite(invalidation) && (original.anchor.price - invalidation) * sign >= 0;
-  const bars = readCloses(observedPrices, issue, start, seed.frameIntervalSeconds);
+  const bars = readCloses(
+    observedPrices,
+    issue,
+    start,
+    selectedChart?.intervalSeconds ?? seed.frameIntervalSeconds,
+  );
   const invalid = validInvalidation
-    ? assessLevel({ role: adverseRole, lower: invalidation, upper: invalidation }, bars, price)
+    ? assessLevel(
+        { role: adverseRole, lower: invalidation, upper: invalidation },
+        bars,
+        price,
+        buffer,
+      )
     : null;
   const patterns = eligiblePatterns(structure, issue, seed.frameIntervalSeconds);
-  const originalPattern = seed.formation;
+  const originalPattern =
+    followsChart && original.trend.pattern?.id !== seed.formation?.id ? null : seed.formation;
   const tracked =
     originalPattern &&
     patterns.find(
@@ -327,7 +355,8 @@ export const assessOriginalStructure = ({
   );
   const adverseRegime = current.regime === opposite;
   const defended = guarding?.tracked;
-  const roleLost = guardedRoleLost(guarding);
+  const roleLost = guardedRoleLost(guarding) && guarding.distance < -buffer;
+  const requireFollowThrough = marketRegime?.patternReliability === 'low';
   const material = Boolean(originalFailure || invalid?.breached || guarding?.breached || roleLost);
   const pendingReclaim = Boolean(invalid?.consecutiveOutside || guarding?.consecutiveOutside);
   const sustained = Boolean(invalid?.sustained || guarding?.sustained || roleLost);
@@ -335,9 +364,14 @@ export const assessOriginalStructure = ({
     guarding?.failedReclaim || (roleLost && defended.latestChange === 'retest'),
   );
   const invalidated = Boolean(
-    sign && material && (confirmed || (sustained && (adverseRegime || failedRetest))),
+    sign &&
+    material &&
+    ((!requireFollowThrough && confirmed) || (sustained && (adverseRegime || failedRetest))),
   );
-  const objective = primary?.objective ?? null;
+  const objective =
+    selectedChart?.objectives?.find((level) => (level - original.anchor.price) * sign > 0) ??
+    primary?.objective ??
+    null;
   const delta = objective === null ? 0 : objective - original.anchor.price;
   const progress = delta ? (price - original.anchor.price) / delta : null;
   const regained = Boolean(guarding?.reclaimedAt && !guarding.breached && guarding.distance >= 0);

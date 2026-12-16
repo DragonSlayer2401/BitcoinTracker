@@ -11,6 +11,7 @@ import {
   coinbaseFeeds,
   observe,
   marketAt,
+  patternFeeds,
 } from '@/features/Forecasting/features/RoundForecast/__tests__/helpers/openingFixtures';
 
 const round = getOpeningRound(marketStart);
@@ -23,7 +24,7 @@ const connect = () => {
   return createResearchRepository({ client, now: () => time });
 };
 const technicalAt = (tick, price, sign, targetRound = round) => {
-  const { sample, structure } = observe(coinbaseFeeds(tick, price, sign), tick);
+  const { sample, structure } = observe(patternFeeds(tick, price, sign), tick);
   return createNextRoundTechnical(targetRound, sample, structure);
 };
 const warmup = async () => {

@@ -14,7 +14,7 @@ import {
 import { createResearchRepository } from '@/services/research/research.repository';
 import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
 import { createCollectorHealthService } from '@/services/research/collectorHealth.service';
-import { coinbaseFeeds } from '@/features/Forecasting/features/RoundForecast/__tests__/helpers/openingFixtures';
+import { patternFeeds } from '@/features/Forecasting/features/RoundForecast/__tests__/helpers/openingFixtures';
 import { runResearchCollector } from '../../runResearchCollector';
 
 jest.mock('server-only', () => ({}));
@@ -47,7 +47,7 @@ const options = (time = at, price = 50_000) => {
     log: jest.fn(),
     loadModel: async () => ({ model: null }),
     loadMarkets: async () => ({ markets: [market] }),
-    loadCandles: async () => coinbaseFeeds(time, price).candles,
+    loadCandles: async () => patternFeeds(time, price).candles,
     loadTradeForecast: async () => null,
     loadTicker: async () => null,
     loadTrade: async () => null,
@@ -122,6 +122,43 @@ it('preserves the next-round call across restarts and scores its journal from th
   expect(await store.readOpeningRound(round, time)).toEqual(linked);
 });
 
+it('refreshes a stale candle each second in the last minute and stops retrying after issuance', async () => {
+  const firstCheckedAt = marketStart - 60_000;
+  const readyAt = firstCheckedAt + 7000;
+  let time = firstCheckedAt - 1000;
+  const store = createResearchRepository({ client, now: () => time });
+  const controller = new AbortController();
+  const checks = [];
+  const round = getOpeningRound(marketStart);
+  await runResearchCollector({
+    ...options(time),
+    once: false,
+    now: () => time,
+    repository: store,
+    loadCandles: () => {
+      checks.push(time);
+      return time < readyAt
+        ? patternFeeds(firstCheckedAt - 1).candles
+        : patternFeeds(time, 49_999, -1).candles;
+    },
+    signal: controller.signal,
+    sleep: async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (time < readyAt) expect(await store.readOpeningRound(round)).toBeNull();
+      if (time >= readyAt + 2000) controller.abort();
+      else time += 1000;
+    },
+  });
+  expect(checks).toEqual(Array.from({ length: 9 }, (_, i) => firstCheckedAt - 1000 + i * 1000));
+  expect(await store.readOpeningRound(round)).toMatchObject({
+    technical: {
+      decisionAt: readyAt,
+      readiness: { firstCheckedAt, lastReason: 'stale_completed_candle' },
+    },
+    decision: { side: 'DOWN', issuedAt: readyAt },
+  });
+});
+
 it('persists the first usable startup price while contract discovery is still pending', async () => {
   const time = marketStart - 60_000;
   const store = createResearchRepository({ client, now: () => time });
@@ -154,6 +191,66 @@ it('persists the first usable startup price while contract discovery is still pe
     finishMarkets({ markets: [] });
     await run;
   }
+});
+
+it('continues checking the next round while the chart archive is blocked', async () => {
+  let time = at;
+  const store = createResearchRepository({ client, now: () => time });
+  const controller = new AbortController();
+  let confirm;
+  const saved = new Promise((resolve) => {
+    confirm = resolve;
+  });
+  const input = options(time);
+  await runResearchCollector({
+    ...input,
+    once: false,
+    now: () => time,
+    operationTimeoutMs: 4000,
+    signal: controller.signal,
+    sleep: async () => controller.abort(),
+    loadCandles: () => patternFeeds(time === at ? at - 60_000 : time).candles,
+    repository: {
+      ...store,
+      observeOpeningRound: async (packet) => {
+        const opening = await store.observeOpeningRound(packet);
+        if (packet.technical) confirm(opening);
+        return opening;
+      },
+      persistChartEvidence: async (rows) => {
+        time += 1000;
+        await saved;
+        await store.persistChartEvidence(rows);
+      },
+    },
+  });
+  expect((await saved).technical).toMatchObject({
+    decisionAt: at + 1000,
+    readiness: { firstCheckedAt: at, lastReason: 'stale_completed_candle' },
+  });
+  const archive = await store.readChartEvidence({ limit: 10 });
+  expect(archive.rows[0].chartIssue.decisionAt).toBe(at);
+}, 10_000);
+
+it('ignores candle receipts arriving after the collector stops accepting work', async () => {
+  const store = createResearchRepository({ client, now: () => at });
+  let finish;
+  const delayed = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const controller = new AbortController();
+  await runResearchCollector({
+    ...options(),
+    repository: store,
+    once: false,
+    signal: controller.signal,
+    loadCandles: () => delayed,
+    sleep: async () => {
+      controller.abort();
+      finish(patternFeeds(at).candles);
+    },
+  });
+  expect(await store.readOpeningRound(getOpeningRound(at + 20_000))).toBeNull();
 });
 
 it.each(['ticker', 'public executions'])(

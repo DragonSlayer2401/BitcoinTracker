@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createClient } from '@libsql/client/node';
 import { getSupportTrialWindow } from '@/features/ForecastResearch/features/DirectionalLearning/utils/supportTrial.utils';
 import {
+  DOWN_CONTINUATION_VERSION,
   INCUMBENT_OPENING_VERSION,
   SUPPORT_OPENING_VERSION,
 } from '@/features/Forecasting/features/RoundForecast/utils/openingModel.config';
@@ -9,7 +10,7 @@ import {
   getOpeningRound,
   openingRoundDurationMs,
 } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
-import { coinbaseFeeds } from '@/features/Forecasting/features/RoundForecast/__tests__/helpers/openingFixtures';
+import { patternFeeds } from '@/features/Forecasting/features/RoundForecast/__tests__/helpers/openingFixtures';
 import {
   createOpeningRoundObserver,
   readOpeningPriceInputs,
@@ -29,7 +30,7 @@ export const exerciseSupportTrial = async (url) => {
   const repository = createResearchRepository({ client, now: () => now });
   const issue = async (open) => {
     now = open - 60_000;
-    const evidence = { marketData: coinbaseFeeds(now) };
+    const evidence = { marketData: patternFeeds(now) };
     return createOpeningRoundObserver(repository).predictNext(
       now,
       () => readOpeningPriceInputs(now, evidence),
@@ -166,6 +167,24 @@ export const exerciseSupportTrial = async (url) => {
     const live = await issue(promoted.history[0].effectiveOpen);
     assert.equal(live.technical.modelVersion, SUPPORT_OPENING_VERSION);
     assert.equal(live.decision.modelVersion, SUPPORT_OPENING_VERSION);
+    const promotedPair = JSON.parse(
+      (
+        await client.execute({
+          sql: 'SELECT comparison FROM round_opening_guard_comparisons WHERE round_key=?',
+          args: [live.round.key],
+        })
+      ).rows[0].comparison,
+    );
+    assert.partialDeepStrictEqual(promotedPair, {
+      live: { side: live.decision.side, modelVersion: SUPPORT_OPENING_VERSION },
+      liveMidpointOnly: { liveModelVersion: SUPPORT_OPENING_VERSION },
+      downContinuation: {
+        side: live.decision.side,
+        liveModelVersion: SUPPORT_OPENING_VERSION,
+        modelVersion: DOWN_CONTINUATION_VERSION,
+        confirmation: { accepted: null, reason: 'not_down_continuation' },
+      },
+    });
     now = live.round.startsAt + 60_000;
     const rollback = await getResearchWriteTransaction(client);
     let restored;

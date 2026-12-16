@@ -23,7 +23,6 @@ import { readLearningSummary } from '../roundLearning/roundLearningSummary.repos
 import { advanceCandidateLearning } from '../roundLearning/candidateLearning.repository';
 import {
   findJournalPriceCheck,
-  finishOpeningGuardPriceCheck,
   getJournalPriceObservation,
   getJournalScore,
   journalTradeScores,
@@ -215,7 +214,6 @@ const projectRound = async (tx, key, asOf) => {
       reason,
     ],
   });
-  await finishOpeningGuardPriceCheck(tx, round.startsAt, prediction, outcome, prices);
   return refreshAt;
 };
 

@@ -26,8 +26,8 @@ export const replayArchivedDirection = (technical) => {
   });
 };
 
-const countBy = (rows, getValue) => {
-  const counts = {};
+export const countBy = (rows, getValue) => {
+  const counts = Object.create(null);
   for (const row of rows) {
     const key = getValue(row) ?? 'missing';
     counts[key] = (counts[key] ?? 0) + 1;
@@ -41,7 +41,7 @@ const scoreSide = (row, side, target) => {
   return row.outcome === side ? 'correct' : 'incorrect';
 };
 
-const scores = (verdicts) => {
+export const summarizeVerdicts = (verdicts) => {
   const correct = verdicts.filter((verdict) => verdict === 'correct').length;
   const incorrect = verdicts.filter((verdict) => verdict === 'incorrect').length;
   const scored = correct + incorrect;
@@ -51,6 +51,26 @@ const scores = (verdicts) => {
     scored,
     pending: verdicts.length - scored,
     accuracy: scored ? correct / scored : null,
+  };
+};
+
+export const summarizePairedVerdicts = (verdicts) => {
+  const compared = verdicts.filter(
+    (row) => row.incumbent !== 'pending' && row.candidate !== 'pending',
+  );
+  return {
+    rounds: compared.length,
+    pending: verdicts.length - compared.length,
+    incumbent: summarizeVerdicts(compared.map((row) => row.incumbent)),
+    candidate: summarizeVerdicts(compared.map((row) => row.candidate)),
+    corrected: compared.length
+      ? compared.filter((row) => row.incumbent === 'incorrect' && row.candidate === 'correct')
+          .length
+      : null,
+    spoiled: compared.length
+      ? compared.filter((row) => row.incumbent === 'correct' && row.candidate === 'incorrect')
+          .length
+      : null,
   };
 };
 
@@ -65,32 +85,16 @@ const summarizeTarget = (rows, target, paired) => {
     ? ['incumbent', 'candidate', 'alwaysUp', 'alwaysDown']
     : ['incumbent', 'alwaysUp', 'alwaysDown'];
   const scoreMethods = (panel) =>
-    Object.fromEntries(methods.map((name) => [name, scores(panel.map((row) => row[name]))]));
+    Object.fromEntries(
+      methods.map((name) => [name, summarizeVerdicts(panel.map((row) => row[name]))]),
+    );
   // One side can touch 85 cents before trade collection stops. The other side can still be
   // unresolved. Keep those known verdicts visible without comparing unequal denominators.
   const allResolved = verdicts.filter((row) => Object.values(row).every((v) => v !== 'pending'));
-  const compared = paired
-    ? verdicts.filter((row) => row.incumbent !== 'pending' && row.candidate !== 'pending')
-    : [];
   return {
     byMethod: scoreMethods(verdicts),
     allMethodsKnown: { rounds: allResolved.length, byMethod: scoreMethods(allResolved) },
-    ...(paired && {
-      paired: {
-        rounds: compared.length,
-        pending: rows.length - compared.length,
-        incumbent: scores(compared.map((row) => row.incumbent)),
-        candidate: scores(compared.map((row) => row.candidate)),
-        corrected: compared.length
-          ? compared.filter((row) => row.incumbent === 'incorrect' && row.candidate === 'correct')
-              .length
-          : null,
-        spoiled: compared.length
-          ? compared.filter((row) => row.incumbent === 'correct' && row.candidate === 'incorrect')
-              .length
-          : null,
-      },
-    }),
+    ...(paired && { paired: summarizePairedVerdicts(verdicts) }),
   };
 };
 
@@ -144,7 +148,9 @@ export const evaluateNextRoundComparisons = (rows, { diagnostic = false } = {}) 
     fullCandidate: summarizePanel(pairs, true),
     warmedCandidate: summarizePanel(warm, true),
     ...(diagnostic && {
-      primaryPathUpOfficial: scores(pathUp.map((row) => scoreSide(row, row.incumbent, 'official'))),
+      primaryPathUpOfficial: summarizeVerdicts(
+        pathUp.map((row) => scoreSide(row, row.incumbent, 'official')),
+      ),
       archivedRuleOnly: summarizePanel(replayed, true),
     }),
   };

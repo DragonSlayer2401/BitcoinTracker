@@ -2,6 +2,31 @@ export const openingWarmupMs = 20_000;
 export const openingPrefetchMs = 75_000;
 const source = 'coinbase-btc-usd';
 
+// The normal history request may still be fetching the previous minute when
+// the window starts. Give the new close its own in-flight request, shared by
+// all callers in this worker, and ignore a late reply from the old request.
+export const createOpeningCandleReader = ({ loadCandles, now }) => {
+  let latestRequest;
+  return (refresh, intervalMs, retryForOpening, publish) =>
+    refresh(
+      retryForOpening ? 'opening-candles' : 'candles',
+      retryForOpening ? 1000 : intervalMs,
+      async () => {
+        const request = { at: now() };
+        latestRequest = request;
+        let candles;
+        try {
+          candles = await loadCandles();
+        } catch (error) {
+          if (latestRequest === request) await publish({ candlesFailedAt: request.at });
+          throw error;
+        }
+        if (latestRequest === request)
+          await publish({ candles, candlesAvailableAt: now(), candlesFailedAt: null });
+      },
+    );
+};
+
 // Keep an earlier source when a newer packet has no observation for that source.
 // At identical availability times the first packet (the committed one in storage) wins.
 const latestBy = (entries, clock, cutoff) =>

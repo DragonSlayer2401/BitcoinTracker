@@ -78,6 +78,8 @@ export const getVisibleEngineAnnotations = (rows, range, detail, selectedId) => 
 };
 
 export const getChartMarkingColor = (row) => {
+  if (row.kind === 'regime-transition') return '#89e8ff';
+  if (row.kind === 'supertrend-level') return row.direction === 'bullish' ? '#6be4b3' : '#ff96a5';
   const role = row.evidence?.classification ?? row.evidence?.currentRole;
   if (role === 'contested') return '#f7ca85';
   if (['broken', 'invalidated', 'expired'].includes(role)) return '#a8b3ad';
@@ -91,6 +93,21 @@ export const getChartMarkingColor = (row) => {
 };
 
 const getMarker = ([x, y], row, style, size) => {
+  if (row.kind === 'regime-transition') {
+    const radius = size * 1.6;
+    return {
+      type: 'polygon',
+      shape: {
+        points: [
+          [x, y - radius],
+          [x + radius, y],
+          [x, y + radius],
+          [x - radius, y],
+        ],
+      },
+      style: { ...style, stroke: '#0d171b' },
+    };
+  }
   if (row.kind === 'swing-marker') {
     const sign = row.evidence?.kind === 'high' ? -1 : 1;
     return {

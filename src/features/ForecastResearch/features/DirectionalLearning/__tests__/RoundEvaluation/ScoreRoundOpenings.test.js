@@ -7,8 +7,8 @@ import {
   openingRoundDurationMs,
 } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import {
-  createNextRoundDecision,
-  createNextRoundTechnical,
+  createResearchRoundTechnical,
+  serializeRoundDecision,
 } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
 import { createOpeningReference } from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
 import {
@@ -44,7 +44,7 @@ const rowAt = (i, step = 0.02) => {
     pricePaths: { id: 'recorded-paths', primaryPathId: 'recorded-primary' },
   };
   const technicalIssuedAt = cutoff + 500;
-  const decision = createNextRoundDecision(round, technical, technicalIssuedAt);
+  const decision = serializeRoundDecision(round, technical, technicalIssuedAt);
   return {
     opening: { round, technical, decision, technicalObservedAt: cutoff, technicalIssuedAt },
     decisionRecordedAt: decision.issuedAt,
@@ -73,7 +73,7 @@ const official = (i, result, recordedAt = at(i + 1) + 1000) => {
 };
 const empty = (i) => ({ opening: { round: getOpeningRound(at(i)) }, outcomes: [] });
 
-it('scores a Coinbase trade-only opening and rejects a mismatched instrument', () => {
+it('scores an archived Coinbase trade-only opening and rejects a mismatched instrument', () => {
   const record = rowAt(0);
   const { round, technicalIssuedAt } = record.opening;
   const cutoff = round.startsAt - 60_000;
@@ -86,9 +86,14 @@ it('scores a Coinbase trade-only opening and rejects a mismatched instrument', (
     receivedAt: cutoff,
     availableAt: cutoff,
   }));
-  const technical = createNextRoundTechnical(round, { ...sample, spotTrades: trades }, null, null);
+  const technical = createResearchRoundTechnical(
+    round,
+    { ...sample, spotTrades: trades },
+    null,
+    null,
+  );
   record.opening.technical = technical;
-  record.opening.decision = createNextRoundDecision(round, technical, technicalIssuedAt);
+  record.opening.decision = serializeRoundDecision(round, technical, technicalIssuedAt);
   record.outcomes = [official(0, 'no')];
   const score = () => evaluateRoundOpenings({ rounds: [record], asOf: at(2) });
   expect(score().accuracy).toMatchObject({ n: 1, correct: 1 });
@@ -231,8 +236,13 @@ it('pairs only a genuinely observed momentum comparator and reports single-price
       { candles, candlesAvailableAt: cutoff },
       cutoff,
     );
-    record.opening.technical = createNextRoundTechnical(round, sample, structure, observedPrices);
-    record.opening.decision = createNextRoundDecision(
+    record.opening.technical = createResearchRoundTechnical(
+      round,
+      sample,
+      structure,
+      observedPrices,
+    );
+    record.opening.decision = serializeRoundDecision(
       round,
       record.opening.technical,
       technicalIssuedAt,

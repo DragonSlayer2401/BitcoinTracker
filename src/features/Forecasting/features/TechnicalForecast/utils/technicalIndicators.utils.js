@@ -1,6 +1,6 @@
 // @ts-check
 import { createIndicatorState } from '../../../../../utils/priceIndicators.utils.js';
-import { getBarTrueRange } from './structureZones.utils.js';
+import { getBarTrueRange } from './zoneGeometry.utils.js';
 
 // Units, minimum consecutive bars, and (where meaningful) the reference level for crossings.
 const definitions = {
@@ -55,30 +55,43 @@ const standardDeviation = (points, field, period, center) => {
   return finiteOrNull(Math.hypot(...deviations));
 };
 
-// Initial arithmetic mean over 14 observations, then Wilder's recursive smoothing.
-const createWilderAverage = () => {
+export const getBollingerBandwidth = (points, period = 20) => {
+  const midband = mean(points, 'close', period);
+  const sigma = standardDeviation(points, 'close', period, midband);
+  return midband > 0 && sigma !== null ? finiteOrNull(4 * (sigma / midband)) : null;
+};
+
+// Seed with the arithmetic mean, then apply Wilder's recursive smoothing.
+export const createWilderAverage = (period = 14) => {
   let count = 0;
   let value = 0;
   return (observation) => {
     count++;
-    value += (observation - value) / Math.min(14, count);
-    return count >= 14 ? value : null;
+    value += (observation - value) / Math.min(period, count);
+    return count >= period ? value : null;
   };
 };
 
-const addDirectionalMovement = (point, bar, before, wilder) => {
-  if (!before) return;
-  const up = bar.high - before.high;
-  const down = before.low - bar.low;
-  point.atr = wilder.range(getBarTrueRange(bar, before.close));
-  const positive = wilder.positive(up > down && up > 0 ? up : 0);
-  const negative = wilder.negative(down > up && down > 0 ? down : 0);
-  if (point.atr === null) return;
-  point.plusDi = point.atr === 0 ? 0 : 100 * (positive / point.atr);
-  point.minusDi = point.atr === 0 ? 0 : 100 * (negative / point.atr);
-  point.diSpread = point.plusDi - point.minusDi;
-  const sum = point.plusDi + point.minusDi;
-  point.adx = wilder.dx(sum === 0 ? 0 : 100 * (Math.abs(point.diSpread) / sum));
+export const createDirectionalMovement = (period = 14) => {
+  const range = createWilderAverage(period);
+  const upward = createWilderAverage(period);
+  const downward = createWilderAverage(period);
+  const strength = createWilderAverage(period);
+  return (bar, before) => {
+    if (!before) return {};
+    const up = bar.high - before.high;
+    const down = before.low - bar.low;
+    const atr = range(getBarTrueRange(bar, before.close));
+    const positive = upward(up > down && up > 0 ? up : 0);
+    const negative = downward(down > up && down > 0 ? down : 0);
+    if (atr === null) return { atr };
+    const plusDi = atr === 0 ? 0 : 100 * (positive / atr);
+    const minusDi = atr === 0 ? 0 : 100 * (negative / atr);
+    const diSpread = plusDi - minusDi;
+    const sum = plusDi + minusDi;
+    const adx = strength(sum === 0 ? 0 : 100 * (Math.abs(diSpread) / sum));
+    return { atr, plusDi, minusDi, diSpread, adx };
+  };
 };
 
 const addOscillators = (points, bars, index) => {
@@ -119,12 +132,7 @@ const addVolume = (points, point, prior, volumeBars) => {
 
 const buildPoints = (bars) => {
   const closeIndicators = createIndicatorState();
-  const wilder = {
-    range: createWilderAverage(),
-    positive: createWilderAverage(),
-    negative: createWilderAverage(),
-    dx: createWilderAverage(),
-  };
+  const directionalMovement = createDirectionalMovement();
   const points = [];
   let volumeBars = 0;
   for (const [index, bar] of bars.entries()) {
@@ -151,14 +159,12 @@ const buildPoints = (bars) => {
       volume: bar.volume,
       obv: null,
       bollingerBandwidth: null,
+      ...directionalMovement(bar, before),
       volumeBars: 0,
     };
     points.push(point);
-    addDirectionalMovement(point, bar, before, wilder);
     addOscillators(points, bars, index);
-    const midband = mean(points, 'close', 20);
-    const sigma = standardDeviation(points, 'close', 20, midband);
-    if (sigma !== null) point.bollingerBandwidth = finiteOrNull(4 * (sigma / midband));
+    point.bollingerBandwidth = getBollingerBandwidth(points);
     for (const period of [5, 30]) {
       point['realizedVolatility' + period] = standardDeviation(
         points,

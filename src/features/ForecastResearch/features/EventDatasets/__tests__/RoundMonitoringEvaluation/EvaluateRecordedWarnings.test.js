@@ -3,7 +3,7 @@ import {
   assessLivePricePaths,
   createLiveChartSession,
 } from '@/features/Forecasting/features/LiveEstimates/utils/liveChartForecast.utils';
-import { createNextRoundDecision } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
+import { serializeRoundDecision } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
 import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import { createOpeningReference } from '@/features/Forecasting/features/RoundForecast/utils/roundOpening.utils';
 import {
@@ -48,7 +48,7 @@ const reference = {
   ...createOpeningReference(round, market, marketStart, marketStart),
   recordedAt: marketStart,
 };
-const decision = { ...createNextRoundDecision(round, technical, at), reference };
+const decision = { ...serializeRoundDecision(round, technical, at), reference };
 const opening = {
   round,
   technical,
@@ -295,7 +295,7 @@ it('treats touching the target as a return from a DOWN-side price excursion', ()
   const downward = createLiveChartSession({ captureTrendPrices: true });
   const sample = downward({ now: at, marketData: coinbaseFeeds(at, 50_000, -0.02) });
   const technical = recordedTechnical(sample, 'DOWN');
-  const decision = { ...createNextRoundDecision(round, technical, at), reference };
+  const decision = { ...serializeRoundDecision(round, technical, at), reference };
   expect(decision.side).toBe('DOWN');
   const prior = assessed(5000, { distance: 0 });
   const adverse = assessed(20_000, { distance: 1 });

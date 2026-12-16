@@ -1,5 +1,6 @@
 import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
 import { readRoundPressure } from '@/services/coinbase/roundPressure.service';
+import { analyzeMarketRegime } from '@/features/Forecasting/features/MarketRegime/utils/marketRegime.utils';
 import {
   assessRoundThesis,
   withPreviousRoundThesis,
@@ -131,6 +132,7 @@ export const createRoundMonitor = ({
     sample = null,
     structure = null,
     observedPrices = null,
+    marketData = null,
     spotHistory = null,
     spotTicker = null,
     spotTickerAvailableAt = null,
@@ -157,8 +159,18 @@ export const createRoundMonitor = ({
     const marketPressure = outcome
       ? readRoundPressure(observedAt, opening.round.startsAt, opening.round.expiresAt)
       : readRoundPressure(observedAt);
+    const marketRegime =
+      !outcome && issue?.decisionAt === observedAt
+        ? analyzeMarketRegime({
+            marketData,
+            bars: marketData ? undefined : observedPrices?.snapshot?.bars?.[60],
+            cutoff: observedAt,
+            pressure: marketPressure,
+          }).current
+        : null;
     const context = {
       opening,
+      marketRegime,
       observedAt,
       market: contract,
       marketAvailableAt,
@@ -260,6 +272,7 @@ export const createRoundMonitor = ({
       sample,
       structure: sample?.structure,
       observedPrices,
+      marketData,
       spotHistory,
       spotTicker: marketData.spotTicker,
       spotTickerAvailableAt: marketData.spotTickerAvailableAt,

@@ -1,4 +1,5 @@
 import { after } from 'next/server';
+import { readRoundPressure } from '@/services/coinbase/roundPressure.service';
 import {
   assertResearchRequest,
   researchResponse,
@@ -47,7 +48,12 @@ export const POST = async (request) => {
   try {
     assertResearchRequest(request, { write: true });
     await assertEmptyRoundHeartbeat(request);
-    return researchResponse({ assessment: await advanceWebRoundMonitoring(after) });
+    const assessment = await advanceWebRoundMonitoring(after);
+    // The live chart can receive fresh pressure even on a round with no
+    // opening pattern. Keep it out of the archived assessment and GET history.
+    const now = Date.now();
+    const regimePressure = readRoundPressure(now, now - 45_000);
+    return researchResponse({ assessment, ...(regimePressure && { regimePressure }) });
   } catch (error) {
     return researchErrorResponse(error);
   }

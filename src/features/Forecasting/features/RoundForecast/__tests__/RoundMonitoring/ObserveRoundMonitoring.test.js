@@ -7,7 +7,7 @@ import { readOpeningPriceInputs } from '@/services/research/openingRound/opening
 import { GET, POST } from '@/app/api/research/round-monitoring/route';
 import { createNextRoundTechnical } from '../../utils/nextRoundTrend.utils';
 import { getOpeningRound } from '../../utils/roundSchedule.utils';
-import { coinbaseFeeds, marketAt, marketStart } from '../helpers/openingFixtures';
+import { coinbaseFeeds, marketAt, marketStart, patternFeeds } from '../helpers/openingFixtures';
 
 jest.mock('server-only', () => ({}));
 jest.mock('next/server', () => ({ after: jest.fn() }));
@@ -98,7 +98,7 @@ const coinbasePages = (at) => {
 const openSpotRound = async () => {
   time = round.startsAt - minute;
   const { sample, observedPrices } = readOpeningPriceInputs(time, {
-    marketData: coinbaseFeeds(time),
+    marketData: patternFeeds(time),
   });
   await store.observeOpeningRound({
     round,
@@ -148,6 +148,12 @@ it('scores closing risk and recovery from Coinbase trades and minute history and
   const cold = await tick(() => {});
   expect(cold.thesis).toMatchObject({
     guidance: 'HOLD',
+    closingAverage: {
+      source: 'cf-brti',
+      sampleCount: 60,
+      remainingSlots: 32,
+      observedAverage: null,
+    },
     settlementRisk: { reason: 'insufficient_comparable_coinbase_windows', currentPrice: 49000 },
   });
   expect(archive.refresh).toHaveBeenCalledWith(48);

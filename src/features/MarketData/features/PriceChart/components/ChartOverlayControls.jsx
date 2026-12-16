@@ -18,6 +18,7 @@ const detailOptions = [
 ];
 
 export default function ChartOverlayControls({
+  reviewing = false,
   preferences = defaultOverlayPreferences,
   onPreferencesChange,
   visibleRows = emptyRows,
@@ -89,7 +90,10 @@ export default function ChartOverlayControls({
     if (inspected && !isChartOverlayEnabled(inspected, next)) onSelect(null);
     onPreferencesChange(next);
   };
-  const enabled = chartOverlayGroups.some(([key]) => preferences[key]);
+  const groups = reviewing
+    ? chartOverlayGroups.filter(([key]) => !['regime', 'supertrend'].includes(key))
+    : chartOverlayGroups;
+  const enabled = groups.some(([key]) => preferences[key]);
   const emptyText = enabled
     ? marketRows.length || roundRows.length
       ? 'No markings match this timeframe and the enabled overlays.'
@@ -176,7 +180,7 @@ export default function ChartOverlayControls({
                 </div>
                 <fieldset>
                   <legend className="visually-hidden">Visible overlays</legend>
-                  {chartOverlayGroups.map(([key, label]) => (
+                  {groups.map(([key, label]) => (
                     <label key={key}>
                       <input
                         type="checkbox"

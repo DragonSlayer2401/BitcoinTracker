@@ -1,7 +1,6 @@
-import { readFreshCoinbaseTrade } from '@/features/MarketData/utils/coinbaseTrade.utils';
 import { getOpeningRoundContract } from './roundOpeningContract.utils';
 import { matchesOpeningReference } from './roundRecovery.utils';
-import { readRoundTradePrices } from './roundTradeTrend.utils';
+import { readLatestRoundTrade } from './roundTradeTrend.utils';
 import {
   COINBASE_RECOVERY_HISTORY_HOURS,
   MINIMUM_RECOVERY_SAMPLES,
@@ -12,12 +11,6 @@ import { getAdverseFrequencyLowerBound } from './roundCallStatus.utils';
 
 const minute = 60_000;
 const hour = 60 * minute;
-
-const latestTrade = ({ spotTicker, spotTickerAvailableAt, spotTrades, observedAt }) => {
-  const ticker = readFreshCoinbaseTrade(spotTicker, spotTickerAvailableAt, observedAt);
-  const trades = ticker ? [...(spotTrades ?? []), ticker] : spotTrades;
-  return readRoundTradePrices(trades, observedAt, observedAt - 20_000).at(-1);
-};
 
 // Each historical terminal price is a completed Coinbase one-minute candle close.
 // At an intraminute cutoff the historical entry price is unknown. Its whole
@@ -101,7 +94,7 @@ export const assessCoinbaseCloseRisk = (input) => {
   )
     return { ...risk, reason: 'opening_reference_unverified_or_changed' };
   const target = opening.decision.reference.target;
-  const anchor = latestTrade(input);
+  const anchor = readLatestRoundTrade(input, observedAt, observedAt - 20_000);
   if (!anchor) return { ...risk, target, reason: 'fresh_coinbase_trade_required' };
   const panel = historicalCloses(spotHistory, anchor, expiresAt, side, target);
   const { closes, reason, ...stats } = panel;

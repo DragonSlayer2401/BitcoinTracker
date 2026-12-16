@@ -123,7 +123,7 @@ const readTrendPrices = (market) => ({
   })),
 });
 
-const hasCurrentClose = (decisionAt, endAt, width) => {
+export const hasCurrentClose = (decisionAt, endAt, width) => {
   const expectedEnd = Math.floor(decisionAt / width) * width;
   return (
     endAt === expectedEnd || (expectedEnd - endAt === width && decisionAt - expectedEnd < 5000)

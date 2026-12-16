@@ -36,6 +36,18 @@ const schemaStatements = [
     round_key TEXT PRIMARY KEY,
     recorded_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS round_opening_checks (
+    round_key TEXT PRIMARY KEY,
+    first_checked_at INTEGER,
+    last_checked_at INTEGER,
+    reason TEXT NOT NULL,
+    retry_needed INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS opening_gap_reason AFTER INSERT ON round_opening_gaps
+    BEGIN
+      INSERT INTO round_opening_checks(round_key,reason) VALUES(NEW.round_key,'no_pre_open_check')
+      ON CONFLICT(round_key) DO NOTHING;
+    END`,
   `CREATE TABLE IF NOT EXISTS round_opening_decisions (
     round_key TEXT PRIMARY KEY REFERENCES round_openings(round_key),
     issued_at INTEGER NOT NULL,

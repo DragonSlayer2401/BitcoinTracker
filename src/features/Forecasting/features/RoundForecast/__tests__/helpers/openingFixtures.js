@@ -39,3 +39,14 @@ export const coinbaseFeeds = (at = marketStart, price = 50060, step = 1) => {
   });
   return { candles, candlesAvailableAt: at };
 };
+
+// Alternating swing highs and lows form a channel without changing the closes.
+export const patternFeeds = (at = marketStart, price = 50060, step = 1) => {
+  const feeds = coinbaseFeeds(at, price, step);
+  const wick = 12 * Math.abs(step);
+  feeds.candles.forEach((candle, index) => {
+    if (index % 10 === 1) candle.high += wick;
+    if (index % 10 === 6) candle.low -= wick;
+  });
+  return feeds;
+};

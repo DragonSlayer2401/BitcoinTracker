@@ -17,6 +17,7 @@
     "research:evaluate-paths": "tsx --tsconfig jsconfig.json scripts/research/evaluate-price-paths.mjs",
     "research:evaluate-rounds": "tsx --tsconfig jsconfig.json scripts/research/evaluate-rounds.mjs",
     "research:evaluate-next-round": "tsx --tsconfig jsconfig.json scripts/research/evaluate-next-round.mjs",
+    "research:evaluate-regimes": "tsx --conditions=react-server --tsconfig jsconfig.json scripts/research/evaluate-market-regime.mjs",
     "research:evaluate-levels": "tsx --tsconfig jsconfig.json scripts/research/evaluate-boundary-events.mjs --distinct",
     "spot:capture": "node scripts/capture-spot.mjs",
     "kalshi:capture": "node --conditions=react-server scripts/capture-kalshi.mjs",
