@@ -12,7 +12,7 @@ const source = 'public/coinbase-btc-usd/minute-v1';
 export const openCoinbaseRecoveryCache = () =>
   openRecoveryHistoryCache(getRecoveryHistoryCacheConfiguration());
 
-const restorePage = (row) => {
+export const restoreCoinbaseHour = (row) => {
   const {
     starts_at: startsAt,
     received_at: receivedAt,
@@ -74,7 +74,7 @@ export const createCoinbaseRecoveryCache = (open, now, pages, maximumHours) => {
         (existing.at === row.checked_at && existing.digest === row.digest))
     )
       return;
-    const page = row.payload === null ? null : restorePage(row);
+    const page = row.payload === null ? null : restoreCoinbaseHour(row);
     const problem = [
       'Coinbase historical requests are waiting for the public rate limit.',
       'Some Coinbase BTC–USD minute candles are temporarily unavailable.',

@@ -228,7 +228,13 @@ export const runResearchCollector = async ({
     const observedAt = now();
     const round = getOpeningRound(observedAt);
     if (round.expiresAt - observedAt > nextRoundLeadMs || finishedFor === round.expiresAt) return;
-    const evidence = { marketData: feeds, model, modelAvailableAt };
+    const evidence = {
+      marketData: feeds,
+      model,
+      modelAvailableAt,
+      markets: marketBatch.markets,
+      marketAvailableAt: marketBatch.availableAt,
+    };
     const readPrices = () => readOpeningPriceInputs(observedAt, evidence, session);
     // A delayed model, market request or chart write must not consume the
     // opportunity to issue as soon as the required price actually arrives.
@@ -426,7 +432,13 @@ export const runResearchCollector = async ({
       if (paths) emitPaths(sample?.structure);
       if (monitor && !monitoringClosed) {
         monitor.prepareHistory();
-        const evidence = { marketData: feeds, model, modelAvailableAt };
+        const evidence = {
+          marketData: feeds,
+          model,
+          modelAvailableAt,
+          markets: marketBatch.markets,
+          marketAvailableAt: marketBatch.availableAt,
+        };
         refresh(
           'round-monitoring',
           0,

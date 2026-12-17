@@ -6,6 +6,8 @@ import { createRoundMonitor, coinbaseMonitorArchive } from './roundMonitor.servi
 import { checkForecastJournalPrices } from '../forecastJournal/forecastJournalRecording.service';
 import {
   readOpeningRound,
+  hasRecoveryOpening,
+  recordRecoveryObservation,
   appendRoundAssessment,
   nextRoundForSettlement,
 } from '../research.repository';
@@ -13,6 +15,8 @@ import {
 const createWebRoundService = ({
   repository = {
     readOpeningRound,
+    hasRecoveryOpening,
+    recordRecoveryObservation,
     appendRoundAssessment,
     nextRoundForSettlement,
   },
@@ -33,7 +37,8 @@ const createWebRoundService = ({
     const round = getOpeningRound(at);
     const restoring = monitor.prepareHistory(schedule);
     const opening = await repository.readOpeningRound(round, at);
-    if (!opening?.technical || now() >= round.expiresAt) return null;
+    if (!opening?.technical && !(await repository.hasRecoveryOpening?.(round, at))) return null;
+    if (now() >= round.expiresAt) return null;
     const live = loadFeeds(schedule);
     let waitForHistory;
     if (restoring) {
@@ -55,7 +60,7 @@ const createWebRoundService = ({
       (item) =>
         item.startsAt === round.startsAt &&
         item.expiresAt === round.expiresAt &&
-        (!opening.decision?.reference || item.ticker === opening.decision.reference.ticker),
+        (!opening?.decision?.reference || item.ticker === opening.decision.reference.ticker),
     );
     return monitor.observeFeeds({
       observedAt,

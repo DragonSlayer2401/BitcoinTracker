@@ -1,9 +1,10 @@
 // @ts-check
 import { isMarketTime } from '@/features/MarketData/features/MarketSnapshots/utils/marketObservations.utils';
 import { prepareStructureFrames } from './marketStructure.utils.js';
-import { createTechnicalStructureTracker } from './technicalStructure.utils.js';
+import { createTechnicalStructureTracker, sameStructureInput } from './technicalStructure.utils.js';
 import { createPatternSession, freezeEvidence } from './chartPatterns.utils.js';
 import { analyzeTechnicalIndicators } from './technicalIndicators.utils.js';
+import { getIndicatorSnapshot } from './structureHistory.utils.js';
 import { createChartPriceInput } from './chartPriceInput.utils.js';
 import { analyzeChartHypothesis } from './chartHypothesis.utils.js';
 import { projectChartMovement } from './chartProjection.utils.js';
@@ -209,6 +210,9 @@ const forecastHorizon = (frames, anchorPrice, horizonSeconds, decisionAt) => {
   const parents = usable.filter(({ frame }) => frame.intervalSeconds > chart.frame.intervalSeconds);
   const analysis = analyzeChartHypothesis({
     ...chart,
+    // Bands need 20 closes even when the hypothesis is drawn on a much
+    // shorter recent window. The pattern and price projection keep that window.
+    bars: chart.indicatorBars ?? chart.bars,
     observeConfirmation: chart.signalUses
       ? (signals) => chart.signalUses.push({ horizonSeconds, signals })
       : null,
@@ -308,10 +312,11 @@ const selectChartModel = (issue, forecast, model) => {
  * source, construction, provenance or lookback starts a fresh pattern session.
  * A model must first pass loadChartModelArtifact. All artifact selection is
  * independent of per-cutoff market input fields.
- * @param {{model?: unknown, lookbackMs?: number, captureAnnotations?:boolean, captureTrendPrices?:boolean, prepareInput?:ReturnType<typeof createChartPriceInput>, extendPriceInput?:(prices:PreparedChartInput, history?:object)=>PreparedChartInput, observeStructure?: ReturnType<typeof createTechnicalStructureTracker>['observe']}} [options] */
+ * @param {{model?: unknown, lookbackMs?: number, indicatorHistoryMinutes?:number, captureAnnotations?:boolean, captureTrendPrices?:boolean, prepareInput?:ReturnType<typeof createChartPriceInput>, extendPriceInput?:(prices:PreparedChartInput, history?:object)=>PreparedChartInput, observeStructure?: ReturnType<typeof createTechnicalStructureTracker>['observe']}} [options] */
 export const createChartForecastTracker = ({
   model = null,
   lookbackMs,
+  indicatorHistoryMinutes,
   captureAnnotations = false,
   captureTrendPrices = false,
   prepareInput,
@@ -324,6 +329,7 @@ export const createChartForecastTracker = ({
     observeStructure?.readSavedPriceHistory,
   );
   const localStructure = createTechnicalStructureTracker();
+  let indicatorCache = null;
   let structureEvidence = null;
   /** @type {PreparedChartInput|null} */
   let observedPrices = null;
@@ -362,6 +368,7 @@ export const createChartForecastTracker = ({
       if (key !== seriesKey) {
         patterns = createPatternSession({ retainAnchors: captureAnnotations });
         annotationEvidence = null;
+        indicatorCache = null;
       }
       seriesKey = key;
       const structure = prepareStructureFrames(snapshot, series, (interval, bars) => {
@@ -373,9 +380,48 @@ export const createChartForecastTracker = ({
           : { zones: [], zoneEvents: [] };
       });
       const { formations } = patterns.observe(snapshot, structure);
+      // Existing model artifacts were fit on the original lookback. Keep
+      // those cohorts and the recorder on their registered inputs.
+      const warm = indicatorHistoryMinutes && !availableModel;
+      if (warm) {
+        const extended = getIndicatorSnapshot(
+          snapshot,
+          { ...input, structureHistory },
+          indicatorHistoryMinutes,
+          indicatorCache?.snapshot,
+        );
+        // Reuse recursive calculations only while every bar value, source
+        // clock and publication grace boundary agrees with the cached issue.
+        if (!sameStructureInput(indicatorCache?.snapshot, extended, Infinity)) {
+          indicatorCache = {
+            snapshot: extended,
+            frames: prepareStructureFrames(extended, series, null).frames,
+          };
+        }
+      }
+      const indicatorsFor = (entry) => {
+        const context =
+          warm &&
+          indicatorCache.frames.find(
+            ({ frame }) => frame.intervalSeconds === entry.frame.intervalSeconds,
+          );
+        const aligned =
+          context &&
+          context.bars.length > entry.bars.length &&
+          context.frame.endAt === entry.frame.endAt &&
+          entry.bars.every((bar, index) => {
+            const warmed = context.bars.at(index - entry.bars.length);
+            return ['endAt', 'open', 'high', 'low', 'close', 'volume'].every(
+              (field) => bar[field] === warmed[field],
+            );
+          });
+        if (!aligned) return { indicators: analyzeTechnicalIndicators(entry) };
+        context.indicators ??= analyzeTechnicalIndicators(context);
+        return { indicators: context.indicators, indicatorBars: context.bars };
+      };
       charts = structure.frames.map((entry) => ({
         ...entry,
-        indicators: analyzeTechnicalIndicators(entry),
+        ...indicatorsFor(entry),
         signalUses: captureAnnotations ? [] : null,
         formations: formations.filter(
           (pattern) => pattern.intervalSeconds === entry.frame.intervalSeconds,

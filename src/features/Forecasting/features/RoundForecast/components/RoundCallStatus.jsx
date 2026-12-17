@@ -69,7 +69,7 @@ const describeUnavailable = (thesis) => {
   return reasons[thesis.reason] ?? outlookLabel(thesis.reason);
 };
 
-const RoundCallStatus = ({ thesis, issuedAt, now, live, closed, failed }) => {
+const RoundCallStatus = ({ thesis, issuedAt, now, live, closed, failed, recoveryEstimate }) => {
   const risk = thesis.settlementRisk;
   const status = live && !risk ? 'unavailable' : getRoundCallStatus(thesis);
   const side = thesis.side;
@@ -87,6 +87,48 @@ const RoundCallStatus = ({ thesis, issuedAt, now, live, closed, failed }) => {
   };
   const stale = !live && !closed;
   const heading = closed ? 'Round closed.' : stale ? 'Monitoring unavailable.' : labels[status];
+  if (recoveryEstimate && !closed) {
+    const current = live && !failed && recoveryEstimate.direction === side;
+    const estimate = current ? recoveryEstimate.status : 'Insufficient evidence';
+    const recoveryStatus = ['Likely reversal', 'High loss probability'].includes(estimate)
+      ? 'confirmed-reversal'
+      : estimate === 'Deteriorating'
+        ? 'weakening'
+        : 'unavailable';
+    const { probabilityWin, settlement } = recoveryEstimate;
+    return (
+      <div className="round-call-status" data-status={recoveryStatus}>
+        <p className="round-status-label" role="status">
+          Original {side} call · {estimate}
+        </p>
+        {current && Number.isFinite(probabilityWin) && (
+          <p className="chart-note">
+            Estimated win probability {Math.round(probabilityWin * 100)}% ·{' '}
+            {recoveryEstimate.sampleCount} comparable settlements. Calibration under review.
+          </p>
+        )}
+        {current && settlement?.observedCount > 0 && (
+          <p className="chart-note">
+            BRTI · {settlement.observedCount} of 60 samples received.
+            {Number.isFinite(settlement.requiredRemainingAverage) && (
+              <>
+                {' '}
+                Average needed to reach the unrounded target over {settlement.remainingCount}{' '}
+                remaining samples · {formatPrice(settlement.requiredRemainingAverage)}.
+              </>
+            )}
+          </p>
+        )}
+        {current && risk?.status === 'available' && (
+          <p className="chart-note">
+            Coinbase benchmark · {formatPercent(risk.adverseProbability)} estimated chance of an
+            unfavorable minute close.
+          </p>
+        )}
+        {!live && <p className="chart-note">Waiting for a fresh price assessment.</p>}
+      </div>
+    );
+  }
   return (
     <div className="round-call-status" data-status={live ? status : 'unavailable'}>
       <p className="round-status-label" role="status">

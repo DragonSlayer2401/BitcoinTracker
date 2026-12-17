@@ -19,7 +19,9 @@ export const isOpeningTechnicalKnown = (opening, asOf) => {
   if (technical.schemaVersion === 'round-opening-technical-v1')
     return technical.decisionAt === round.startsAt;
   return (
-    technical.schemaVersion === 'round-opening-technical-v2' &&
+    ['round-opening-technical-v2', 'round-opening-technical-v3'].includes(
+      technical.schemaVersion,
+    ) &&
     technical.decisionAt >= round.startsAt - nextRoundLeadMs &&
     issued < round.startsAt
   );
@@ -42,7 +44,10 @@ export const isOpeningDecisionKnown = (opening, asOf) => {
       decision.schemaVersion === 'round-opening-decision-v1' && decision.issuedAt < round.expiresAt
     );
   return (
-    decision.schemaVersion === 'round-opening-decision-v2' &&
+    decision.schemaVersion ===
+      (technical.schemaVersion === 'round-opening-technical-v3'
+        ? 'round-opening-decision-v3'
+        : 'round-opening-decision-v2') &&
     ['UP', 'DOWN'].includes(decision.side) &&
     decision.issuedAt === technicalIssuedAt &&
     decision.issuedAt < round.startsAt

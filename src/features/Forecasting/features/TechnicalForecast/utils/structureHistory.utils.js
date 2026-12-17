@@ -271,14 +271,14 @@ const getAggregate = (minutes, startAt, width) => {
   return withdrawal ?? (complete ? result : null);
 };
 
-const getFrame = (series, interval) => {
+const getFrame = (series, interval, floor = firstBucket(series.cutoff, interval)) => {
   const width = interval * 1000;
   if (interval < 60) return [];
   const count = interval / 60;
   const frame = series.frames.get(interval);
   const result = [];
   const end = Math.floor(series.cutoff / width) * width;
-  for (let start = firstBucket(series.cutoff, interval); start < end; start += width) {
+  for (let start = floor; start < end; start += width) {
     const direct = frame.get(start);
     const aggregate = interval > 60 ? getAggregate(series.frames.get(60), start, width) : null;
     let row = direct ?? aggregate;
@@ -315,6 +315,75 @@ const getFrame = (series, interval) => {
     });
   }
   return result;
+};
+
+// An independent view of the original receipts. A wider initialization window
+// must not extend the chart's pattern scan, V2 snapshot or saved checkpoints.
+export const getIndicatorSnapshot = (snapshot, feeds, historyMinutes, previous = null) => {
+  if (
+    !Number.isSafeInteger(historyMinutes) ||
+    historyMinutes < 360 ||
+    historyMinutes > structureHistoryLookbackMs / minute
+  )
+    throw new RangeError('Choose 360–780 completed indicator minutes.');
+  const sourceId = 'coinbase-btc-usd';
+  const { decisionAt, provenance } = snapshot;
+  const floor = (Math.floor(decisionAt / minute) - historyMinutes) * minute;
+  const series = newSeries(sourceId, provenance, decisionAt);
+  const history = feeds?.structureHistory?.[sourceId];
+  const native = {
+    sourceId,
+    minutes: feeds?.candles,
+    receivedAt: feeds?.candlesReceivedAt ?? feeds?.candlesAvailableAt,
+    availableAt: feeds?.candlesAvailableAt,
+  };
+  // Missing or withdrawn children cannot be bridged by a direct parent bar.
+  // Build every longer interval from the same admitted native minutes.
+  const empty = Object.fromEntries(marketIntervals.map((seconds) => [seconds, []]));
+  if (previous && previous.provenance === provenance && previous.decisionAt < decisionAt) {
+    readSnapshot(series, { ...previous, bars: { ...empty, 60: previous.bars[60] } });
+    // A partial refresh does not withdraw ambient structural history.
+    // Explicit coverage gaps and newer vintages are merged below.
+    series.liveBars.clear();
+  }
+  for (const batch of [history, native]) {
+    if (!Array.isArray(batch?.minutes)) continue;
+    const conflicts = new Set(batch.conflicts ?? []);
+    const minutes = batch.minutes
+      .filter((bar) => bar?.time >= floor && bar.time + minute <= decisionAt)
+      .map((bar) =>
+        bar &&
+        (bar.isComplete === false ||
+          bar.isPartial ||
+          bar.isForming ||
+          (bar.state != null && bar.state !== 'complete') ||
+          (bar.intervalSeconds != null && bar.intervalSeconds !== 60) ||
+          conflicts.has(bar.time))
+          ? { ...bar, ...missing }
+          : bar,
+      );
+    readBatch(series, { ...batch, minutes }, decisionAt);
+  }
+  // The projected snapshot retains local availability but loses the
+  // source's earlier receipt. It cannot re-admit a partial row from the
+  // very batch that produced it, or overwrite a newer withdrawal.
+  const priorMinutes = snapshot.bars[60].filter((bar) => {
+    const original = series.frames.get(60).get(bar.startAt);
+    return !original || (bar.availableAt < original.availableAt && sameValues(original, bar));
+  });
+  readSnapshot(series, { ...snapshot, bars: { ...empty, 60: priorMinutes } });
+  const bars = { ...empty };
+  for (const seconds of [60, 180, 300, 900, 3600]) {
+    const width = seconds * 1000;
+    bars[seconds] = getFrame(series, seconds, Math.ceil(floor / width) * width);
+  }
+  return {
+    schemaVersion: snapshot.schemaVersion,
+    provenance,
+    decisionAt,
+    lookbackMs: decisionAt - floor,
+    bars,
+  };
 };
 
 // A checkpoint contains bounded, source-specific bar vintages. It never holds

@@ -235,3 +235,90 @@ it('shows the next round before the bell, carries the side through rollover, and
   expect(await openingRegion().findByText('$50,002.00')).toBeVisible();
   expect(openingRegion().getByText('DOWN')).toBeVisible();
 });
+
+const experimental = (startsAt, overrides = {}) => ({
+  issuedAt: startsAt - 54000,
+  direction: 'DOWN',
+  role: 'shadow',
+  probabilityUp: 0.3,
+  probabilityDown: 0.7,
+  modelVersion: 'bitcoin-probabilistic-v3',
+  calibrationStatus: 'platt_fitted',
+  training: { count: 192, origin: 'reconstructed' },
+  contributions: [
+    { feature: 'momentum_return5', effect: -0.4 },
+    { feature: 'trend_strength', effect: 0.05 },
+  ],
+  ...overrides,
+});
+
+it('shows an experimental round before opening and keeps it across a missed V2 issue', async () => {
+  const earlier = viewOf(round, 'issued', 'UP');
+  const shadow = {
+    ...viewOf(next, 'awaiting-opening'),
+    probabilistic: experimental(next.startsAt, { v2Reason: 'no_supporting_chart_pattern' }),
+  };
+  let opened = false;
+  global.fetch = jest.fn(async (url, { method }) => {
+    if (opened) return response(viewOf(next, 'missed-opening'));
+    return response(method === 'GET' && url.endsWith(String(next.startsAt)) ? shadow : earlier);
+  });
+  const view = render(<DashboardForecast now={next.startsAt - 50000} />);
+  const preview = within(await screen.findByRole('region', { name: 'Next round prediction' }));
+  expect(await preview.findByText('V3 experimental')).toBeVisible();
+  expect(preview.queryByText('V2 only')).toBeNull();
+  expect(preview.getByText('V3 only')).toBeVisible();
+  expect(preview.getByText('Skipped')).toBeVisible();
+  expect(preview.getByText('No qualifying chart pattern.')).toBeVisible();
+  expect(preview.getByText(/UP 30% · DOWN 70%/)).toBeVisible();
+  expect(preview.getByText(/192 training examples/)).toBeVisible();
+  expect(preview.getByText(/Reduced model trained on reconstructed history/)).toBeVisible();
+  opened = true;
+  await act(() => view.rerender(<DashboardForecast now={next.startsAt} />));
+  expect(await openingRegion().findByText('DOWN')).toBeVisible();
+  expect(openingRegion().getByText('V3 only')).toBeVisible();
+  expect(openingRegion().queryByText(/Missed opening/)).toBeNull();
+});
+
+it('labels the official prediction and shows signed model evidence before promotion', async () => {
+  const user = userEvent.setup();
+  const entry = {
+    ...viewOf(round, 'issued', 'UP'),
+    probabilistic: experimental(start, {
+      v2Direction: 'UP',
+      v2Version: 'coinbase-opening-path-v2',
+    }),
+  };
+  global.fetch = jest.fn(async () => response(entry));
+  const view = render(<DashboardForecast now={start + 100000} />);
+  expect(await openingRegion().findByText('V2 official')).toBeVisible();
+  expect(openingRegion().getByText('UP')).toBeVisible();
+  expect(openingRegion().getByText('DOWN')).toBeVisible();
+  expect(openingRegion().getByText('Models disagree')).toBeVisible();
+  expect(openingRegion().getByText('coinbase-opening-path-v2')).toBeVisible();
+  expect(openingRegion().getByText('bitcoin-probabilistic-v3')).toBeVisible();
+  expect(openingRegion().getByText(/Platt calibration fitted/)).toBeVisible();
+  await user.click(openingRegion().getByText('Supporting and opposing evidence'));
+  expect(openingRegion().getByText('Supporting DOWN').parentElement).toHaveTextContent(
+    'momentum return 5',
+  );
+  expect(openingRegion().getByText('Opposing DOWN').parentElement).toHaveTextContent(
+    'trend strength',
+  );
+  view.unmount();
+  const promoted = {
+    ...viewOf(round, 'issued', 'DOWN'),
+    probabilistic: experimental(start, {
+      role: 'active',
+      training: { count: 384 },
+      v2Direction: 'DOWN',
+      v2Version: 'coinbase-opening-path-v2',
+    }),
+  };
+  global.fetch = jest.fn(async () => response(promoted));
+  render(<DashboardForecast now={start + 100000} />);
+  expect(await openingRegion().findByText('V3 official')).toBeVisible();
+  expect(openingRegion().getByText('Models agree')).toBeVisible();
+  expect(openingRegion().getByText('V2 comparison')).toBeVisible();
+  expect(openingRegion().queryByText('V2 official')).toBeNull();
+});

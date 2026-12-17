@@ -16,11 +16,13 @@ import { openingRoundDurationMs } from '@/features/Forecasting/features/RoundFor
 import { chartPriceSeries } from '@/features/Forecasting/features/TechnicalForecast/utils/chartPriceInput.utils';
 import { matchesAnnotationSeries } from '@/features/Forecasting/features/ChartAnnotations/utils/chartAnnotationContract.utils';
 import { createRegimeChartAnnotations } from '@/features/Forecasting/features/ChartAnnotations/utils/regimeChartAnnotations.utils';
+import { createContextualChartAnnotations } from '@/features/Forecasting/features/ChartAnnotations/utils/contextualChartAnnotations.utils';
 import useMarketRegime from '@/features/Forecasting/features/MarketRegime/hooks/useMarketRegime';
 import useLiveChartForecast from '@/features/Forecasting/features/LiveEstimates/hooks/useLiveChartForecast';
 import { useTradeHorizonForecast } from '@/features/Forecasting/features/LiveEstimates/hooks/useTradeHorizonForecast';
 import TrackerHeader from './TrackerHeader';
 import ForecastJournal from '@/features/ForecastResearch/features/ForecastJournal/ForecastJournal';
+import TrainingProgress from '@/features/ForecastResearch/features/ProbabilisticLearning/components/TrainingProgress';
 import './TradingDashboard.scss';
 
 const TradingDashboard = () => {
@@ -53,16 +55,22 @@ const TradingDashboard = () => {
   );
   const chartRows = useMemo(() => {
     const coinbase = chartPriceSeries['coinbase-btc-usd'];
+    const contextual =
+      reviewStart === null ? createContextualChartAnnotations(opening.record, now) : null;
     const forChart = (bundle) =>
       bundle?.provenance === 'original-recording' &&
       matchesAnnotationSeries(bundle.series, coinbase)
         ? bundle.annotations
         : [];
     return {
-      market: [...forChart(liveAnnotations), ...forChart(regimeAnnotations)],
+      market: [
+        ...forChart(liveAnnotations),
+        ...forChart(regimeAnnotations),
+        ...forChart(contextual),
+      ],
       round: forChart(roundHistory.snapshot),
     };
-  }, [liveAnnotations, regimeAnnotations, roundHistory.snapshot]);
+  }, [liveAnnotations, regimeAnnotations, roundHistory.snapshot, reviewStart, opening.record, now]);
   const { dashboardPrice, hasRequestError, isRefreshing, refreshMarketData } = marketData;
 
   return (
@@ -92,6 +100,7 @@ const TradingDashboard = () => {
           )}
           <div className="tracker-workspace">
             <Forecasting
+              trainingProgress={<TrainingProgress />}
               selectedHorizon={selectedHorizon}
               onHorizonChange={setSelectedHorizon}
               now={now}

@@ -22,6 +22,7 @@ const Forecasting = ({
   onSelectMarket,
   opening,
   monitoring,
+  trainingProgress,
   marketRegime,
   selectedHorizon,
   onHorizonChange,
@@ -62,6 +63,7 @@ const Forecasting = ({
           />
         )}
       </div>
+      {compact && trainingProgress}
       {compact && marketRegime && <MarketRegime analysis={marketRegime} />}
       <LiveEstimates
         estimates={estimates}

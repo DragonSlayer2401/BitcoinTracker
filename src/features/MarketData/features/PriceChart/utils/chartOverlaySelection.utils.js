@@ -13,6 +13,21 @@ export const chartOverlayGroups = [
   ['history', 'Historical or completed patterns'],
 ];
 
+export const contextualOverlayLabels = {
+  'trend-impulse': 'Directional impulses',
+  'trend-correction': 'Corrective moves',
+  'trend-stage': 'Trend maturity',
+  'structure-weakness': 'Structural deterioration',
+  'leg-divergence': 'Momentum across impulses',
+  'developing-reversal': 'Developing reversals',
+  'failed-breakout': 'Failed breakouts',
+  'level-reaction': 'Support and resistance reactions',
+  'bullish-scenario': 'Bullish scenario',
+  'bearish-scenario': 'Bearish scenario',
+  'scenario-invalidation': 'Scenario invalidations',
+  'settlement-distribution': 'Expected settlement range',
+};
+
 export const defaultOverlayPreferences = {
   detail: 'focused',
   timeframe: 'auto',
@@ -28,6 +43,7 @@ export const defaultOverlayPreferences = {
   round: true,
   invalidations: false,
   history: false,
+  ...Object.fromEntries(Object.keys(contextualOverlayLabels).map((key) => [key, false])),
 };
 
 const groupsByKind = {
@@ -59,6 +75,8 @@ const groupsByKind = {
 };
 
 const overlayGroup = (row) => {
+  if (row.family === 'contextual' && Object.hasOwn(contextualOverlayLabels, row.kind))
+    return row.kind;
   if (row.kind === 'event-marker' && row.links?.zoneId) return 'levels';
   if (row.kind === 'price-objective') return row.family === 'pattern' ? 'patterns' : 'paths';
   return groupsByKind[row.kind];
@@ -119,6 +137,7 @@ const preferredKind = (rows, kinds) => {
 };
 
 const getFocusGroup = (row) => {
+  if (row.family === 'contextual') return row.id;
   const pane = row.geometry.panel ?? 'price';
   if (pane !== 'price') return pane;
   const group = overlayGroup(row);
@@ -165,6 +184,8 @@ export const getFocusedChartOverlays = (rankedRows, selectedId) => {
 // Give distinct evidence its own slot so repeated touches cannot crowd out a
 // resistance level, a preserved opening call, or the two sides of a divergence.
 const getSlot = (row, group, detail) => {
+  // Contextual evidence comes from one frozen opening, already limited to recent legs and tests.
+  if (row.family === 'contextual') return [row.id, 1];
   if (group === 'regime' || group === 'supertrend') return [row.id, 1];
   if (group === 'levels') {
     if (row.kind === 'event-marker') return ['zone events', 2];

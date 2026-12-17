@@ -10,7 +10,9 @@ import { isKalshiContract } from '@/features/MarketData/utils/kalshi/contract.ut
 import { analyzeMarketRegime } from '@/features/Forecasting/features/MarketRegime/utils/marketRegime.utils';
 
 export const needsRoundReference = (record) =>
-  record?.decision?.schemaVersion === 'round-opening-decision-v2' && !record.decision.reference;
+  ['round-opening-decision-v2', 'round-opening-decision-v3'].includes(
+    record?.decision?.schemaVersion,
+  ) && !record.decision.reference;
 
 export const readOpeningPriceInputs = (observedAt, evidence, session) => {
   // Keep the collector's restored history between ticks. The chart freezes a
@@ -47,8 +49,10 @@ export const createOpeningRoundObserver = (repository, readPressure = () => null
         round: attempt.round,
         firstCheckedAt: attempt.firstCheckedAt,
         observedAt,
+        ...(attempt.packet && { evidence: attempt.packet }),
         ...state,
       });
+      if (saved?.technical) attempt.record = saved;
       if (saved?.rowsAffected === 0) {
         const existing = await repository.readOpeningRound?.(attempt.round, observedAt);
         if (existing?.technical) attempt.record = existing;
@@ -97,6 +101,7 @@ export const createOpeningRoundObserver = (repository, readPressure = () => null
           retainMinutes: true,
         });
       if (hasClose) sample.marketRegime = regime.current;
+      attempt.packet = { ...evidence, sample, observedPrices, marketPressure };
       const outage = feeds?.candlesFailedAt >= closeAt && feeds.candlesFailedAt <= observedAt;
       // A ticker alone cannot supply a chart, including during a candle outage.
       const { technical, reason: chartReason } =
@@ -191,7 +196,9 @@ export const createOpeningRoundObserver = (repository, readPressure = () => null
       if (lastView.decision && !needsRoundReference(lastView)) return lastView;
       if (observedAt - checkedAt < 1000) return lastView;
     }
-    const stored = await repository.readOpeningRound?.(round, observedAt);
+    const receipt = await repository.readOpeningRound?.(round, observedAt);
+    // A research-only checkpoint cannot satisfy the incumbent recording obligation.
+    const stored = receipt?.contextual && !receipt.technical && !receipt.missedAt ? null : receipt;
     if (!stored && upcoming?.round.key === round.key && upcoming.technical)
       await waitForInput(upcoming, upcoming.technical.decisionAt, 'opening_deadline', true);
     const view =

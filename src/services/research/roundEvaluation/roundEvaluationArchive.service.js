@@ -63,7 +63,10 @@ const readRound = (round, asOf, queries) => {
   const reference = queries.reference?.get(key, asOf);
   if (reference) {
     requireRecord(
-      (decision?.schemaVersion === 'round-opening-decision-v2' || (saved && decision === null)) &&
+      (['round-opening-decision-v2', 'round-opening-decision-v3'].includes(
+        decision?.schemaVersion,
+      ) ||
+        (saved && decision === null)) &&
         reference.starts_at === round.startsAt &&
         reference.recorded_at >= saved.issued_at,
       'round_opening_references',

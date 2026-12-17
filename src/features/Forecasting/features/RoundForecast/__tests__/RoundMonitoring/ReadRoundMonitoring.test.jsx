@@ -90,6 +90,22 @@ const warnings = () => within(screen.getByRole('region', { name: 'Live round war
 const priceCall = () =>
   within(forecast().getByRole('region', { name: 'Original round prediction' }));
 
+it('keeps the original side and separates monitored settlement odds from a Coinbase warning', async () => {
+  const assessment = createAssessment(round);
+  assessment.recoveryEstimate = {
+    direction: 'UP',
+    status: 'Insufficient evidence',
+    probabilityWin: null,
+    settlement: { observedCount: 20, remainingCount: 40, requiredRemainingAverage: 58500 },
+  };
+  global.fetch = jest.fn(() => response(assessment));
+  render(<DashboardForecast />);
+  expect(await warnings().findByText(/Original UP call · Insufficient evidence/)).toBeVisible();
+  expect(warnings().getByText(/BRTI · 20 of 60 samples received/)).toBeVisible();
+  expect(warnings().getByText(/Coinbase benchmark/)).toBeVisible();
+  expect(warnings().queryByText(/HOLD|early sale|confirmed reversal|stands/i)).toBeNull();
+});
+
 it('labels Coinbase risk, the closing price and recovery evidence while preserving Kalshi as the grading source', async () => {
   const assessment = createAssessment(round, at, 'UP');
   const risk = assessment.thesis.settlementRisk;

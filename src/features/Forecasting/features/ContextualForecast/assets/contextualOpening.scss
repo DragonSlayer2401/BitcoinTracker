@@ -1,0 +1,56 @@
+.bitcoin-tracker .forecast-panel .contextual-opening {
+  margin-block: 0.75rem;
+  padding: 0.85rem;
+  background: var(--tracker-surface);
+  border-radius: 0.4rem;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+
+  h4 {
+    font-size: 1rem;
+  }
+  h5 {
+    margin: 0.65rem 0 0.3rem;
+    font-size: 0.92rem;
+  }
+  p {
+    margin-bottom: 0.35rem;
+    color: #bccdc2;
+  }
+  ul {
+    padding-inline-start: 1.1rem;
+    margin-block: 0.15rem 0.5rem;
+  }
+  summary {
+    padding-block: 0.45rem;
+    color: var(--tracker-green);
+  }
+  :is(summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--tracker-green);
+    outline-offset: 2px;
+  }
+  .contextual-cases {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: 0.5rem 1.25rem;
+    section {
+      border-top: 1px solid var(--tracker-border);
+    }
+    section:first-child h5 {
+      color: var(--tracker-green);
+    }
+    section:last-child h5 {
+      color: var(--tracker-red);
+    }
+  }
+  table {
+    width: 100%;
+    white-space: nowrap;
+    td,
+    th {
+      padding: 0.4rem;
+      border-bottom: 1px solid var(--tracker-border);
+    }
+  }
+}

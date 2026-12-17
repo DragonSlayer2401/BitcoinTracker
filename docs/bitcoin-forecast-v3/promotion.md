@@ -1,0 +1,57 @@
+# How V3 earns a production decision
+
+[Back to the V3 report](README.md)
+
+An experimental probability is visible as soon as an eligible artifact issues a shadow prediction. V2 continues to own the official opening call until a promotion takes effect. Each stored call keeps its original role and version.
+
+## Milestones
+
+| Milestone                    | What counts                                                                                                                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Eligible observation         | A valid, pre-opening input packet and a verified Kalshi outcome with admissible receipt times. Proxy averages and a paid index feed are optional.                              |
+| Initial full model           | The first chronological fit can run at 480 eligible examples, subject to the class, feature and timing checks below. Historical pretraining uses separately identified inputs. |
+| Shadow availability          | A published, verified artifact has been registered for a future decision window. Inference uses the artifact available at that cutoff.                                         |
+| Preliminary results          | Issued calls, skips and disagreements are immediately measurable. Settled predictions enter descriptive accuracy and probability scores.                                       |
+| Supported paired improvement | The frozen challenger passes all three paired evidence checks, including the sequential test, and covers at least 30 UTC dates.                                                |
+| Eligible for production      | The observed advantage also clears the practical effect, consistency, coverage, probability and direction checks. The recorder logs a future switch.                           |
+
+## Why 17,442 appeared
+
+For one shared opening let `D = 1{V3 correct} − 1{V2 correct}`. A correction gives +1, a spoiled call gives −1 and an agreement gives zero. Write `δ = E[D]` and `q = P(disagreement)`. Since `D²` is one exactly on a disagreement, `Var(D) = q − δ²`. This is a paired comparison. It does not require a specified incumbent accuracy or a second independent sample.
+
+The original plan used the worst-case variance bound of 1, equivalent under zero gain to assuming disagreement on every pair. It doubled the variance for possible serial dependence. Neither the disagreement rate nor that factor of two came from this application's live data. The absolute improvement of interest was 0.03, with nominal 80% fixed-look power against zero. For frozen challenger number `k`, the one-sided error budget is `α = 0.05 / (k × (k+1))`. The budgets sum to 0.05 over all challengers.
+
+For the first challenger, `α = 0.025`. Substituting standard normal quantiles into `ceil(2 × ((z(1−α) + z(0.8)) / 0.03)²)` gives `ceil(2 × ((1.959964 + 0.841621) / 0.03)²) = 17,442` pairs. The 80% figure describes the planning approximation alone. Even the original policy added further tests and required an observed gain of at least three percentage points. The old one-look design waited for this many shared calls and, when applicable, another equally large new-coverage sample.
+
+The [current policy](../../src/features/ForecastResearch/features/ProbabilisticLearning/utils/sequentialEvidence.utils.js) retains that calculation as a **trial retirement horizon**. It may promote earlier. The final review includes the whole two-hour block containing the horizon, up to seven additional shared calls. A trial with insufficient support then closes without a promotion. At perfect shared coverage the first horizon takes about 182 days plus the settlement delay. Calendar time depends on actual shared calls. The new rule has no promised power or activation date.
+
+## Sequential evidence
+
+The [deployment assessment](../../src/features/ForecastResearch/features/ProbabilisticLearning/utils/prospective.utils.js) considers only prospective predictions of one frozen artifact. Reconstructed examples never enter its performance record. It checks completed two-hour UTC blocks, each with eight quarter-hour slots. A block matures 24 hours after it ends. A missing prediction contributes zero paired evidence. On a disagreement, an unresolved outcome counts against the proposed change.
+
+For block `b`, define `X_b = sum(D) / 8`, including zeroes for unused slots. This keeps `X_b` in [−1, 1] even if eligible calls cluster. For each fixed fraction `f` in {0.125, 0.25, 0.5, 0.75, 0.95}, start at 1 and multiply by `1 + f × X_b` once per complete block. Average the five products with equal weights to obtain `E`. Computation uses logarithms. No fraction is picked after seeing the results. All agreements leave the evidence unchanged. Large sustained corrections tend to grow evidence faster than small net gains, and losses reduce it.
+
+The null hypothesis assumes that given all earlier blocks, each next block's expected gain is nonpositive. Dependence inside a block can be arbitrary. Under that assumption each factor is nonnegative with conditional expectation at most one. Each product and their fixed mixture are nonnegative supermartingales starting at one. Ville's inequality bounds the probability of ever reaching `1/α` by `α`, including repeated reviews of a growing sample. Trial one requires `E ≥ 40` **at the current review**. The displayed `anytimeP` is `min(1,1/E)`. Reopening the dashboard never multiplies the evidence again. See [Waudby-Smith and Ramdas on bounded observations and time-uniform tests](https://academic.oup.com/jrsssb/article/86/1/1/7043257).
+
+This guarantee is conditional. A sequence of favorable regimes can violate that null even when the long-run unconditional average gain is zero. Serial dependence across blocks, calendar drift and selective data outages remain important limitations. Statistical support pertains to the specified no-gain null. The three-point floor refers to the measured gain, without certifying a true gain of three points.
+
+Two fixed-look checks can veto a switch. One uses the [conditional McNemar comparison](https://support.sas.com/documentation/cdl/en/statug/66859/HTML/default/statug_power_syntax49.htm) on corrections and spoiled calls. It uses an independent fair sign model among discordances. The other compares mean gain with zero using a UTC-day clustered standard error and a one-sided t reference with one fewer degree of freedom than the number of days. Each must clear the trial's alpha. Those nominal p-values have no separate repeated-look guarantee. The paired two-hour block bootstrap intervals in research reports are descriptive.
+
+## Further promotion safeguards
+
+- The same challenger must gain at least three percentage points on shared calls and after counting every lost incumbent call as a loss. All four chronological quarters of the paired sample must have positive gain.
+- The challenger must pass the sequential, exact and day-cluster checks separately against always UP and always DOWN on issued calls. When V3 covers skips, that subset must independently pass both constant-direction comparisons too. Each comparison requires 30 distinct UTC dates. Sparse new coverage can block promotion. All comparisons are mandatory, so a favorable comparison cannot substitute for a failed one.
+- Probability, side, role and artifact identity must agree. On resolved predictions, Brier loss must beat the in-sample constant probability equal to the observed UP rate. Accuracy must beat the sample majority side. This screens weak probabilities without establishing calibration.
+- A comparison uses one incumbent model version throughout the closed cohort, including incumbent-only calls and recorded evaluations of skips. Mixed versions or a missing version on an incumbent call reject the challenger or roll back the active model before any pooled test.
+- Promotion affects future openings only. Active-model reviews reverse the paired comparison and use separate, disjoint safety cohorts. Each trial and safety review number has a unique budget index. A material, supported decline can roll back early.
+- A verified opening receipt recording an artifact verification or inference failure for the deployed model triggers action at the next review, without waiting for a settlement. The review rejects a shadow candidate to allow a future trial, or rolls back an active model. Ordinary gaps, missing receipts and unsupported failure reasons cannot trigger this operational rule.
+
+## Learning and diagnostic checks
+
+The full model starts with 192 development, 96 calibration, 96 selection and 96 untouched outer test rows. Earlier stages purge overlap and late label receipts at each boundary. At least 75% of each development stage must remain. Training and calibration each need at least 12 examples per class and training needs a varying baseline input. A training-only mean and scale travel with each coefficient. Missing observations use the centered training mean with a separately estimated missingness term where supported. Original missing values stay explicit.
+
+The [selection code](../../src/features/ForecastResearch/features/ProbabilisticLearning/utils/experiments.utils.js) compares logistic models and tree ensembles on an unseen selection block after fitting a monotone Platt transform on the calibration block. A variant must improve Brier loss by more than one paired two-hour block standard error. This is a selection heuristic. The pressure variant must also beat its corresponding technical model. Gradient boosting must beat both logistic baselines and meet a training support screen of `48 × ceil(log₂(1 + 11 × p))` rows, where `p` counts available encoded columns. A depth-two tree can have four leaves with 12 rows each, and each column offers at most 11 candidate cut points. The logarithmic multiplier is a conservative complexity heuristic, without a formal generalization bound. The research report scores the ensemble even when only logistic models are eligible for use.
+
+A historical benchmark check requires positive lower endpoints of paired 95% two-hour bootstrap intervals for Brier reduction against 50% and the rolling base rate, and accuracy gain against the historical majority and both constant directions. The report pools up to three nonoverlapping outer test blocks. The artifact's own check covers only its final block. This is a diagnostic on small, dependent samples. An unsupported result stays visible as experimental and cannot count toward promotion. Only later prospective calls can qualify.
+
+[Training tests](../../src/features/ForecastResearch/features/ProbabilisticLearning/__tests__/OpeningModel/TrainOpeningModel.test.js) fit known signals, independent noise, changed labels and a nonlinear relationship. [Deployment tests](../../src/features/ForecastResearch/features/ProbabilisticLearning/__tests__/Deployment/CompareOpenings.test.js) exercise early eligibility, insufficient evidence, settlement grace, skipped calls, mismatched artifacts, rollback and trial closure. In the controlled high-signal example 2,880 paired calls over 30 dates clear the gates. An example with a more variable 3.33-point advantage is still collecting at 2,880 pairs and passes by 8,640. These synthetic checks give no estimate of live performance.

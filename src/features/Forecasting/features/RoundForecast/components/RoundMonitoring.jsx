@@ -1,6 +1,7 @@
 import { COINBASE_CLOSE_RISK } from '../utils/recoveryHistory.config';
 import RoundCallStatus from './RoundCallStatus';
 import RoundRecoveryRequirement from './RoundRecoveryRequirement';
+import ContextualAssessment from '../../ContextualForecast/components/ContextualAssessment';
 import { formatDateTime, formatPrice } from '@/utils/format.utils';
 import { outlookLabel } from '../../../utils/outlookDisplay.utils';
 import { getRoundCallStatus } from '../utils/roundCallStatus.utils';
@@ -19,6 +20,7 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
   const outcome = matches ? assessment.outcome?.result : null;
   const thesis = matches && !outcome ? assessment.thesis : null;
   const recovery = thesis?.recovery;
+  const estimate = matches && assessment.recoveryEstimate;
   const risk = thesis?.settlementRisk;
   const coinbase = risk?.version === COINBASE_CLOSE_RISK;
   const readingAt = Math.max(now ?? 0, monitoring?.receivedAt ?? 0);
@@ -57,15 +59,17 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
   );
   const missing = unavailable
     ? 'Monitoring unavailable. Retrying.'
-    : ['missed-opening', 'unrecorded-opening'].includes(opening?.status)
-      ? 'No recorded opening to monitor.'
-      : opening?.status === 'awaiting-opening'
-        ? 'Monitoring begins when the opening is recorded.'
-        : !checked
-          ? 'Checking for an assessment…'
-          : opening
-            ? 'Waiting for an assessment of the recorded opening.'
-            : 'Waiting for an opening record.';
+    : !opening?.decision && opening?.probabilistic?.direction
+      ? 'V2 skipped this round. See Model research for experimental monitoring.'
+      : ['missed-opening', 'unrecorded-opening'].includes(opening?.status)
+        ? 'No recorded opening to monitor.'
+        : opening?.status === 'awaiting-opening'
+          ? 'Monitoring begins when the opening is recorded.'
+          : !checked
+            ? 'Checking for an assessment…'
+            : opening
+              ? 'Waiting for an assessment of the recorded opening.'
+              : 'Waiting for an opening record.';
   const callStatus = thesis && (
     <RoundCallStatus
       thesis={thesis}
@@ -74,8 +78,15 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
       live={live}
       closed={closed}
       failed={monitoring?.refreshFailed || unavailable}
+      recoveryEstimate={assessment.recoveryEstimate}
     />
   );
+  const contextReading = live &&
+    !outcome &&
+    !monitoring?.refreshFailed &&
+    assessment.contextual && (
+      <ContextualAssessment assessment={assessment.contextual} compact={compact} />
+    );
   const waiting = (
     <p className="chart-note">
       {['UP', 'DOWN'].includes(opening?.decision?.side) &&
@@ -83,7 +94,7 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
         opening.round?.startsAt <= readingAt &&
         readingAt < opening.round.expiresAt && (
           <>
-            <strong>HOLD</strong>
+            <strong>{opening.probabilistic ? 'Insufficient evidence' : 'HOLD'}</strong>
             {' · '}
           </>
         )}
@@ -102,17 +113,20 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
       compact={compact}
     />
   );
-  const averaging = live && thesis?.closingAverage && (
-    <p className="chart-note">
-      Kalshi averages 60 BRTI readings in the final minute. The Coinbase close estimate cannot
-      measure the portion already averaged.
-    </p>
-  );
+  const averaging = live &&
+    thesis?.closingAverage &&
+    !assessment.recoveryEstimate?.settlement?.observedCount && (
+      <p className="chart-note">
+        Kalshi averages 60 BRTI readings in the final minute. The Coinbase close estimate cannot
+        measure the portion already averaged.
+      </p>
+    );
   if (compact) {
     return (
       <section className="live-round-warnings" aria-label="Live round warnings">
         {recoveryReading}
         {callStatus}
+        {contextReading}
         {averaging}
         {tradeReading}
         {!thesis && !outcome && waiting}
@@ -131,6 +145,44 @@ const RoundMonitoring = ({ monitoring, opening, now, compact = false }) => {
         <>
           {recoveryReading}
           {callStatus}
+          {contextReading}
+          {live && estimate && !monitoring?.refreshFailed && (
+            <div className="chart-note">
+              {Number.isFinite(estimate.probabilityUp) && (
+                <p>
+                  Estimated UP {Math.round(estimate.probabilityUp * 100)}% · DOWN{' '}
+                  {Math.round((1 - estimate.probabilityUp) * 100)}%
+                </p>
+              )}
+              {Number.isFinite(estimate.changeSinceOpening) && (
+                <p>
+                  Win probability change since V3 opening ·{' '}
+                  {Math.round(estimate.changeSinceOpening * 100)} percentage points
+                </p>
+              )}
+              {Number.isFinite(estimate.distanceFromTarget) && (
+                <p>
+                  Coinbase minus target · {formatPrice(estimate.distanceFromTarget)} · remaining
+                  volatility{' '}
+                  {Number.isFinite(estimate.remainingVolatility)
+                    ? formatPrice(estimate.remainingVolatility)
+                    : 'unavailable'}
+                </p>
+              )}
+              {typeof estimate.invalidated === 'boolean' && (
+                <p>Technical invalidation level {estimate.invalidated ? 'breached' : 'intact'}</p>
+              )}
+              {Number.isFinite(estimate.settlement?.observedAverage) && (
+                <p>Observed BRTI mean · {formatPrice(estimate.settlement.observedAverage)}</p>
+              )}
+              {Number.isFinite(estimate.settlement?.coinbaseAverage) && (
+                <p>
+                  Coinbase proxy mean · {formatPrice(estimate.settlement.coinbaseAverage)} across{' '}
+                  {estimate.settlement.coinbaseCount} samples
+                </p>
+              )}
+            </div>
+          )}
           {averaging}
           {tradeReading}
           <p className="chart-note">

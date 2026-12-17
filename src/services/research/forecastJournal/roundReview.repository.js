@@ -1,4 +1,5 @@
 import { reviewRoundEvidence } from '@/features/ForecastResearch/features/ForecastJournal/utils/roundReviewEvidence.utils';
+import { recordSettlement } from '../probabilistic/receipts.repository';
 import { getOpeningReviewSignals } from '@/features/ForecastResearch/features/ForecastJournal/utils/openingReviewSignals.utils';
 import { matchesOpeningGuardIncumbent } from '@/features/Forecasting/features/RoundForecast/utils/nextRoundTrend.utils';
 import { isRecordedSupportVersion } from '@/features/Forecasting/features/RoundForecast/utils/openingModel.config';
@@ -76,6 +77,8 @@ const readReviewAssessments = async (tx, opening, asOf) => {
 
 export const saveRoundReview = async (tx, { opening, issue, resolution, asOf }) => {
   const { round, decision, technical } = opening;
+  if (resolution.status === 'verified' || resolution.status === 'conflicting')
+    await recordSettlement(tx, round, resolution, asOf);
   const prediction = issue.status === 'issued' ? issue.side : null;
   const officialSide =
     resolution.status === 'verified' ? (resolution.outcome.result === 'yes' ? 'UP' : 'DOWN') : null;

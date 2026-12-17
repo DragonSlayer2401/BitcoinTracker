@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { isSameKalshiContract } from '@/features/MarketData/utils/kalshi/contract.utils';
 import { useTechnicalStructure } from '../../TechnicalForecast/hooks/useTechnicalStructure';
+import { INDICATOR_HISTORY_MINUTES } from '../../TechnicalForecast/utils/indicatorHistory.config';
 import { createMarketChartAnnotations } from '../../ChartAnnotations/utils/marketChartAnnotations.utils';
 import {
   createLiveChartSession,
@@ -24,7 +25,11 @@ const useChartSample = ({ now, marketData, model, modelAvailableAt }, observeStr
   );
   const { candles, candlesReceivedAt, candlesAvailableAt, structureHistory } = marketData;
   useEffect(() => {
-    session.current ??= createLiveChartSession({ captureAnnotations: true, observeStructure });
+    session.current ??= createLiveChartSession({
+      captureAnnotations: true,
+      indicatorHistoryMinutes: INDICATOR_HISTORY_MINUTES,
+      observeStructure,
+    });
     const observed = session.current({
       now,
       marketData: {

@@ -78,6 +78,13 @@ export const getVisibleEngineAnnotations = (rows, range, detail, selectedId) => 
 };
 
 export const getChartMarkingColor = (row) => {
+  if (row.family === 'contextual') {
+    if (row.kind === 'scenario-invalidation') return '#ffd479';
+    if (row.kind === 'leg-divergence') return '#d1b4ff';
+    if (row.kind === 'trend-correction') return '#89e8ff';
+    if (row.direction === 'bullish') return '#6be4b3';
+    if (row.direction === 'bearish') return '#ff96a5';
+  }
   if (row.kind === 'regime-transition') return '#89e8ff';
   if (row.kind === 'supertrend-level') return row.direction === 'bullish' ? '#6be4b3' : '#ff96a5';
   const role = row.evidence?.classification ?? row.evidence?.currentRole;

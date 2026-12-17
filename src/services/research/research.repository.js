@@ -7,6 +7,9 @@ import { createClient } from '@libsql/client';
 import { getResearchWriteTransaction, runResearchConnectionOperation } from './research.connection';
 import { initializeResearchSchema } from './research.schema';
 import { createRoundOpeningStore } from './openingRound/openingRound.repository';
+import { createContextWriter } from './contextual/contextual.repository';
+import { readTrainingProgress } from './probabilistic/progress.repository';
+import { readModelReport } from './probabilistic/learning.repository';
 import { createRoundMonitoringStore } from './roundMonitoring/roundMonitoring.repository';
 import { createForecastJournalStore } from './forecastJournal/forecastJournal.repository';
 import { isCollectorHeartbeat } from '@/features/ForecastResearch/features/EvidenceCollection/utils/collectorHealth.utils';
@@ -150,6 +153,18 @@ export const createResearchRepository = ({ client, mode = 'local-database', now 
     initialize,
     ...createForecastJournalStore({ client, initialize, hasTable, now }),
     ...createRoundOpeningStore({ client, initialize, hasTable, runWriteOperation, now }),
+    recordContextCheckpoint: createContextWriter({ client, initialize, runWriteOperation, now }),
+    recordTrainingFailure: async ({ startedAt, recordedAt, retryAt, status = 'failed' }) => {
+      await initialize();
+      await runResearchConnectionOperation(client, () =>
+        client.execute({
+          sql: 'INSERT INTO probabilistic_reviews(started_at,recorded_at,status,retry_at) VALUES(?,?,?,?)',
+          args: [startedAt, recordedAt, status, retryAt],
+        }),
+      );
+    },
+    readTrainingProgress: () => readTrainingProgress(client, now()),
+    readProbabilisticReport: () => readModelReport(client, now()),
     ...createRoundMonitoringStore({ client, initialize, hasTable, runWriteOperation, now }),
     async writeCollectorHeartbeat(heartbeat) {
       if (!isCollectorHeartbeat(heartbeat))
@@ -285,6 +300,12 @@ export const readChartEvidence = async (parameters) =>
   (await getDefaultRepository()).readChartEvidence(parameters);
 export const readForecastJournal = async (parameters) =>
   (await getDefaultRepository()).readForecastJournal(parameters);
+export const recordTrainingFailure = async (input) =>
+  (await getDefaultRepository()).recordTrainingFailure(input);
+export const getTrainingProgress = async () =>
+  (await getDefaultRepository()).readTrainingProgress();
+export const readProbabilisticReport = async () =>
+  (await getDefaultRepository()).readProbabilisticReport();
 export const recordForecastJournalPrices = async (input) =>
   (await getDefaultRepository()).recordForecastJournalPrices(input);
 export const nextForecastJournalPriceCheck = async () =>
@@ -295,6 +316,8 @@ export const readChartForecasts = async (parameters) =>
   (await getDefaultRepository()).readChartForecasts(parameters);
 export const observeOpeningRound = async (input) =>
   (await getDefaultRepository()).observeOpeningRound(input);
+export const recordContextCheckpoint = async (packet, checkpoint) =>
+  (await getDefaultRepository()).recordContextCheckpoint(packet, checkpoint);
 export const recordOpeningWait = async (input) =>
   (await getDefaultRepository()).recordOpeningWait(input);
 export const readOpeningRound = async (round, asOf = Date.now()) =>
@@ -305,6 +328,10 @@ export const readRoundAssessmentHistory = async (round, parameters, options = {}
   (await getDefaultRepository()).readRoundAssessmentHistory(round, parameters, options);
 export const appendRoundAssessment = async (input) =>
   (await getDefaultRepository()).appendRoundAssessment(input);
+export const recordRecoveryObservation = async (input) =>
+  (await getDefaultRepository()).recordRecoveryObservation(input);
+export const hasRecoveryOpening = async (round, asOf) =>
+  (await getDefaultRepository()).hasRecoveryOpening(round, asOf);
 export const nextRoundForSettlement = async (asOf, beforeStart) =>
   (await getDefaultRepository()).nextRoundForSettlement(asOf, beforeStart);
 export const saveOpeningWarmup = async (input) =>

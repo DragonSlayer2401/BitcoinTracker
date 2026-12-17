@@ -1,6 +1,9 @@
 import { formatDateTime, formatPrice } from '@/utils/format.utils';
 import { nextRoundLeadMs } from '../utils/roundSchedule.utils';
 import { outlookLabel } from '../../../utils/outlookDisplay.utils';
+import OpeningEvidence from '../../ProbabilisticForecast/components/OpeningEvidence';
+import OpeningComparison from '../../ProbabilisticForecast/components/OpeningComparison';
+import ContextualOpening from '../../ContextualForecast/components/ContextualOpening';
 
 const passReasons = {
   conflicting_or_unresolved_direction:
@@ -45,6 +48,7 @@ const OpeningPrediction = ({
   const { record, captureFailed, unavailable, startsAt } = opening;
   const decision = record?.decision;
   const technical = record?.technical;
+  const compare = ['UP', 'DOWN'].includes(record?.probabilistic?.direction);
   const side = decision?.side;
   const captureError = captureFailed && 'Opening capture unavailable. Retrying.';
   const readError = unavailable && 'Opening record unavailable. Retrying.';
@@ -64,11 +68,17 @@ const OpeningPrediction = ({
     pendingLabel[record?.status] ||
     'Checking the opening record…';
   return (
-    <section className="opening-prediction" aria-label={title}>
+    <section className="opening-prediction" aria-label={title} data-comparison={compare}>
       <h3>{title}</h3>
-      <p aria-live="polite" className="opening-side">
-        {message}
-      </p>
+      {compare ? (
+        <OpeningComparison record={record} compact={compact} />
+      ) : (
+        <p aria-live="polite" className="opening-side">
+          {message}
+        </p>
+      )}
+      <ContextualOpening record={record} now={now} compact={compact} />
+      <OpeningEvidence forecast={record?.probabilistic} compact={compact} />
       {!compact && Number.isFinite(startsAt) && (
         <p className="chart-note">
           Scheduled open{' '}
@@ -79,9 +89,11 @@ const OpeningPrediction = ({
         <dl className="chart-metrics">
           <div>
             <dt>
-              {technical.schemaVersion === 'round-opening-technical-v2'
-                ? 'Pre-round trend'
-                : 'Opening price outlook'}
+              {technical.schemaVersion === 'round-opening-technical-v3'
+                ? 'Settlement forecast'
+                : technical.schemaVersion === 'round-opening-technical-v2'
+                  ? 'Pre-round trend'
+                  : 'Opening price outlook'}
             </dt>
             <dd>
               {outlookLabel(technical.thesis.outlook)}

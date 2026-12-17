@@ -1,5 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { startRoundPressureCapture } from '../src/services/coinbase/roundPressure.service';
+import { startSettlementFeed } from '../src/services/research/roundMonitoring/settlementFeed.service';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@libsql/client';
@@ -56,6 +57,7 @@ export async function runCollectorCommand(args) {
   process.once('SIGTERM', stop);
   let client;
   let stopPressure;
+  let stopSettlement;
   try {
     const configuration = getResearchDatabaseConfiguration();
     if (configuration.mode === 'local-database')
@@ -73,6 +75,7 @@ export async function runCollectorCommand(args) {
       return;
     }
     if (!options.once) stopPressure = startRoundPressureCapture();
+    if (!options.once) stopSettlement = startSettlementFeed();
     await runResearchCollector({
       ...options,
       repository,
@@ -85,6 +88,7 @@ export async function runCollectorCommand(args) {
     }
   } finally {
     stopPressure?.();
+    stopSettlement?.();
     client?.close();
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);

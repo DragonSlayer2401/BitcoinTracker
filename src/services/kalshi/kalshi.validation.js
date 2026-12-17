@@ -126,6 +126,12 @@ export const parseKalshiMarket = (payload, series, receivedAt = Date.now(), opti
     yesAsk: parseContractPrice(market.yes_ask_dollars),
     noBid: parseContractPrice(market.no_bid_dollars),
     noAsk: parseContractPrice(market.no_ask_dollars),
+    // These are displayed quantities at the best YES prices only. A price
+    // without a size cannot establish executable liquidity.
+    yesBidSize: parseDecimal(market.yes_bid_size_fp, { zero: true }),
+    yesAskSize: parseDecimal(market.yes_ask_size_fp, { zero: true }),
+    feeType: series.specificationMetadata?.feeType ?? null,
+    feeMultiplier: series.specificationMetadata?.feeMultiplier ?? null,
     rulesPrimary: primary.slice(0, 4_000),
     rulesSecondary: secondary.slice(0, 4_000),
     rulesUrl: KALSHI_RULES_URL,

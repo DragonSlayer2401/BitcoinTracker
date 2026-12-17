@@ -1,4 +1,5 @@
 const DECIMAL = /^\d+(?:\.\d+)?$/;
+export const maximumCoinbaseClockLeadMs = 2000;
 export const getSubMillisecond = (timestamp) =>
   Number(
     `0.${
@@ -18,7 +19,7 @@ export const parseCoinbaseTradeMessage = (message, now) => {
     !Number.isSafeInteger(message.trade_id) ||
     message.trade_id < 0 ||
     !Number.isFinite(time) ||
-    time > now + 2000 ||
+    time > now + maximumCoinbaseClockLeadMs ||
     now - time > 20_000 ||
     !Number.isFinite(price) ||
     price <= 0 ||

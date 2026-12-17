@@ -26,6 +26,46 @@
 }
 
 .forecast-journal-dialog {
+  .model-research {
+    font-size: 0.92rem;
+    overflow-wrap: anywhere;
+    p {
+      margin-bottom: 0.65rem;
+    }
+    summary {
+      padding-block: 0.6rem;
+      font-weight: 600;
+      color: var(--tracker-green);
+    }
+    .journal-rounds {
+      min-width: 32rem;
+      margin-bottom: 1rem;
+      overflow-wrap: normal;
+    }
+    .promotion-review {
+      padding: 0.75rem 0.9rem;
+      margin-block: 0.75rem;
+      border-radius: 0.4rem;
+      background: var(--tracker-surface);
+      dl {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+        gap: 0.6rem 0.9rem;
+      }
+      dt {
+        font-size: 0.85rem;
+        font-weight: 400;
+        color: var(--tracker-muted);
+      }
+      dd {
+        font-variant-numeric: tabular-nums;
+        margin: 0;
+      }
+      p:last-child {
+        margin-bottom: 0;
+      }
+    }
+  }
   .journal-error {
     display: flex;
     gap: 0.5rem;

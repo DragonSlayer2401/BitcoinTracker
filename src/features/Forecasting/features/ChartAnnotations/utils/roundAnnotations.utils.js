@@ -61,7 +61,9 @@ const openingForecasts = (opening, asOf) => {
 
 const getOpeningMarkers = (opening, contract, asOf) => {
   const { technical, round, technicalIssuedAt, decision } = opening;
-  const preRound = decision?.schemaVersion === 'round-opening-decision-v2';
+  const preRound = ['round-opening-decision-v2', 'round-opening-decision-v3'].includes(
+    decision?.schemaVersion,
+  );
   const links = {
     roundKey: round.key,
     openingIssuedAt: technicalIssuedAt,

@@ -3,6 +3,7 @@ import { Button, Modal } from 'react-bootstrap';
 import { useGetForecastJournalQuery } from '@/services/research/forecastJournal.api';
 import { formatRoundDate, formatRoundTimeRange } from '@/utils/format.utils';
 import ResearchData from '../ResearchData/ResearchData';
+import ModelResearch from '../ProbabilisticLearning/components/ModelResearch';
 import { clearRetiredForecastStorage } from './clearRetiredForecastStorage';
 import './assets/forecastJournal.scss';
 
@@ -88,6 +89,7 @@ const ForecastJournal = () => {
           View journal
         </Button>
         <ResearchData />
+        <ModelResearch />
       </div>
       <Modal
         show={isOpen}

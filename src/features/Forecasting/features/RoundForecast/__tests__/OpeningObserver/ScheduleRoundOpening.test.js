@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { advanceLearning } from '@/services/research/probabilistic/learning.repository';
 import { createClient } from '@libsql/client';
 import { createResearchRepository } from '@/services/research/research.repository';
 import { createRoundMonitor } from '@/services/research/roundMonitoring/roundMonitor.service';
@@ -16,6 +17,7 @@ jest.mock('server-only', () => ({}));
 jest.mock('@/services/coinbase/roundPressure.service', () => ({
   startRoundPressureCapture: jest.fn(() => () => {}),
   readRoundPressure: jest.fn(() => null),
+  readCoinbaseReferenceSamples: jest.fn(() => []),
 }));
 jest.mock('@/services/coinbase/coinbaseRecoveryHistory.service', () => ({
   refreshCoinbaseRecoveryHistory: jest.fn(async () => {}),
@@ -127,11 +129,63 @@ it('records the opening and its official settlement without a browser even when 
       args: [round.startsAt],
     });
     expect(durable.rows[0]).toMatchObject({ prediction: 'UP', outcome: 'UP' });
+    expect(await restarted.readTrainingProgress()).toMatchObject({
+      eligible: 1,
+      verified: 1,
+      completed: 1,
+      required: 480,
+    });
   } finally {
     const stopped = stop();
     finishHistory({ minutes: [] });
     await jest.advanceTimersByTimeAsync(0);
     await stopped;
+    client.close();
+    jest.useRealTimers();
+  }
+});
+
+it('records a failed review, retries automatically and resumes the next quarter-hour', async () => {
+  jest.useFakeTimers({ now: marketStart + 60000 });
+  const client = createClient({ url: ':memory:' });
+  const repository = createResearchRepository({ client });
+  await repository.initialize();
+  const report = jest.fn();
+  const learn = jest
+    .fn(() => advanceLearning(client))
+    .mockRejectedValueOnce(
+      Object.assign(new Error('private worker details'), {
+        stderr: 'SQLITE_BUSY other private details',
+      }),
+    );
+  const stop = startOpeningRoundScheduler({
+    learn,
+    failure: repository.recordTrainingFailure,
+    report,
+  });
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    expect(report).toHaveBeenCalledWith(
+      expect.stringMatching(/^Probabilistic model training failed at [0-9T:.Z-]+$/),
+    );
+    expect(await repository.readTrainingProgress()).toMatchObject({
+      lastFailureAt: marketStart + 60000,
+      lastFailureReason: 'Database busy',
+      retryAt: marketStart + 120000,
+    });
+    await jest.advanceTimersByTimeAsync(59999);
+    expect(learn).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await learn.mock.results.at(-1).value;
+    expect(await repository.readTrainingProgress()).toMatchObject({
+      lastReviewAt: marketStart + 120000,
+      retryAt: null,
+      nextReviewAt: marketStart + 960000,
+    });
+    await jest.advanceTimersByTimeAsync(840000);
+    expect(learn).toHaveBeenCalledTimes(3);
+  } finally {
+    await stop();
     client.close();
     jest.useRealTimers();
   }
@@ -274,7 +328,7 @@ it('waits for the old owner to drain once when a running dev server adopts share
     ...process.env,
     NODE_ENV: 'development',
   });
-  process[key] = Object.assign(oldStop, { protocol: 'owned-round-recorder-coinbase-v1' });
+  process[key] = Object.assign(oldStop, { protocol: 'owned-round-recorder-probabilistic-v3' });
   globalThis[key] = priorGlobalStop;
   try {
     startLocalOpeningRecorder();

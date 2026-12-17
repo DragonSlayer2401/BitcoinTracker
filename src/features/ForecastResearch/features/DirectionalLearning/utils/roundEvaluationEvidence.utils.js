@@ -74,8 +74,8 @@ export const classifyRoundOpening = ({ opening, decisionRecordedAt }, asOf) => {
   )
     return status('invalid');
   if (
-    decision.schemaVersion === 'round-opening-decision-v2' &&
-    technical.schemaVersion === 'round-opening-technical-v2' &&
+    ['round-opening-decision-v2', 'round-opening-decision-v3'].includes(decision.schemaVersion) &&
+    technical.schemaVersion === decision.schemaVersion.replace('decision', 'technical') &&
     isNextRoundCutoff(round, technical.decisionAt) &&
     ['UP', 'DOWN'].includes(decision.side) &&
     decision.side === technical.trend?.side &&
@@ -112,10 +112,11 @@ export const resolveRoundOutcome = ({ opening, outcomes = [], conflicts = [] }, 
   if (conflicts.some((item) => item.kind === 'reference' && by(item.observedAt, asOf)))
     return empty('conflicting');
   const reference = decision?.reference;
-  const referenceAt =
-    decision?.schemaVersion === 'round-opening-decision-v2'
-      ? reference?.recordedAt
-      : decision?.issuedAt;
+  const referenceAt = ['round-opening-decision-v2', 'round-opening-decision-v3'].includes(
+    decision?.schemaVersion,
+  )
+    ? reference?.recordedAt
+    : decision?.issuedAt;
   const hasReference = Boolean(reference && !(isMarketTime(referenceAt) && referenceAt > asOf));
   const expected = hasReference ? getOpeningRoundContract(opening, asOf) : null;
   if (

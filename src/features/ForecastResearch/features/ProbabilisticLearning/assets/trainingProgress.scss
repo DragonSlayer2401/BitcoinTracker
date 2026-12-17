@@ -1,0 +1,76 @@
+.bitcoin-tracker .training-progress {
+  margin-bottom: 0.65rem;
+  padding: 0.6rem 0 0.25rem;
+  border-block: 1px solid var(--tracker-border);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  color: var(--tracker-muted);
+
+  h3,
+  h4,
+  strong,
+  dd {
+    color: #e7f0e9;
+    font-size: inherit;
+    margin: 0;
+  }
+  h3,
+  h4 {
+    font-weight: 600;
+  }
+  h4 {
+    margin-block: 0.75rem 0.2rem;
+  }
+  p,
+  ul {
+    margin-bottom: 0.4rem;
+  }
+  .training-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.6rem;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  progress {
+    display: block;
+    width: 100%;
+    height: 0.38rem;
+    margin-block: 0.35rem;
+    appearance: none;
+    border: 0;
+    border-radius: 1rem;
+    overflow: hidden;
+    background-color: var(--tracker-border);
+    &::-webkit-progress-bar {
+      background-color: var(--tracker-border);
+    }
+    &::-webkit-progress-value {
+      background-color: var(--tracker-green);
+    }
+    &::-moz-progress-bar {
+      background-color: var(--tracker-green);
+    }
+  }
+  summary {
+    padding-block: 0.35rem;
+    color: var(--tracker-green);
+  }
+  [data-attention='true'],
+  [role='status'] {
+    color: #f6c77d;
+  }
+  .training-readings {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+    gap: 0.55rem 0.85rem;
+    margin-block: 0.4rem 0.65rem;
+    dt {
+      font-weight: 400;
+    }
+  }
+  .training-note {
+    margin-top: 0.7rem;
+  }
+}

@@ -23,7 +23,7 @@ The **Price outlook** uses completed Coinbase BTC-USD candles. Public Coinbase t
 
 Coinbase BTC-USD is the price source for live forecasts, research panels and chart model training. Kalshi supplies the contract target and publishes the official result. The journal counts rounds with an actual retained opening call. A contract can retain its published result even when its original forecast has been removed.
 
-The recovery display compares the latest Coinbase trade with the official target. Historical Coinbase minute candles supply comparable price moves. [Recovery calculations](docs/bitcoin-forecast-v2/exceptional-recovery.md)
+The [Coinbase recovery benchmark](docs/bitcoin-forecast-v2/exceptional-recovery.md) compares the latest trade with historical price moves. A separate [settlement recovery estimate](docs/bitcoin-forecast-v3/monitoring.md) uses comparable recorded checkpoints with verified outcomes. It reports insufficient evidence until enough observations exist.
 
 **Market regime** shows how much weight the recorder gives different kinds of evidence. Open **Indicators & changes** to inspect the seven readings. Use **Overlay settings** to hide transition markers or add Supertrend (300, 2). [How the weights work and what the backtest found](docs/bitcoin-forecast-v2/market-regime.md)
 
@@ -31,9 +31,10 @@ The recovery display compares the latest Coinbase trade with the official target
 
 **Forecast journal** shows how often the predicted side traded at 85¢ or higher on Kalshi during its round. Open **View journal** to see each round, its UP or DOWN call, and its result. A recorded hit is **Right**. A completed round with complete trade history and no hit is **Wrong**. Calls still awaiting evidence are **Pending** and excluded from the percentage. [Forecast journal storage and scoring](docs/bitcoin-forecast-v2/ARCHITECTURE.md#forecast-journal)
 
-The recorder evaluates proposed changes in the background. It can activate the registered correction for future calls when the correction passes its official-settlement test. [Candidate rule, results and replay commands](docs/bitcoin-forecast-v2/next-round-direction.md)
+**Model research** shows V3 collection, training, prospective results and reasons a candidate cannot go live. The recorder freezes the original inputs and compares the incumbent with a separately versioned settlement forecast. The [V3 evaluation policy and commands](docs/bitcoin-forecast-v3/README.md) supersede the [historical four-day trial](docs/bitcoin-forecast-v2/next-round-direction.md). The dashboard shows V3 progress and any experimental prediction alongside V2. [Read the post-implementation audit](docs/bitcoin-forecast-v3/audit.md) for the historical model, separate promotion trial and settlement study. Use `pnpm research:v3 audit` for read-only per-round eligibility and replay, or `pnpm research:v3 report` for model results.
 
-- **Next round prediction** starts checking one minute before the next 15-minute round. It locks an UP or DOWN call only when a Coinbase chart pattern supports the projected direction. A chart without a supporting pattern leaves the round without a prediction. At rollover, **Original round prediction** shows the saved call. The local server can record it with the dashboard closed. Reloading or switching contracts reads the stored prediction and its timestamp. The official target can arrive later. [Timing and evidence](docs/bitcoin-forecast-v2/ARCHITECTURE.md#immutable-round-openings)
+- **Next round prediction** starts checking one minute before the next 15-minute round. V2 needs a supporting Coinbase chart pattern. V3 can issue an independent shadow call without one once a trained model is available. Only the active model supplies **Original round prediction**. The local server can record it with the dashboard closed. Reloading or switching contracts reads the stored prediction and its timestamp. The official target can arrive later. [Timing and evidence](docs/bitcoin-forecast-v2/ARCHITECTURE.md#immutable-round-openings)
+- **Forecast details** shows the experimental [contextual analysis](docs/bitcoin-forecast-v3/contextual.md), including both directional cases, consolidation and the evidence available at each checkpoint. Use `pnpm research:context report` for training and paired comparisons. The contextual model has no automatic promotion path.
 - **Forecast details** shows the countdown, Coinbase price relative to the Kalshi target, round-close estimate and timestamped monitoring. [Monitoring an issued round](docs/bitcoin-forecast-v2/ARCHITECTURE.md#monitoring-an-issued-round)
 
 - **Bitcoin price outlook** shows direction, projected price, range, and evidence for the selected horizon using Coinbase BTC-USD.
@@ -101,4 +102,4 @@ Deploy as a Next.js application with server routes. For continuous chart-evidenc
 
 ## Working on the code
 
-Start with the [repository guide](AGENTS.md) for architecture, services and testing standards. Run `pnpm test`, `pnpm format:check` and `pnpm build` for changes to executable behavior. The [forecast project state](docs/bitcoin-forecast-v2/STATE.md) identifies the current workflow and preserves earlier checkpoints.
+Start with the [repository guide](AGENTS.md) for architecture, services and testing standards. Run `pnpm test`, `pnpm format:check` and `pnpm build` for changes to executable behavior. The [V3 report](docs/bitcoin-forecast-v3/README.md) covers the current learning workflow. The [V2 project state](docs/bitcoin-forecast-v2/STATE.md) preserves earlier checkpoints.

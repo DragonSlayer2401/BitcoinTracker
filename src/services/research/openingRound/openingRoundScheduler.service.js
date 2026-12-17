@@ -8,6 +8,7 @@ import { needsRoundReference } from './openingRoundObserver.service';
 import {
   prepareScheduledOpening,
   captureScheduledOpening,
+  readScheduledContext,
   drainScheduledOpeningFeeds,
 } from './openingRound.service';
 import {
@@ -19,6 +20,12 @@ import {
   recordScheduledReviews,
 } from '../forecastJournal/forecastJournalRecording.service';
 import { startRoundPressureCapture } from '@/services/coinbase/roundPressure.service';
+import { startSettlementFeed } from '../roundMonitoring/settlementFeed.service';
+import { recordTrainingFailure, recordContextCheckpoint } from '../research.repository';
+import { createCheckpointObserver } from '../contextual/checkpointObserver.service';
+import { reviewWindow, nextReview, nextRetry } from '../probabilistic/reviewSchedule.utils';
+import { runTrainingWorker, trainingFailureStatus } from '../probabilistic/trainingWorker.service';
+import { openingFeatureVersion } from '@/features/Forecasting/features/ProbabilisticForecast/utils/inference.utils';
 import { startOwnedRoundRecorder } from './openingRoundOwnership.service';
 import { refreshCoinbaseRecoveryHistory } from '@/services/coinbase/coinbaseRecoveryHistory.service';
 
@@ -29,16 +36,22 @@ export const startOpeningRoundScheduler = ({
   checkPrices = checkForecastJournalPrices,
   monitor = observeScheduledRound,
   review = recordScheduledReviews,
+  learn = runTrainingWorker,
+  failure = recordTrainingFailure,
   startPressure = startRoundPressureCapture,
   drainFeeds = drainScheduledOpeningFeeds,
   now = Date.now,
   schedule = setTimeout,
   cancel = clearTimeout,
   report = console.error,
+  checkpoint = process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID
+    ? null
+    : createCheckpointObserver({ read: readScheduledContext, write: recordContextCheckpoint, now }),
 } = {}) => {
   const pending = new Map();
   const background = new Set();
   const stopPressure = startPressure();
+  const stopSettlement = startSettlementFeed();
   const runInBackground = (work) => {
     const job = Promise.resolve()
       .then(work)
@@ -50,6 +63,8 @@ export const startOpeningRoundScheduler = ({
   let completedRound = null;
   let predictedRound = null;
   let historyRound = null;
+  let reviewDue = 0;
+  let learning = false;
   const reportedRounds = new Map();
   let timer;
   const run = (phase, round, work) => {
@@ -65,6 +80,8 @@ export const startOpeningRoundScheduler = ({
             history: 'Recovery history refresh',
             monitor: 'Round monitoring',
             review: 'Round learning review',
+            learning: 'Probabilistic model training',
+            checkpoint: 'Contextual shadow checkpoint',
           }[phase] ?? 'Opening prediction recording';
         if (reportedRounds.get(task) === round.key) return;
         reportedRounds.set(task, round.key);
@@ -73,11 +90,24 @@ export const startOpeningRoundScheduler = ({
       .finally(() => pending.delete(key));
     pending.set(key, job);
   };
-  const tick = () => {
+  const tick = (shadowOnly = false) => {
     const at = now();
     const round = getOpeningRound(at);
     const remaining = round.expiresAt - at;
     const nearOpen = remaining <= nextRoundLeadMs || at - round.startsAt < 5000;
+    const scheduleNext = () => {
+      if (checkpoint) run('checkpoint', round, () => checkpoint(runInBackground));
+      const interval = nearOpen || (checkpoint && at - round.startsAt < 45000) ? 1000 : 10000;
+      const delay = Math.min(
+        interval - (at % interval),
+        remaining > openingPrefetchMs ? remaining - openingPrefetchMs : remaining,
+      );
+      const offset = at + delay - round.startsAt;
+      const extra = offset > 5000 && offset < 50000 && offset % 10000 !== 0;
+      timer = schedule(() => tick(extra), delay);
+      timer.unref?.();
+    };
+    if (shadowOnly && at - round.startsAt < 50000) return scheduleNext();
     // Slow history and storage from the previous round cannot consume the opening tick.
     if (remaining <= openingPrefetchMs && predictedRound !== round.expiresAt)
       run(remaining <= nextRoundLeadMs ? 'prediction' : 'prefetch', round, async () => {
@@ -105,24 +135,40 @@ export const startOpeningRoundScheduler = ({
       run('settlement', round, settle);
       run('prices', round, checkPrices);
       run('review', round, review);
+      if (!learning && at >= reviewDue && reviewWindow(at)) {
+        learning = true;
+        run('learning', round, async () => {
+          try {
+            await learn();
+            reviewDue = nextReview(at, at);
+          } catch (error) {
+            const recordedAt = now();
+            reviewDue = nextRetry(recordedAt);
+            await failure({
+              startedAt: at,
+              recordedAt,
+              retryAt: reviewDue,
+              status: trainingFailureStatus(error),
+            });
+            throw error;
+          } finally {
+            learning = false;
+          }
+        });
+      }
       // Keep the shared cache ready for a first visit while the recorder is running.
       if (historyRound !== round.key) {
         historyRound = round.key;
         run('history', round, () => refreshCoinbaseRecoveryHistory(12));
       }
     }
-    const interval = nearOpen ? 1000 : 10_000;
-    const delay = interval - (at % interval);
-    timer = schedule(
-      tick,
-      Math.min(delay, remaining > openingPrefetchMs ? remaining - openingPrefetchMs : remaining),
-    );
-    timer.unref?.();
+    scheduleNext();
   };
   tick();
   return async () => {
     cancel(timer);
     await stopPressure?.();
+    stopSettlement();
     await Promise.allSettled(pending.values());
     while (background.size) await Promise.allSettled(background);
     await drainFeeds();
@@ -141,7 +187,7 @@ export const startLocalOpeningRecorder = () => {
   // Next can load this hook more than once during local development.
   const key = Symbol.for('bitcointracker.openingRoundScheduler');
   // A long-running dev server can own the timer even while the standalone recorder is open.
-  const protocol = 'owned-round-recorder-market-regime-v1';
+  const protocol = 'owned-round-recorder-context-1.1-' + openingFeatureVersion;
   if (process[key]?.protocol === protocol) return;
   const previous = new Set(
     [globalThis[key], process[key]].filter((stop) => typeof stop === 'function'),

@@ -2,6 +2,9 @@ import 'server-only';
 import { getResearchWriteTransaction, runResearchConnectionOperation } from './research.connection';
 import { ResearchDataError } from './researchDataError';
 import { candidateLearningSchema } from './roundLearning/candidateLearning.schema';
+import { probabilisticSchema } from './probabilistic/probabilistic.schema';
+import { recoverySchema } from './roundMonitoring/recovery.schema';
+import { contextualSchema } from './contextual/contextual.schema';
 import {
   forecastJournalSchema,
   chartOutcomeStart,
@@ -85,29 +88,36 @@ const schemaStatements = [
   'CREATE INDEX IF NOT EXISTS round_monitoring_reconciled ON round_monitoring_assessments(round_key) WHERE reconciled=1',
   ...forecastJournalSchema,
   ...candidateLearningSchema,
+  ...probabilisticSchema,
+  ...recoverySchema,
+  ...contextualSchema,
 ];
 
 const requiredSchemaObjects = schemaStatements.map((statement) => {
-  const [, type, name] = statement.match(/CREATE (TABLE|INDEX|TRIGGER) IF NOT EXISTS ([a-z_]+)/);
+  const [, type, name] = statement.match(/CREATE (TABLE|INDEX|TRIGGER) IF NOT EXISTS ([a-z_0-9]+)/);
   return {
     name,
     type: type.toLowerCase(),
-    columns: [...statement.matchAll(/^\s*([a-z_]+)\s+(?:TEXT|INTEGER)\b/gm)].map(
+    columns: [...statement.matchAll(/^\s*([a-z_0-9]+)\s+(?:TEXT|INTEGER|BLOB)\b/gm)].map(
       (match) => match[1],
     ),
   };
 });
-async function hasInitializedSchema(client) {
+async function hasInitializedSchema(client, legacyOnly = false) {
   const schema = await client.execute(
     "SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
   );
   const existingObjects = new Map(schema.rows.map((row) => [row.name, row.type]));
-  const hasMissingObjects = requiredSchemaObjects.some(
-    (item) => existingObjects.get(item.name) !== item.type,
-  );
+  const required = legacyOnly
+    ? requiredSchemaObjects.slice(
+        0,
+        -probabilisticSchema.length - recoverySchema.length - contextualSchema.length,
+      )
+    : requiredSchemaObjects;
+  const hasMissingObjects = required.some((item) => existingObjects.get(item.name) !== item.type);
   if (hasMissingObjects) return false;
 
-  for (const table of requiredSchemaObjects.filter((item) => item.type === 'table')) {
+  for (const table of required.filter((item) => item.type === 'table')) {
     const result = await client.execute(`PRAGMA table_info(${table.name})`);
     const existingColumns = new Set(result.rows.map((row) => row.name));
     if (table.columns.some((column) => !existingColumns.has(column))) return false;
@@ -150,6 +160,7 @@ export const initializeResearchSchema = async (client) => {
   const transaction = await getResearchWriteTransaction(client);
   try {
     if (await hasInitializedSchema(transaction)) return;
+    const additiveOnly = await hasInitializedSchema(transaction, true);
     await upgradeRoundMonitoring(transaction);
     await upgradeForecastJournal(transaction);
     await transaction.batch(schemaStatements);
@@ -158,6 +169,11 @@ export const initializeResearchSchema = async (client) => {
         'Research storage has an incomplete schema. Existing data is retained; restore the missing schema objects before recording more evidence.',
         503,
       );
+    }
+    // Adding the shadow ledger alone must not refresh or remove historical evaluations.
+    if (additiveOnly) {
+      await transaction.commit();
+      return;
     }
     await transaction.execute(purgeIneligibleJournalRows);
     // Rebuild from original facts on migration or repair. Initializing an already-current

@@ -1,6 +1,6 @@
 // Test a direction already supplied by chart geometry or price structure.
 // Only closed bars from that chart enter the volume-weighted price estimate.
-const candleVwap = (bars) => {
+export const candleVwap = (bars) => {
   const recent = bars.slice(-5);
   if (
     recent.length < 5 ||

@@ -14,6 +14,9 @@ import {
   SUPPORT_OPENING_VERSION,
 } from '@/features/Forecasting/features/RoundForecast/utils/openingModel.config';
 import { getOpeningModelVersion } from '../roundLearning/candidateLearning.repository';
+import { writeProbabilisticOpening, readShadow } from '../probabilistic/opening.repository';
+import { readContextDisplay } from '../contextual/contextual.repository';
+import { recordAttempt } from '../probabilistic/receipts.repository';
 import {
   getResearchWriteTransaction,
   runResearchConnectionOperation,
@@ -107,7 +110,10 @@ export { readRecord as readOpeningRecord, getView as getOpeningView };
 const getView = (round, record, asOf) => {
   const technical = record.technical ? JSON.parse(record.technical) : null;
   const decision = record.decision ? JSON.parse(record.decision) : null;
-  if (decision?.schemaVersion === 'round-opening-decision-v2' && record.reference)
+  if (
+    ['round-opening-decision-v2', 'round-opening-decision-v3'].includes(decision?.schemaVersion) &&
+    record.reference
+  )
     decision.reference = {
       ...JSON.parse(record.reference),
       recordedAt: record.reference_recorded_at,
@@ -203,9 +209,24 @@ export const createRoundOpeningStore = ({
     )
       throw new ResearchDataError('Invalid pre-round check time.');
     await initialize();
-    return runWriteOperation(() =>
-      runResearchConnectionOperation(client, () => writeOpeningCheck(client, check)),
-    );
+    if (check.evidence && check.reason === NO_OPENING_PATTERN)
+      return observeOpeningRound({
+        round,
+        observedAt: check.observedAt,
+        comparisonEvidence: check.evidence,
+        patternSkip: check,
+      });
+    return runWriteOperation(async () => {
+      const tx = await getResearchWriteTransaction(client);
+      try {
+        const saved = await writeOpeningCheck(tx, check);
+        if (saved.rowsAffected) await recordAttempt(tx, check, now());
+        await tx.commit();
+        return saved;
+      } finally {
+        tx.close();
+      }
+    });
   };
 
   const readOpeningRound = async (round, asOf = now()) => {
@@ -219,20 +240,49 @@ export const createRoundOpeningStore = ({
       asOf,
       await hasTable('round_opening_references'),
     );
-    return record.technical || record.recorded_at != null ? getView(schedule, record, asOf) : null;
+    const shadow = (await hasTable('probabilistic_openings'))
+      ? await readShadow(client, round.startsAt, asOf)
+      : null;
+    const contextual = (await hasTable('contextual_snapshots'))
+      ? await readContextDisplay(client, round.startsAt, asOf).catch(() => null)
+      : null;
+    if (
+      !contextual &&
+      !record.technical &&
+      record.recorded_at == null &&
+      (!shadow?.direction || asOf >= round.startsAt)
+    )
+      return null;
+    const view = getView(schedule, record, asOf);
+    if (shadow) view.probabilistic = shadow;
+    if (contextual) Object.assign(view, contextual);
+    return view;
   };
 
   const observeOpeningRound = async ({
     round,
     technical = null,
     comparisonEvidence = null,
+    patternSkip = null,
     market = null,
     marketAvailableAt = null,
     observedAt,
   }) => {
     const schedule = validateRound(round);
     const isPreRound = technical?.schemaVersion === 'round-opening-technical-v2';
-    if (!isResearchTimestamp(observedAt) || (observedAt < schedule.startsAt && !isPreRound))
+    if (
+      patternSkip &&
+      (!isNextRoundCutoff(schedule, observedAt) ||
+        patternSkip.reason !== NO_OPENING_PATTERN ||
+        patternSkip.round.key !== schedule.key ||
+        patternSkip.observedAt !== observedAt ||
+        isPreRound)
+    )
+      throw new ResearchDataError('Invalid pattern skip.');
+    if (
+      !isResearchTimestamp(observedAt) ||
+      (observedAt < schedule.startsAt && !isPreRound && !patternSkip)
+    )
       throw new ResearchDataError('Invalid round observation time.');
     if (isPreRound) {
       if (
@@ -259,13 +309,16 @@ export const createRoundOpeningStore = ({
         let insertedPreRound = false;
         // A complete chart with no directional pattern is final for this
         // round, including after a restart or a concurrent observation.
-        const check = isPreRound && (await readOpeningCheck(transaction, key));
+        const check = (isPreRound || patternSkip) && (await readOpeningCheck(transaction, key));
         if (check?.reason === NO_OPENING_PATTERN) return { finalReason: NO_OPENING_PATTERN };
+        const evaluatedVersion =
+          isPreRound && issuedAt < schedule.startsAt
+            ? await getOpeningModelVersion(transaction, schedule, technical.decisionAt)
+            : null;
         if (
           isPreRound &&
           issuedAt < schedule.startsAt &&
-          (await getOpeningModelVersion(transaction, schedule, technical.decisionAt)) ===
-            SUPPORT_OPENING_VERSION
+          evaluatedVersion === SUPPORT_OPENING_VERSION
         ) {
           const sample = comparisonEvidence?.sample;
           if (sample?.issue?.decisionAt !== technical.decisionAt)
@@ -280,22 +333,20 @@ export const createRoundOpeningStore = ({
             SUPPORT_OPENING_VERSION,
           );
           if (reason === NO_OPENING_PATTERN) {
-            const written = await writeOpeningCheck(transaction, {
+            patternSkip = {
               round: schedule,
               firstCheckedAt: technical.readiness?.firstCheckedAt ?? technical.decisionAt,
               observedAt: technical.decisionAt,
               reason,
               retry: Boolean(technical.readiness?.lastReason),
-            });
-            if (!written.rowsAffected)
-              return getView(schedule, await readRecord(transaction, key, issuedAt), issuedAt);
-            await transaction.commit();
-            return { finalReason: reason };
+            };
+            technical = null;
+          } else {
+            if (!candidate) return { waitingReason: reason };
+            technical = { ...technical, ...candidate };
           }
-          if (!candidate) return { waitingReason: reason };
-          technical = { ...technical, ...candidate };
         }
-        if (isPreRound && technical.readiness) {
+        if (isPreRound && technical?.readiness) {
           if (check?.first_checked_at && check.first_checked_at <= technical.decisionAt) {
             const firstCheckedAt = Math.min(
               technical.readiness.firstCheckedAt,
@@ -315,8 +366,30 @@ export const createRoundOpeningStore = ({
           }
         }
         // The immutable call and its price evidence become visible in the same transaction.
+        const probabilistic =
+          (isPreRound || patternSkip) &&
+          (await writeProbabilisticOpening(transaction, {
+            round: schedule,
+            decisionAt: technical?.decisionAt ?? observedAt,
+            issuedAt,
+            evidence: comparisonEvidence,
+            evaluatedVersion,
+            technical,
+            reason: patternSkip?.reason,
+          }));
+        if (patternSkip && !probabilistic?.production) {
+          const saved = await writeOpeningCheck(transaction, patternSkip);
+          if (!saved.rowsAffected)
+            return getView(schedule, await readRecord(transaction, key, issuedAt), issuedAt);
+          if (probabilistic && now() >= schedule.startsAt)
+            throw new Error('Shadow forecast missed the opening deadline.');
+          await transaction.commit();
+          return { finalReason: NO_OPENING_PATTERN };
+        }
+        if (probabilistic?.production) technical = probabilistic.production.technical;
         const preRoundDecision =
-          isPreRound && createNextRoundDecision(schedule, technical, issuedAt);
+          probabilistic?.production?.decision ??
+          (isPreRound && createNextRoundDecision(schedule, technical, issuedAt));
         if (preRoundDecision) {
           const proposedTechnical = encode(technical);
           const digest = hash(proposedTechnical);
@@ -358,6 +431,11 @@ export const createRoundOpeningStore = ({
         const record = await readRecord(transaction, key, Number.MAX_SAFE_INTEGER);
         const decisionAt = Math.max(issuedAt, now());
         const view = getView(schedule, record, decisionAt);
+        if (probabilistic) view.probabilistic = probabilistic.payload;
+        else if (!isPreRound) {
+          const shadow = await readShadow(transaction, schedule.startsAt, decisionAt);
+          if (shadow) view.probabilistic = shadow;
+        }
         if (
           view.technical &&
           market &&
@@ -365,7 +443,11 @@ export const createRoundOpeningStore = ({
           view.technicalIssuedAt <= decisionAt &&
           decisionAt < schedule.expiresAt
         ) {
-          if (view.decision?.schemaVersion === 'round-opening-decision-v2') {
+          if (
+            ['round-opening-decision-v2', 'round-opening-decision-v3'].includes(
+              view.decision?.schemaVersion,
+            )
+          ) {
             const reference = createOpeningReference(
               schedule,
               market,
@@ -384,7 +466,8 @@ export const createRoundOpeningStore = ({
           );
         }
         await transaction.commit();
-        if (insertedPreRound) comparisonOpeningHash = record.content_hash;
+        if (insertedPreRound && !probabilistic?.production)
+          comparisonOpeningHash = record.content_hash;
         return view;
       } finally {
         transaction.close();

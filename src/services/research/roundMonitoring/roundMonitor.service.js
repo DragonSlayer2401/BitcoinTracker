@@ -1,5 +1,6 @@
 import { getOpeningRound } from '@/features/Forecasting/features/RoundForecast/utils/roundSchedule.utils';
-import { readRoundPressure } from '@/services/coinbase/roundPressure.service';
+import { readRoundPressure, readRoundContextTape } from '@/services/coinbase/roundPressure.service';
+import { readContextInputs } from '@/features/Forecasting/features/ContextualForecast/utils/contextInputs.utils';
 import { analyzeMarketRegime } from '@/features/Forecasting/features/MarketRegime/utils/marketRegime.utils';
 import {
   assessRoundThesis,
@@ -140,9 +141,10 @@ export const createRoundMonitor = ({
     schedule,
     outcome = null,
   }) => {
-    if (!opening?.technical || observedAt < opening.technicalIssuedAt) return null;
+    if (opening?.technical && observedAt < opening.technicalIssuedAt) return null;
+    const round = opening?.round ?? getOpeningRound(observedAt);
     const issue = sample?.issue;
-    if (!outcome && observedAt >= opening.round.expiresAt) return null;
+    if (!outcome && observedAt >= round.expiresAt) return null;
     const marketKnown = Boolean(
       market &&
       Number.isSafeInteger(market.receivedAt) &&
@@ -155,7 +157,7 @@ export const createRoundMonitor = ({
       issue?.decisionAt === observedAt
         ? assessLivePricePaths(sample, structure, contract, marketAvailableAt, !marketKnown)
         : null;
-    const id = opening.round.key + '/assessment/' + observedAt;
+    const id = round.key + '/assessment/' + observedAt;
     const marketPressure = outcome
       ? readRoundPressure(observedAt, opening.round.startsAt, opening.round.expiresAt)
       : readRoundPressure(observedAt);
@@ -185,7 +187,60 @@ export const createRoundMonitor = ({
       outcome,
     };
     // Evaluate all trajectories outside the write transaction.
-    const observedThesis = assessRoundThesis({ ...context, previous: null });
+    const observedThesis = opening?.technical
+      ? assessRoundThesis({ ...context, previous: null })
+      : null;
+    let recoveryEstimate = null;
+    let contextual = null;
+    if (!outcome && repository.recordRecoveryObservation) {
+      let liveContext = null;
+      const frozen = opening?.contextual;
+      if (frozen && frozen.issuedAt <= observedAt && marketData) {
+        try {
+          liveContext = readContextInputs(
+            {
+              round,
+              decisionAt: observedAt,
+              observedPrices,
+              sample: { issue, structure },
+              marketData,
+              marketRegime,
+              marketPressure,
+              tape: readRoundContextTape?.(observedAt),
+              evidence: {
+                support: frozen.technical.support.currentLevel,
+                resistance: frozen.technical.resistance.currentLevel,
+                supportAvailableAt: frozen.issuedAt,
+                resistanceAvailableAt: frozen.issuedAt,
+              },
+            },
+            { monitor: true },
+          );
+        } catch {
+          // A malformed optional snapshot cannot interrupt legacy monitoring.
+        }
+      }
+      try {
+        const receipt = await repository.recordRecoveryObservation({
+          ...context,
+          round,
+          thesis: observedThesis,
+          marketPressure,
+          liveContext,
+          includeContext: Boolean(frozen),
+        });
+        recoveryEstimate = receipt?.estimate ?? receipt;
+        contextual = receipt?.contextual ?? null;
+      } catch {
+        // Research failures must never suppress the existing assessment.
+        recoveryEstimate = {
+          status: 'Insufficient evidence',
+          reason: 'recovery_recording_failed',
+          observedAt,
+        };
+      }
+    }
+    if (!observedThesis) return null;
     if (!outcome && spotHistory) {
       const risk = observedThesis.settlementRisk;
       historyReader.adapt(
@@ -210,6 +265,8 @@ export const createRoundMonitor = ({
           observedAt,
           issuedAt,
           thesis,
+          ...(recoveryEstimate && { recoveryEstimate }),
+          ...(contextual && { contextual }),
           ...(marketPressure && { marketPressure }),
           outcome,
         };
@@ -219,6 +276,7 @@ export const createRoundMonitor = ({
 
   const observe = async ({
     sample,
+    marketData = null,
     market,
     structure,
     observedPrices,
@@ -233,11 +291,14 @@ export const createRoundMonitor = ({
     const round = getOpeningRound(observedAt);
     if (!round) return null;
     const original = opening ?? (await repository.readOpeningRound(round, observedAt));
-    if (!original?.technical || original.round.key !== round.key) return null;
+    if (original?.round && original.round.key !== round.key) return null;
+    if (!original?.technical && !(await repository.hasRecoveryOpening?.(round, observedAt)))
+      return null;
     return record({
       opening: original,
       observedAt,
       sample,
+      marketData,
       market,
       structure,
       observedPrices,
@@ -260,7 +321,9 @@ export const createRoundMonitor = ({
     const round = getOpeningRound(observedAt);
     if (!round) return null;
     const original = opening ?? (await repository.readOpeningRound(round, observedAt));
-    if (!original?.technical || original.round.key !== round.key) return null;
+    if (original?.round && original.round.key !== round.key) return null;
+    if (!original?.technical && !(await repository.hasRecoveryOpening?.(round, observedAt)))
+      return null;
     const marketData = getOpeningFeedsAtCutoff(evidence.marketData, observedAt);
     const archive = historyReader.read(observedAt);
     const spotHistory = candleIndex(marketData, observedAt, archive, !archive);

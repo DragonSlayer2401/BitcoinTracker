@@ -18,7 +18,7 @@ import { chartCollectorEventVersion } from '@/features/ForecastResearch/features
 // timer can also share an in-flight check without repeatedly opening a transaction.
 export const createForecastJournalPriceChecker = ({
   nextRound = nextForecastJournalPriceCheck,
-  loadPrices = fetchKalshiRoundPriceHistory,
+  loadPrices = (round) => fetchKalshiRoundPriceHistory({ ...round, includeMinutes: true }),
   savePrices = recordForecastJournalPrices,
   now = Date.now,
 } = {}) => {

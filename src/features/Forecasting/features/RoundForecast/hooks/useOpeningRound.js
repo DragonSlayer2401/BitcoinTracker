@@ -17,9 +17,26 @@ const progress = {
 
 // A delayed read can report an earlier state than a successful observation.
 const mostComplete = (first, second) => {
-  if (first?.decision && second?.decision && !first.decision.reference && second.decision.reference)
-    return second;
-  return (progress[first?.status] ?? 0) >= (progress[second?.status] ?? 0) ? first : second;
+  if (!first || !second) return first ?? second;
+  const addsReference = first.decision && !first.decision.reference && second.decision?.reference;
+  const primary =
+    addsReference || progress[second.status] > progress[first.status] ? second : first;
+  // An immutable V3 prediction can arrive before the separate V2 skip or
+  // reference record. Preserve it regardless of which request finishes first.
+  const forecast = first.probabilistic?.direction
+    ? first.probabilistic
+    : (second.probabilistic ?? first.probabilistic);
+  // The opening stays frozen while the recorder appends later experiments.
+  const contextual = first.contextual ?? second.contextual;
+  const contextualCheckpoints =
+    (second.contextualCheckpoints?.length ?? 0) > (first.contextualCheckpoints?.length ?? 0)
+      ? second.contextualCheckpoints
+      : first.contextualCheckpoints;
+  return forecast === primary.probabilistic &&
+    contextual === primary.contextual &&
+    contextualCheckpoints === primary.contextualCheckpoints
+    ? primary
+    : { ...primary, probabilistic: forecast, contextual, contextualCheckpoints };
 };
 
 const checkOpening = (request) => async (startsAt, signal) => {
@@ -57,7 +74,12 @@ const useOpeningRound = (now, selectedStart) => {
   const current = active?.startsAt === startsAt ? observed : null;
   const issuedPreview = useRef(null);
   useEffect(() => {
-    if (preview?.record?.decision) issuedPreview.current = preview.record;
+    if (
+      preview?.record?.decision ||
+      preview?.record?.probabilistic?.direction ||
+      preview?.record?.contextual
+    )
+      issuedPreview.current = preview.record;
   }, [preview?.record]);
   const carried =
     issuedPreview.current?.round?.startsAt === startsAt ? issuedPreview.current : null;

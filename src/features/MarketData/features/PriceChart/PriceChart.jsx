@@ -716,6 +716,9 @@ const ChartViewport = ({
             {visibleEngineRows.some((row) => row.kind === 'supertrend-level') && (
               <span>Supertrend (300, 2) · 1m</span>
             )}
+            {visibleEngineRows.some((row) => row.family === 'contextual') && (
+              <span>Selected round · experimental opening context</span>
+            )}
             {visibleEngineRows.length > 0 && <span>Hover or tap a marking for details.</span>}
           </figcaption>
           <span id={`${chartId}-instructions`} className="visually-hidden">

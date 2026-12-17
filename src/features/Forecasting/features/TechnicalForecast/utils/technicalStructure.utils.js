@@ -22,7 +22,7 @@ const sameBars = (before, after) =>
 
 // Reassess on a new closed bucket, revision, gap, publication grace boundary or expiry.
 // Price ticks between structural observations can still update the independent forecast.
-const sameStructureInput = (before, after, expiresAt) => {
+export const sameStructureInput = (before, after, expiresAt) => {
   if (!before || after.decisionAt >= expiresAt) return false;
   return Object.entries(after.bars).every(([interval, bars]) => {
     if (!sameBars(before.bars[interval], bars)) return false;

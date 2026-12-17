@@ -7,7 +7,11 @@ const MAXIMUM_RECENT_HEARTBEATS = 16;
 const isAtOrBefore = (time, fraction, otherTime, otherFraction = 0) =>
   time < otherTime || (time === otherTime && fraction <= otherFraction);
 
-export function createCoinbaseTrades({ extendedWindows = false, captureExecutions = false } = {}) {
+export function createCoinbaseTrades({
+  extendedWindows = false,
+  captureExecutions = false,
+  onTape,
+} = {}) {
   const retentionMs = extendedWindows ? 310_000 : 240_000;
   const windowSeconds = extendedWindows ? [5, 15, 30, 60, 120, 180, 300] : [15, 60, 180];
   let trades = [];
@@ -221,6 +225,7 @@ export function createCoinbaseTrades({ extendedWindows = false, captureExecution
     const eligibleTrades = trades.filter(
       (trade) => trade.receivedAt <= now && isAtOrBefore(trade.time, trade.subMillisecond, now),
     );
+    if (quality.available) onTape?.(eligibleTrades, quality, now, now - retentionMs);
     // Non-overlapping completed intervals expose contemporaneous impact observations. They do
     // not establish that an execution caused a price move or that the relationship will persist.
     const impactSamples = [];

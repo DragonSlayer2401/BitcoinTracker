@@ -56,6 +56,8 @@ export const createOpeningRoundWebService = ({
   const input = () => ({
     observedAt: now(),
     evidence: {
+      markets,
+      marketAvailableAt,
       marketData: { ...marketData, structureHistory: { ...marketData.structureHistory } },
       model,
       modelAvailableAt,
@@ -215,12 +217,30 @@ export const createOpeningRoundWebService = ({
   };
   const drain = () =>
     Promise.allSettled(Array.from(requests.values(), (request) => request.pending));
-  return { prepare, capture, drive, monitoringInputs, drain };
+  const contextInput = (schedule) => {
+    // Reuse received data immediately. Polls run separately so a slow source
+    // cannot move a checkpoint back in time or hold up the incumbent.
+    const at = now();
+    const afterOpen = at - getOpeningRound(at).startsAt < 45000;
+    schedule(() =>
+      Promise.all([
+        refreshMarkets(),
+        afterOpen && readTrade(refresh, (trade) => Object.assign(marketData, trade)),
+        afterOpen &&
+          readCandles(refresh, 15000, at % 900000 < 5000, (batch) =>
+            Object.assign(marketData, batch),
+          ),
+      ]),
+    );
+    return input();
+  };
+  return { prepare, capture, drive, monitoringInputs, drain, contextInput };
 };
 
 const server = createOpeningRoundWebService();
 export const prepareScheduledOpening = server.prepare;
 export const captureScheduledOpening = server.capture;
+export const readScheduledContext = server.contextInput;
 export const drainScheduledOpeningFeeds = server.drain;
 export const advanceWebOpeningRound = (schedule) => server.drive(schedule);
 export const readWebMonitoringInputs = (schedule) => server.monitoringInputs(schedule);

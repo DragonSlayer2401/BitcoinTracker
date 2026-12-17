@@ -1,7 +1,9 @@
 import 'server-only';
 import WebSocket from 'ws';
+import { readContextTape } from '@/features/Forecasting/features/ContextualForecast/utils/contextTape.utils';
 import { createCoinbaseStream } from './stream/coinbaseStream.service';
 import { createDerivativesStream } from '../derivatives/derivativesStream.service';
+import { measureCoinbaseTwap } from '@/features/Forecasting/features/LiveEstimates/utils/kalshi/coinbaseTwap.utils';
 import {
   pressureDefinition,
   pressureIntervalMs as bucketMs,
@@ -24,6 +26,53 @@ const validBucket = (row) =>
 const moveBps = (row) => Math.log(row.endPrice / row.startPrice) * 10_000;
 
 export const createRoundPressureCapture = () => {
+  let tape = null;
+  const seconds = new Map();
+  // Sample the last actual execution at each quarter-hour benchmark second.
+  // Only settle a slot after the exchange heartbeat has confirmed continuity.
+  const onTape = (
+    trades,
+    { completeSince, confirmedThrough, heartbeatAt },
+    availableAt,
+    retainedSince = completeSince,
+  ) => {
+    if (!Number.isSafeInteger(completeSince) || !Number.isSafeInteger(confirmedThrough)) return;
+    tape = {
+      trades,
+      completeSince: Math.max(completeSince, retainedSince),
+      confirmedThrough,
+      availableAt,
+    };
+    const through = Math.floor(Math.min(availableAt, confirmedThrough) / 1000) * 1000;
+    for (const at of seconds.keys()) if (at < availableAt - 1_200_000) seconds.delete(at);
+    for (let at = through; at > Math.max(completeSince, through - 120_000); at -= 1000) {
+      if (at % 900_000 > 0 && at % 900_000 <= 840_000) continue;
+      if (seconds.has(at)) break;
+      const index = trades.findLastIndex(
+        (row) => row.time < at || (row.time === at && !row.subMillisecond),
+      );
+      const trade = trades[index];
+      if (!trade || trade.time < at - 5000 || trade.time < completeSince) continue;
+      const twap =
+        at % 900000 === 0
+          ? measureCoinbaseTwap(trades, index, at, completeSince, availableAt)
+          : null;
+      seconds.set(at, {
+        eventAt: at,
+        tradeAt: trade.time,
+        receivedAt: trade.receivedAt,
+        confirmedThrough,
+        heartbeatAt,
+        price: trade.price,
+        ...(twap && { twap }),
+        availableAt,
+      });
+    }
+  };
+  const readSamples = (start, end, cutoff) =>
+    [...seconds.values()]
+      .filter((row) => row.eventAt > start && row.eventAt <= end && row.availableAt <= cutoff)
+      .sort((a, b) => a.eventAt - b.eventAt);
   const windows = new Map();
   let latest = null;
   let derivatives = null;
@@ -129,17 +178,25 @@ export const createRoundPressureCapture = () => {
       ),
     };
   };
-  return { accept, acceptDerivatives, read };
+  return {
+    accept,
+    acceptDerivatives,
+    read,
+    onTape,
+    readSamples,
+    contextTape: (cutoff) => readContextTape(tape, cutoff),
+  };
 };
 
 // Next's recorder and heartbeat can load distinct copies of this server
 // module. Share the owner within one process, including during a hot reload.
-const pressureOwner = Symbol.for('bitcointracker.roundPressure.v2');
+const pressureOwner = Symbol.for('bitcointracker.roundPressure.v3');
 export const startRoundPressureCapture = () => {
   if (!process[pressureOwner]) {
     const capture = createRoundPressureCapture();
     const feed = createCoinbaseStream({
       captureExecutions: true,
+      onTape: capture.onTape,
       onUpdate: capture.accept,
       WebSocketImpl: 'WebSocket' in globalThis ? globalThis.WebSocket : WebSocket,
     });
@@ -166,3 +223,7 @@ export const startRoundPressureCapture = () => {
 };
 
 export const readRoundPressure = (...args) => process[pressureOwner]?.capture.read(...args) ?? null;
+export const readRoundContextTape = (cutoff) =>
+  process[pressureOwner]?.capture.contextTape?.(cutoff) ?? null;
+export const readCoinbaseReferenceSamples = (...args) =>
+  process[pressureOwner]?.capture.readSamples?.(...args) ?? [];

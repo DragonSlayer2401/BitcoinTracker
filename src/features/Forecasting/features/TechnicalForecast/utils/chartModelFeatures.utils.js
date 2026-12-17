@@ -87,6 +87,7 @@ const patterns = {
     'evening-star',
   ],
 };
+export const chartPatternTypes = Object.freeze(Object.values(patterns).flat());
 const sourceConstructions = { 'coinbase-btc-usd': 'native-minutes' };
 export const chartModelCellLimit =
   chartForecastHorizons.length *

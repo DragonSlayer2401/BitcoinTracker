@@ -15,7 +15,7 @@ const readTradePrice = (value) => {
 // https://docs.kalshi.com/api-reference/market/get-market-candlesticks
 // https://docs.kalshi.com/api-reference/historical/get-historical-market-candlesticks
 export const fetchKalshiRoundPriceHistory = async (
-  { ticker, startsAt, expiresAt, asOf },
+  { ticker, startsAt, expiresAt, asOf, includeMinutes = false },
   request = fetchKalshiResource,
 ) => {
   assertKalshiTicker(ticker);
@@ -38,6 +38,7 @@ export const fetchKalshiRoundPriceHistory = async (
     highYesBps: null,
     lowYesBps: null,
     complete: false,
+    ...(includeMinutes && { tradeMinutes: [] }),
   };
   const end = Math.floor(Math.min(asOf, expiresAt) / minute) * minute;
   if (end === startsAt) return history;
@@ -83,6 +84,12 @@ export const fetchKalshiRoundPriceHistory = async (
       throw new KalshiDataError('Kalshi reported trade prices with zero candle volume.');
     }
     minutes.add(at);
+    if (includeMinutes)
+      history.tradeMinutes.push({
+        startAt: at - minute,
+        highMicros: volume > 0n ? Math.round(readTradePrice(high) * 100) : null,
+        lowMicros: volume > 0n ? Math.round(readTradePrice(low) * 100) : null,
+      });
     history.throughAt = Math.max(history.throughAt, at);
   }
   history.complete = minutes.size === 15;

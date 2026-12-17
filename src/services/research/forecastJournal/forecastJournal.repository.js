@@ -20,7 +20,6 @@ import { ResearchDataError } from '../researchDataError';
 import { chartOutcomeStart, monitoringOutcomePredicate } from './forecastJournal.schema';
 import { saveRoundReview, readRoundReviews, recordMissingSchedule } from './roundReview.repository';
 import { readLearningSummary } from '../roundLearning/roundLearningSummary.repository';
-import { advanceCandidateLearning } from '../roundLearning/candidateLearning.repository';
 import {
   findJournalPriceCheck,
   getJournalPriceObservation,
@@ -326,18 +325,78 @@ export const createForecastJournalStore = ({ client, initialize, hasTable, now }
   const recordForecastJournalPrices = async (input) => {
     const observation = getJournalPriceObservation(input, now());
     return withCurrentJournal(
-      (tx) => saveJournalPrices(tx, observation),
+      async (tx, at) => {
+        const saved = await saveJournalPrices(tx, observation);
+        if (
+          Array.isArray(input.tradeMinutes) &&
+          (saved.recorded ||
+            (
+              await tx.execute({
+                sql: `SELECT 1 FROM contextual_snapshots c JOIN round_learning_reviews r USING(starts_at)
+            WHERE c.starts_at=? AND c.provenance='prospective' AND r.outcome_status='verified'
+            AND json_extract(r.payload,'$.officialReceipt.marketTicker')=? LIMIT 1`,
+                args: [observation.startsAt, observation.ticker],
+              })
+            ).rows.length)
+        ) {
+          const statements = input.tradeMinutes
+            .filter(
+              ({ startAt, highMicros, lowMicros }) =>
+                Number.isSafeInteger(startAt) &&
+                startAt % 60000 === 0 &&
+                startAt >= observation.startsAt &&
+                startAt + 60000 <= observation.throughAt &&
+                ((highMicros === null && lowMicros === null) ||
+                  ([highMicros, lowMicros].every(Number.isSafeInteger) &&
+                    lowMicros >= 0 &&
+                    highMicros <= 1000000 &&
+                    lowMicros <= highMicros)),
+            )
+            .map(({ startAt, highMicros, lowMicros }) => ({
+              sql: 'INSERT INTO contextual_trade_minutes(starts_at,ticker,start_at,recorded_at,high_micros,low_micros) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING',
+              args: [observation.startsAt, observation.ticker, startAt, at, highMicros, lowMicros],
+            }));
+          if (statements.length) await tx.batch(statements);
+        }
+        return saved;
+      },
       { recorded: false },
       true,
     );
   };
   const nextForecastJournalPriceCheck = async () => {
-    if (!(await withCurrentJournal(findJournalPriceCheck, null))) return null;
+    const findDue = async (tx, at) => {
+      const journal = await findJournalPriceCheck(tx, at);
+      if (journal) return journal;
+      // The V2 journal omits no-pattern skips and can finish once both
+      // extremes print. Later signals still need the remaining minutes.
+      const { rows } = await tx.execute({
+        sql: `SELECT r.starts_at AS startsAt,r.expires_at AS expiresAt,
+        json_extract(r.payload,'$.officialReceipt.marketTicker') AS ticker
+        FROM round_learning_reviews r LEFT JOIN contextual_price_checks p USING(starts_at)
+        WHERE r.outcome_status='verified' AND r.expires_at BETWEEN ? AND ?
+        AND (p.attempted_at IS NULL OR p.attempted_at<=?)
+        AND EXISTS(SELECT 1 FROM contextual_snapshots c WHERE c.starts_at=r.starts_at AND c.provenance='prospective')
+        AND (SELECT COUNT(*) FROM contextual_trade_minutes m WHERE m.starts_at=r.starts_at AND m.ticker=json_extract(r.payload,'$.officialReceipt.marketTicker'))<15
+        ORDER BY p.attempted_at,r.starts_at DESC LIMIT 1`,
+        args: [at - 86400000, at, at - 300000],
+      });
+      return rows[0]?.ticker ? { ...rows[0], contextOnly: true } : null;
+    };
+    if (!(await withCurrentJournal(findDue, null))) return null;
     // Recheck inside the write transaction: independent schedulers cannot claim
     // the same attempt, and a failed network fetch leaves room for the next round.
     return withCurrentJournal(
       async (tx, asOf) => {
-        const candidate = await findJournalPriceCheck(tx, asOf);
+        const candidate = await findDue(tx, asOf);
+        if (candidate?.contextOnly) {
+          await tx.execute({
+            sql: 'INSERT INTO contextual_price_checks(starts_at,attempted_at) VALUES(?,?) ON CONFLICT(starts_at) DO UPDATE SET attempted_at=excluded.attempted_at',
+            args: [candidate.startsAt, asOf],
+          });
+          const { contextOnly, ...round } = candidate;
+          return round;
+        }
         if (candidate)
           await tx.execute({
             sql: 'UPDATE forecast_journal SET price_attempt_at=? WHERE starts_at=?',
@@ -354,7 +413,8 @@ export const createForecastJournalStore = ({ client, initialize, hasTable, now }
     await withCurrentJournal(recordMissingSchedule, null, true);
     return withCurrentJournal(
       async (tx, asOf) => {
-        await advanceCandidateLearning(tx, asOf, now);
+        // Preserve the archived V2 trial ledger. New promotions are owned by
+        // the prospective V3 worker, outside the journal refresh transaction.
         const { rows } = await tx.execute({
           sql: `SELECT r.starts_at AS startsAt,r.expires_at AS expiresAt FROM round_learning_reviews r
           LEFT JOIN forecast_journal j ON j.starts_at=r.starts_at

@@ -19,13 +19,14 @@ const chartLookback = 60 * 60_000;
 
 /** Each dashboard or collector session owns its price history and immutable observations.
  * Model selection and the chart cutoff depend only on received prices and model availability.
- * @param {Pick<NonNullable<Parameters<typeof createChartForecastTracker>[0]>, 'lookbackMs'|'extendPriceInput'|'observeStructure'|'captureAnnotations'|'captureTrendPrices'>} [options]
+ * @param {Pick<NonNullable<Parameters<typeof createChartForecastTracker>[0]>, 'lookbackMs'|'indicatorHistoryMinutes'|'extendPriceInput'|'observeStructure'|'captureAnnotations'|'captureTrendPrices'>} [options]
  */
 export const createLiveChartSession = (options = {}) => {
   if (!matchesMarketIdentity(options, 'coinbase-btc-usd'))
     throw new TypeError('Coinbase BTC/USD is required for live chart sessions.');
   const {
     lookbackMs = chartLookback,
+    indicatorHistoryMinutes,
     extendPriceInput,
     captureAnnotations = false,
     captureTrendPrices = false,
@@ -33,6 +34,7 @@ export const createLiveChartSession = (options = {}) => {
   } = options;
   const chart = createChartForecastTracker({
     lookbackMs,
+    indicatorHistoryMinutes,
     extendPriceInput,
     captureAnnotations,
     captureTrendPrices,

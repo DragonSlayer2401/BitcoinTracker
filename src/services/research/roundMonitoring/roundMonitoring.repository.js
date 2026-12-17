@@ -1,4 +1,5 @@
 import 'server-only';
+import { createRecoveryWriter } from './recovery.repository';
 import { monitoringOutcomePredicate } from '../forecastJournal/forecastJournal.schema';
 import {
   getResearchWriteTransaction,
@@ -94,6 +95,8 @@ const stateOf = (item) =>
     item.thesis?.strongFailure,
     getRoundCallStatus(item.thesis),
     item.thesis?.guidance,
+    item.recoveryEstimate?.status,
+    item.recoveryEstimate?.settlement?.observedCount,
     item.thesis?.settlementRisk?.version,
     item.thesis?.recovery?.requirement?.possibleWins === 0,
     item.thesis?.settlementRisk?.status,
@@ -251,7 +254,7 @@ export const createRoundMonitoringStore = ({
       sql: `SELECT ${opened} AS opened FROM round_openings o JOIN round_opening_decisions d ON d.round_key=o.round_key
         ${hasReferences ? 'LEFT JOIN round_opening_references r ON r.round_key=d.round_key AND r.recorded_at<=?' : ''}
         WHERE ${opened}<? AND d.issued_at<=? AND json_type(o.technical)='object' AND json_type(d.decision)='object'
-        ${hasReferences ? "AND (r.round_key IS NOT NULL OR json_extract(d.decision,'$.schemaVersion') IS NOT 'round-opening-decision-v2')" : ''}
+        ${hasReferences ? "AND (r.round_key IS NOT NULL OR COALESCE(json_extract(d.decision,'$.schemaVersion'),'') NOT IN ('round-opening-decision-v2','round-opening-decision-v3'))" : ''}
         ${hasMonitoring ? `AND NOT EXISTS (SELECT 1 FROM round_monitoring_assessments a WHERE a.round_key=o.round_key AND ${monitoringOutcomePredicate} AND a.issued_at<=?)` : ''}
         ORDER BY (${opened}<?) DESC,opened DESC LIMIT 1`,
       args: [
@@ -265,6 +268,26 @@ export const createRoundMonitoringStore = ({
     return result.rows.length ? getOpeningRound(result.rows[0].opened) : null;
   };
   return {
+    recordRecoveryObservation: createRecoveryWriter({ client, initialize, runWriteOperation, now }),
+    hasRecoveryOpening: (round, asOf) =>
+      runResearchConnectionOperation(
+        client,
+        async () =>
+          ((await hasTable('probabilistic_openings')) &&
+            (
+              await client.execute({
+                sql: 'SELECT 1 FROM probabilistic_openings WHERE starts_at=? AND issued_at<=?',
+                args: [round.startsAt, asOf],
+              })
+            ).rows.length > 0) ||
+          ((await hasTable('contextual_snapshots')) &&
+            (
+              await client.execute({
+                sql: "SELECT 1 FROM contextual_snapshots WHERE starts_at=? AND issued_at<=? AND provenance='prospective' LIMIT 1",
+                args: [round.startsAt, asOf],
+              })
+            ).rows.length > 0),
+      ),
     readRoundAssessment: (...args) =>
       runResearchConnectionOperation(client, () => readRoundAssessment(...args)),
     readRoundAssessmentHistory: (...args) =>

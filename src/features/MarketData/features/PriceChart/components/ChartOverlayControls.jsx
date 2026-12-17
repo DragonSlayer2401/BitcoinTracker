@@ -4,6 +4,7 @@ import SearchableSelect from '@/components/SearchableSelect';
 import { formatDateTime } from '@/utils/format.utils';
 import {
   chartOverlayGroups,
+  contextualOverlayLabels,
   defaultOverlayPreferences,
   formatChartOverlayInterval,
   isChartOverlayEnabled,
@@ -93,13 +94,26 @@ export default function ChartOverlayControls({
   const groups = reviewing
     ? chartOverlayGroups.filter(([key]) => !['regime', 'supertrend'].includes(key))
     : chartOverlayGroups;
-  const enabled = groups.some(([key]) => preferences[key]);
+  const contextual = !reviewing && marketRows.some((row) => row.family === 'contextual');
+  const enabled =
+    groups.some(([key]) => preferences[key]) ||
+    (contextual && Object.keys(contextualOverlayLabels).some((key) => preferences[key]));
   const emptyText = enabled
     ? marketRows.length || roundRows.length
       ? 'No markings match this timeframe and the enabled overlays.'
       : emptyMessage || 'Waiting for recorded chart evidence for this price source.'
     : 'Enable an overlay to show chart markings.';
 
+  const checkbox = ([key, label]) => (
+    <label key={key}>
+      <input
+        type="checkbox"
+        checked={Boolean(preferences[key])}
+        onChange={(event) => update(key, event.target.checked)}
+      />
+      {label}
+    </label>
+  );
   return (
     <section className="chart-overlays" aria-label="Chart markings">
       <div className="chart-overlays-bar">
@@ -180,17 +194,24 @@ export default function ChartOverlayControls({
                 </div>
                 <fieldset>
                   <legend className="visually-hidden">Visible overlays</legend>
-                  {groups.map(([key, label]) => (
-                    <label key={key}>
-                      <input
-                        type="checkbox"
-                        checked={preferences[key]}
-                        onChange={(event) => update(key, event.target.checked)}
-                      />
-                      {label}
-                    </label>
-                  ))}
+                  {groups.map(checkbox)}
                 </fieldset>
+                {!reviewing && (
+                  <>
+                    <h4 className="h6 mt-3">Opening context · experimental</h4>
+                    <p className="small mb-2">
+                      {contextual
+                        ? 'Only signals recorded for the selected round appear. Dashed scenarios show possible objectives.'
+                        : 'No contextual chart evidence available for the selected round.'}
+                    </p>
+                    {contextual && (
+                      <fieldset>
+                        <legend className="visually-hidden">Opening context</legend>
+                        {Object.entries(contextualOverlayLabels).map(checkbox)}
+                      </fieldset>
+                    )}
+                  </>
+                )}
               </>
             ) : (
               <>
