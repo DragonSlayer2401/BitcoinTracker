@@ -13,7 +13,9 @@ import { checkpointRows } from './contextRows.utils';
 import { readContextCall, scoreContextCalls } from './contextScores.utils';
 import { compareEvents } from './contextEvents.utils';
 
-const models = ['A', 'B', ...CONTEXT_MODELS];
+// Count expanded forecasts across the full study while keeping the original
+// predeclared sequential comparisons and their error budget unchanged.
+const models = ['A', 'B', ...CONTEXT_MODELS, 'expanded'];
 const comparisons = [
   'B/A',
   ...['C', 'D', 'E', 'F', 'G', 'H'].flatMap((name) => [name + '/A', name + '/B', name + '/base']),

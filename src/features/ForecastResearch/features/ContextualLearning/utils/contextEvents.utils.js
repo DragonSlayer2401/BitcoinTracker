@@ -47,7 +47,7 @@ const extraKeys = [
   'breakAcceptance',
   'frameTransition',
 ];
-const eventFeatures = (row, name) => {
+export const eventFeatures = (row, name) => {
   const side = breakoutEvents.includes(name) ? row.breakDirection : row.trendDirection;
   if (![1, -1].includes(side)) return null;
   if (structuralEvents.includes(name) && !(row.protectedLevel > 0)) return null;

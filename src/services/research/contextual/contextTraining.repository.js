@@ -9,6 +9,7 @@ import {
 } from '@/features/ForecastResearch/features/ContextualLearning/utils/contextModels.utils';
 import { latestContextRun } from './contextual.repository';
 import { reconstructContext, readContextDataset } from './contextDataset.repository';
+import { addExpandedFits } from '../featureIntelligence/expandedTraining.service';
 
 const compactHistory = ({
   startsAt,
@@ -84,6 +85,7 @@ export const advanceContextLearning = async (client, now = Date.now) => {
   ]);
   const cohortKey = digest(JSON.stringify(manifest));
   const training = trainContextModels(rows, asOf);
+  await addExpandedFits(client, training, rows, asOf);
   const performance = compareContextModels(rows, asOf);
   const histories = {};
   for (const checkpoint of contextCheckpoints) {

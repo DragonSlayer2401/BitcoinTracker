@@ -3,7 +3,7 @@ import { createIndicatorState } from '../../../../../utils/priceIndicators.utils
 import { getBarTrueRange } from './zoneGeometry.utils.js';
 
 // Units, minimum consecutive bars, and (where meaningful) the reference level for crossings.
-const definitions = {
+export const indicatorDefinitions = {
   rsi: ['index_points', 15, 50],
   ema9: ['quote_per_BTC', 9],
   ema21: ['quote_per_BTC', 21],
@@ -183,7 +183,7 @@ const buildPoints = (bars) => {
 const isVolumeField = (name) => name === 'obv' || name.startsWith('relativeVolume');
 
 const describeFeature = (points, name, frame) => {
-  const [unit, warmupBars, reference] = definitions[name];
+  const [unit, warmupBars, reference] = indicatorDefinitions[name];
   const current = points.at(-1);
   const value = finiteOrNull(current?.[name]);
   const volume = isVolumeField(name);
@@ -309,7 +309,7 @@ const compareRsiPivots = (frame, bars, points) => {
 export const analyzeTechnicalIndicators = ({ frame, bars }) => {
   const points = buildPoints(bars);
   const features = Object.fromEntries(
-    Object.keys(definitions).map((name) => [name, describeFeature(points, name, frame)]),
+    Object.keys(indicatorDefinitions).map((name) => [name, describeFeature(points, name, frame)]),
   );
   const histogram = features.histogram;
   const histChange = histogram.change;

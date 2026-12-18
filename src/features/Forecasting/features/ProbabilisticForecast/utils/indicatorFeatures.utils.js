@@ -1,7 +1,7 @@
 import { analyzeTechnicalIndicators } from '../../TechnicalForecast/utils/technicalIndicators.utils';
 import { candleVwap } from '../../TechnicalForecast/utils/chartConfirmation.utils';
 
-const families = {
+export const indicatorFamilies = {
   trend: ['ema9', 'ema21', 'emaSpread', 'adx', 'diSpread'],
   momentum: [
     'rsi',
@@ -47,7 +47,7 @@ export const getIndicatorFeatures = (entry, decisionAt) => {
   const suffix = frame.intervalSeconds === 60 ? '' : '5m';
   const features = {};
   const missing = {};
-  for (const [family, keys] of Object.entries(families)) {
+  for (const [family, keys] of Object.entries(indicatorFamilies)) {
     for (const key of keys) {
       const name = family + '_' + key + suffix;
       const current = readings.features[key];

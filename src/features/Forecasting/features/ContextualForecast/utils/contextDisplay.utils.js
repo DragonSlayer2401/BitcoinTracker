@@ -66,6 +66,7 @@ export const modelLabels = {
   H: 'H · Raw market inputs',
   base: 'Statistical baseline',
   boosted: 'Gradient boosting',
+  expanded: 'Expanded research',
   pressure: 'With market pressure',
   analog: 'Historical matches',
 };

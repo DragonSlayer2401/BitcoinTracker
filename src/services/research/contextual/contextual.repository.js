@@ -185,7 +185,7 @@ export const createContextWriter = ({ client, initialize, runWriteOperation, now
     const start = performance.now();
     const row = buildContextForecast(packet, checkpoint, dependencies.history);
     if (!row) return false;
-    row.predictions = predictContextModels(dependencies.artifact, row);
+    row.predictions = predictContextModels(dependencies.artifact, row, packet);
     row.computationMs = performance.now() - start;
     return runWriteOperation(async () => {
       const tx = await getResearchWriteTransaction(client);
@@ -242,7 +242,7 @@ export const replayContext = async (tx, startsAt, checkpoint) => {
   const artifact = record.artifact_id ? await readSource(tx, record.artifact_id) : null;
   const row = buildContextForecast(packet, checkpoint, history, record.provenance);
   if (!row) return { status: 'unavailable' };
-  const predictions = predictContextModels(artifact, row);
+  const predictions = predictContextModels(artifact, row, packet);
   const matches =
     Object.keys(row).every((key) => JSON.stringify(row[key]) === JSON.stringify(saved[key])) &&
     JSON.stringify(predictions) === JSON.stringify(saved.predictions);

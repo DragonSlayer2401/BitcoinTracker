@@ -16,6 +16,7 @@
     "research:v3": "tsx --conditions=react-server --tsconfig jsconfig.json scripts/research/probabilistic.mjs",
     "research:context": "tsx --conditions=react-server --tsconfig jsconfig.json scripts/research/contextual.mjs",
     "research:independence": "tsx --conditions=react-server --tsconfig jsconfig.json scripts/research/auditIndependence.mjs",
+    "research:features": "tsx --conditions=react-server --tsconfig jsconfig.json scripts/research/featureIntelligence.mjs",
     "research:evaluate-movement": "tsx --tsconfig jsconfig.json scripts/research/evaluate-chart-movement.mjs",
     "research:evaluate-paths": "tsx --tsconfig jsconfig.json scripts/research/evaluate-price-paths.mjs",
     "research:evaluate-rounds": "tsx --tsconfig jsconfig.json scripts/research/evaluate-rounds.mjs",

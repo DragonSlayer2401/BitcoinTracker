@@ -18,6 +18,32 @@ const issue = (i, probabilityUp, checkpoint = 'T-60', offset = -60) => {
 };
 
 describe('Review only prospective estimates and matched execution evidence', () => {
+  it('scores expanded calls beyond the 72-hour detail window without changing the planned tests', () => {
+    const early = issue(1, 0.2);
+    early.predictions.expanded = testPrediction(0.8);
+    const recent = issue(8 * 96, 0.2);
+    recent.predictions.expanded = testPrediction(0.7);
+    const reconstructed = { ...issue(2, 0.8), provenance: 'reconstructed' };
+    reconstructed.predictions.expanded = testPrediction(0.1);
+    const { checkpoints, testing } = compareContextModels(
+      [early, reconstructed, issue(3, 0.6), recent],
+      publication,
+    );
+    const { models } = checkpoints['T-60'];
+    expect(models.expanded).toMatchObject({
+      issued: 2,
+      scored: 2,
+      correct: 1,
+      coverage: 2 / 3,
+      upRate: 1,
+      hit85Count: 2,
+      hit85: 1,
+    });
+    expect(models.expanded.brier).toBeCloseTo((0.2 ** 2 + 0.7 ** 2) / 2);
+    expect(models.G.scored).toBe(3);
+    expect(testing.familySize).toBe(224);
+  });
+
   it('keeps skipped, unverified and missing execution separate from official settlement scores', () => {
     const skipped = { ...contextRow(3), issuedAt: null, decisionAt: null };
     const pending = { ...issue(4, 0.3), settledAt: publication + 1, execution: null };

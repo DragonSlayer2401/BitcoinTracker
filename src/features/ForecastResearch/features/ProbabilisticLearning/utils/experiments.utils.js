@@ -24,19 +24,32 @@ const families = new Set([
 ]);
 export const familyOf = (key) => key.split('_')[0];
 
+// Registry diagnostics and candidate fitting must agree on which families
+// enter each variant before support and variation checks.
+export const acceptsOpeningInput = (variant, key) => {
+  if (!families.has(familyOf(key))) return false;
+  if (variant === 'pressure' || !variant) return true;
+  if (familyOf(key) === 'pressure') return false;
+  if (['logistic', 'rolling', 'recency'].includes(variant)) return BASELINE_FEATURES.includes(key);
+  if (variant === 'regime')
+    return (
+      BASELINE_FEATURES.includes(key) || familyOf(key) === 'regime' || key.endsWith('Interaction')
+    );
+  return true;
+};
+
 // All variants use identical chronological windows except the explicitly
 // named rolling and exponentially weighted training experiments.
 const fitVariants = (training) => {
   const all = new Set();
   for (const row of training) for (const key of Object.keys(row.features)) all.add(key);
-  const keys = [...all].filter((key) => families.has(familyOf(key))).sort();
+  const keys = [...all].filter((key) => acceptsOpeningInput('pressure', key)).sort();
   const encoded = encodeTraining(training, keys);
-  const technical = encoded.filter(({ column }) => familyOf(column.key) !== 'pressure');
-  const baseline = technical.filter(({ column }) => BASELINE_FEATURES.includes(column.key));
-  const regime = technical.filter(
-    ({ column: { key } }) =>
-      BASELINE_FEATURES.includes(key) || familyOf(key) === 'regime' || key.endsWith('Interaction'),
-  );
+  const select = (variant) =>
+    encoded.filter(({ column }) => acceptsOpeningInput(variant, column.key));
+  const technical = select('technical');
+  const baseline = select('logistic');
+  const regime = select('regime');
   const variants = {
     logistic: fitLogistic(training, baseline),
     regime: fitLogistic(training, regime),
@@ -54,7 +67,7 @@ const fitVariants = (training) => {
   }
   if ([...all].some((key) => key.startsWith('short_'))) {
     const short = keys
-      .filter((key) => familyOf(key) !== 'pressure')
+      .filter((key) => acceptsOpeningInput('shortHistory', key))
       .map((key) => (all.has('short_' + key) ? 'short_' + key : key));
     variants.shortHistory = fitLogistic(training, encodeTraining(training, short));
   }

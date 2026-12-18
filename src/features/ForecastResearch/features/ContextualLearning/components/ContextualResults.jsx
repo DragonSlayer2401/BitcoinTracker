@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import StudyTable from '../../../components/StudyTable';
 import { formatDateTime, formatPercent } from '@/utils/format.utils';
 import {
   checkpointLabel,
@@ -11,32 +12,6 @@ import { contextCheckpoints } from '../utils/contextModels.config';
 const decimal = (value) => (Number.isFinite(value) ? value.toFixed(3) : '—');
 const seconds = (value) => (Number.isFinite(value) ? (value / 1000).toFixed(1) + 's' : '—');
 const money = (value) => (Number.isFinite(value) ? '$' + value.toFixed(4) : '—');
-
-const StudyTable = ({ title, columns, rows }) => (
-  <div className="table-responsive" tabIndex={0} role="region" aria-label={title + ' table'}>
-    <table className="journal-rounds" aria-label={title}>
-      <thead>
-        <tr>
-          {columns.map((heading) => (
-            <th scope="col" key={heading}>
-              {heading}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map(([label, ...cells]) => (
-          <tr key={label + '/' + cells[0]}>
-            <th scope="row">{label}</th>
-            {cells.map((value, index) => (
-              <td key={columns[index + 1]}>{value ?? '—'}</td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  </div>
-);
 
 const scoreColumns = ['Scored', 'Coverage', 'Accuracy', 'Brier', 'Log loss'];
 const scores = (score) => [

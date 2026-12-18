@@ -2,6 +2,8 @@
 
 December 16, 2026 · KXBTC15M · [File inventory](files.md) · [Live monitoring and paper execution](monitoring.md)
 
+The [Feature Intelligence audit](feature-intelligence.md) reports the current model inputs, tests, recorder checks and measurements. See the [four-input fit](archive-feature-audit.md), [feature pipeline](feature-pipeline.md), [matched research methods](feature-research.md) and [dashboard guide](feature-dashboard.md) for details.
+
 The [contextual settlement study](contextual.md) covers the V2 and V3 audit, nine opening checkpoints, experimental models A–H, technical measurements, live assessments and evidence requirements. It runs alongside the existing publication process.
 
 The [prediction independence audit](independence.md) separates the current V2 calls from earlier versions, explains the published V3 coefficients and compares five shadow experiments. Run `pnpm research:independence --details` for a read-only snapshot with per-round evidence.

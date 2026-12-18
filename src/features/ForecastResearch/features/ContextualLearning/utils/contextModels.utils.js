@@ -9,6 +9,8 @@ import {
 import { checkpointRows, trainingExamples, validContextFeatures } from './contextRows.utils';
 import { evaluateContextFit, fitContextFold } from './contextFit.utils';
 import { fitEventModels, predictEventModels } from './contextEvents.utils';
+import { predictExpandedModel } from '../../FeatureIntelligence/utils/expandedModel.utils';
+import { contextFeaturesForFit } from '../../FeatureIntelligence/utils/featureRegistry.utils';
 
 export {
   contextCheckpoints,
@@ -90,7 +92,7 @@ export const trainContextModels = (rows, publishedAt) => {
 
 // The caller checks the artifact digest and records issuance after evaluation.
 // No fallback to a different checkpoint, earlier version or future fit.
-export const predictContextModels = (artifact, row) => {
+export const predictContextModels = (artifact, row, packet = null) => {
   const fit = artifact?.checkpoints?.[row?.checkpoint];
   if (
     !fit ||
@@ -126,5 +128,18 @@ export const predictContextModels = (artifact, row) => {
   }
   const events = predictEventModels(fit.events ?? {}, row, artifact.publishedAt);
   if (Object.keys(events).length) forecasts.events = events;
+  if (
+    fit.models.expanded &&
+    packet?.decisionAt === row.decisionAt &&
+    packet?.round?.startsAt === row.startsAt
+  ) {
+    const forecast = predictExpandedModel(fit.models.expanded, contextFeaturesForFit(row, packet));
+    if (forecast)
+      forecasts.expanded = {
+        ...forecast,
+        modelVersion: contextModelVersion,
+        publishedAt: artifact.publishedAt,
+      };
+  }
   return forecasts;
 };

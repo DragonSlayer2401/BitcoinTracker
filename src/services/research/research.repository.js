@@ -10,6 +10,7 @@ import { createRoundOpeningStore } from './openingRound/openingRound.repository'
 import { createContextWriter } from './contextual/contextual.repository';
 import { readTrainingProgress } from './probabilistic/progress.repository';
 import { readModelReport } from './probabilistic/learning.repository';
+import { readFeatureIntelligence } from './featureIntelligence/featureIntelligence.repository';
 import { createRoundMonitoringStore } from './roundMonitoring/roundMonitoring.repository';
 import { createForecastJournalStore } from './forecastJournal/forecastJournal.repository';
 import { isCollectorHeartbeat } from '@/features/ForecastResearch/features/EvidenceCollection/utils/collectorHealth.utils';
@@ -165,6 +166,7 @@ export const createResearchRepository = ({ client, mode = 'local-database', now 
     },
     readTrainingProgress: () => readTrainingProgress(client, now()),
     readProbabilisticReport: () => readModelReport(client, now()),
+    featureIntelligence: (parameters) => readFeatureIntelligence(client, parameters),
     ...createRoundMonitoringStore({ client, initialize, hasTable, runWriteOperation, now }),
     async writeCollectorHeartbeat(heartbeat) {
       if (!isCollectorHeartbeat(heartbeat))
@@ -306,6 +308,9 @@ export const getTrainingProgress = async () =>
   (await getDefaultRepository()).readTrainingProgress();
 export const readProbabilisticReport = async () =>
   (await getDefaultRepository()).readProbabilisticReport();
+
+export const getFeatureIntelligence = async (parameters) =>
+  (await getDefaultRepository()).featureIntelligence(parameters);
 export const recordForecastJournalPrices = async (input) =>
   (await getDefaultRepository()).recordForecastJournalPrices(input);
 export const nextForecastJournalPriceCheck = async () =>

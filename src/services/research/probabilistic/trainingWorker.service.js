@@ -18,7 +18,9 @@ export const trainingFailureStatus = (error) => {
 // Keep fitting off the server event loop. The recorder's owner runs this
 // process with the same configuration and never passes credentials via argv.
 export const runTrainingWorker = async () => {
-  if (process.env.NODE_ENV === 'test') return;
+  // The recorder reload test emulates development. Its child would otherwise
+  // load the project's database settings independently of the test repository.
+  if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) return;
   // Stagger reads and publication away from the other ten-second writers.
   await delay(1500);
   const executeTraining = async (script) =>

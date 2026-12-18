@@ -26,6 +26,7 @@ import { createCheckpointObserver } from '../contextual/checkpointObserver.servi
 import { reviewWindow, nextReview, nextRetry } from '../probabilistic/reviewSchedule.utils';
 import { runTrainingWorker, trainingFailureStatus } from '../probabilistic/trainingWorker.service';
 import { openingFeatureVersion } from '@/features/Forecasting/features/ProbabilisticForecast/utils/inference.utils';
+import { researchFeatureVersion } from '@/features/ForecastResearch/features/FeatureIntelligence/utils/contextMeasurements.utils';
 import { startOwnedRoundRecorder } from './openingRoundOwnership.service';
 import { refreshCoinbaseRecoveryHistory } from '@/services/coinbase/coinbaseRecoveryHistory.service';
 
@@ -187,7 +188,8 @@ export const startLocalOpeningRecorder = () => {
   // Next can load this hook more than once during local development.
   const key = Symbol.for('bitcointracker.openingRoundScheduler');
   // A long-running dev server can own the timer even while the standalone recorder is open.
-  const protocol = 'owned-round-recorder-context-1.1-' + openingFeatureVersion;
+  const protocol =
+    'owned-round-recorder-context-1.1-' + openingFeatureVersion + '-' + researchFeatureVersion;
   if (process[key]?.protocol === protocol) return;
   const previous = new Set(
     [globalThis[key], process[key]].filter((stop) => typeof stop === 'function'),

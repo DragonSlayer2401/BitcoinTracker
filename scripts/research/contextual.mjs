@@ -33,7 +33,17 @@ const run = async () => {
   try {
     if (action === 'train') {
       await createResearchRepository({ client }).initialize();
-      return await advanceContextLearning(client);
+      const review = await advanceContextLearning(client);
+      // Run after publication, in this existing child process. An independent
+      // reporting failure must never roll back or retry a successful fit.
+      try {
+        const { reviewFeatures } =
+          await import('../../src/services/research/featureIntelligence/featureReview.service.js');
+        await reviewFeatures(client, true);
+      } catch {
+        console.error('Feature review unavailable. Contextual learning completed.');
+      }
+      return review;
     }
     if (action === 'report')
       return (await readContextReport(client, Date.now())) ?? { status: 'awaiting_recorder' };

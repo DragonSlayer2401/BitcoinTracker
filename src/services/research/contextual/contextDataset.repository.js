@@ -95,7 +95,7 @@ const readLabels = async (tx, from, at) => {
   return labels;
 };
 
-const readSnapshots = async (tx, from, at) => {
+const readSnapshots = async (tx, from, at, expand, cached, detailSince) => {
   const snapshots = new Map();
   let after = 0;
   let damaged = 0;
@@ -107,8 +107,13 @@ const readSnapshots = async (tx, from, at) => {
  WHERE c.starts_at>=? AND c.recorded_at<=? AND c.schema_version=? AND c.rowid>? ORDER BY c.rowid LIMIT 256`,
       args: [from, at, contextFeatureSchemaVersion, after],
     });
+    const projections = cached ? await cached(rows.map((row) => row.content_hash)) : null;
     for (const record of rows) {
-      let row = readTrainingInput(record);
+      const compact = readTrainingInput(record);
+      const prior = compact && projections?.get(record.content_hash);
+      let row = expand ? null : compact;
+      if (expand && prior && compact.startsAt < detailSince)
+        row = { ...compact, features: { ...prior, ...compact.features } };
       if (!row && record.has_source) {
         const full = (
           await tx.execute({
@@ -117,7 +122,8 @@ const readSnapshots = async (tx, from, at) => {
           })
         ).rows[0];
         const decoded = decodeContextSnapshot(full);
-        if (decoded && !(await damagedSources(tx, [full])).size) row = compactContext(decoded);
+        if (decoded && expand) row = await expand(decoded, full, prior);
+        else if (decoded && !(await damagedSources(tx, [full])).size) row = compactContext(decoded);
       }
       if (!row || !record.has_source) {
         damaged++;
@@ -163,7 +169,11 @@ const readExecution = async (tx, from, at) => {
   };
 };
 
-export const readContextDataset = async (tx, at) => {
+export const readContextDataset = async (
+  tx,
+  at,
+  { expand, openings, cached, detailSince } = {},
+) => {
   const { first, live } = (
     await tx.execute({
       sql: `SELECT MIN(starts_at) AS first,MIN(CASE WHEN provenance='prospective' THEN starts_at END) AS live FROM contextual_snapshots WHERE schema_version=? AND recorded_at<=?`,
@@ -173,13 +183,17 @@ export const readContextDataset = async (tx, at) => {
   if (!first) return { rows: [], damaged: 0, from: null };
   // Bound the detailed study by whole UTC days; retain all original receipts.
   const from = Math.max(first, (Math.floor(at / 86400000) - 40) * 86400000);
-  const controls = await readDataset(tx, at, { from, includeContext: true, checkpointStudy: true });
+  const controls =
+    openings ?? (await readDataset(tx, at, { from, includeContext: true, checkpointStudy: true }));
   const originals = new Map(controls.map((row) => [row.startsAt, row]));
-  const { snapshots, damaged } = await readSnapshots(tx, from, at);
+  const { snapshots, damaged } = await readSnapshots(tx, from, at, expand, cached, detailSince);
   const labels = await readLabels(tx, from, at);
   const { quotes, trades } = await readExecution(tx, from, at);
   const rows = [];
-  for (let startsAt = from; startsAt + duration <= at; startsAt += duration) {
+  // An explanation can be recorded before settlement. Training still reads
+  // only completed rounds and never sees the expanded research projection.
+  const through = expand ? at + 60000 : at - duration;
+  for (let startsAt = from; startsAt <= through; startsAt += duration) {
     const original = originals.get(startsAt);
     const settled = labels.get(startsAt);
     const candidates = contextCheckpoints.map((name) => snapshots.get(key(startsAt, name)));
@@ -261,7 +275,17 @@ export const readContextDataset = async (tx, at) => {
               at,
             )
           : {};
-      rows.push({ ...base, ...row, valid, execution: execution(row.issuedAt), ...outcomes });
+      rows.push({
+        ...base,
+        ...row,
+        valid,
+        execution: execution(row.issuedAt),
+        ...outcomes,
+        ...(expand && {
+          officialTarget: settled?.target,
+          pathBars: original?.pathAvailableAt <= at ? original.pathBars : null,
+        }),
+      });
     }
   }
   return { rows, from, damaged };

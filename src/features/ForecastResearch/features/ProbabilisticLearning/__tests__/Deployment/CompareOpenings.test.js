@@ -160,6 +160,52 @@ it('separates statistically supported paired improvement from production eligibi
   expect(assessDeployment(constant).promotionEligible).toBe(false);
 });
 
+it('blocks a gain over V2 when the challenger loses to the majority direction alone', () => {
+  const rows = strong.map((row, i) => ({
+    ...row,
+    outcome: i % 12 < 2 ? 'DOWN' : 'UP',
+    v2Direction: 'DOWN',
+    direction: i % 12 < 5 ? 'DOWN' : 'UP',
+    probabilityUp: i % 12 < 5 ? 0.49 : 0.95,
+  }));
+  const { v3 } = prospectiveMetrics(rows);
+  expect(v3.accuracy).toBe(9 / 12);
+  expect(v3.brier).toBeLessThan((10 / 12) * (2 / 12));
+  expect(assessDeployment(rows)).toMatchObject({
+    statisticallySupported: true,
+    benchmarks: [
+      { side: 'UP', supported: false },
+      { side: 'DOWN', supported: true },
+    ],
+    promotionEligible: false,
+    reason: expect.stringContaining('benchmarks'),
+  });
+});
+
+it('vetoes worse probability loss even with supported gains against both constant sides', () => {
+  const rows = strong.map((row, i) => {
+    const direction = i % 5 < 3 ? row.outcome : opposite(row.outcome);
+    return {
+      ...row,
+      v2Direction: 'UP',
+      direction,
+      probabilityUp: direction === 'UP' ? 0.98 : 0.02,
+    };
+  });
+  const { v3 } = prospectiveMetrics(rows);
+  expect(v3.accuracy).toBe(0.6);
+  expect(v3.brier).toBeCloseTo(0.3844);
+  expect(assessDeployment(rows)).toMatchObject({
+    statisticallySupported: true,
+    benchmarks: [
+      { side: 'UP', supported: true },
+      { side: 'DOWN', supported: true },
+    ],
+    promotionEligible: false,
+    reason: expect.stringContaining('benchmarks'),
+  });
+});
+
 it.each([
   { probabilityUp: null },
   { reconstructed: true },

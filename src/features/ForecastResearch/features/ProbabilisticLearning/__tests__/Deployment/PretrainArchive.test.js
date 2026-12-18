@@ -27,7 +27,7 @@ import { getKalshiOutcome } from '@/features/MarketData/utils/kalshi/contract.ut
 
 jest.mock('server-only', () => ({}));
 
-const buildArchive = async (client) => {
+const buildArchive = async (client, { count = 483, missingChart = null } = {}) => {
   const market = marketAt(marketStart, 50000);
   const sample = createOpeningReference(
     getOpeningRound(marketStart),
@@ -37,16 +37,22 @@ const buildArchive = async (client) => {
   );
   const tx = await client.transaction('write');
   try {
-    for (let i = 0; i < 483; i++) {
+    for (let i = 0; i < count; i++) {
       const round = getOpeningRound(marketStart + i * 900000);
       const { startsAt, expiresAt, key } = round;
       const decisionAt = startsAt - 60000;
       const sign = i % 2 ? -1 : 1;
+      const modelVersion = 'coinbase-opening-path-v1';
+      const side = 'UP';
+      const method = 'primary_path_trend';
       const technical = JSON.stringify({
         roundKey: key,
         decisionAt,
         provenance: 'original-recording',
         schemaVersion: 'round-opening-technical-v2',
+        modelVersion,
+        trend: { side, method },
+        thesis: { contradicting: ['Weak pressure'] },
         inputAvailability: { candlesAt: decisionAt + Number(i === 0) },
         series: {
           construction: 'native-minutes',
@@ -55,17 +61,20 @@ const buildArchive = async (client) => {
         },
         anchor: { eventAt: decisionAt, availableAt: decisionAt, price: 50000 },
         chart: {
-          roundHorizon: {
-            intervalSeconds: 300,
-            horizonSeconds: 900,
-            confirmations: {
-              vwapBasis: 'five-bar-HLC3-volume-weighted',
-              candleVwap: 50000 - sign * 10,
-              ema9Change: sign * 5,
-              ema9Acceleration: sign,
-              obvChange: 3 * sign,
-            },
-          },
+          roundHorizon:
+            i === missingChart
+              ? null
+              : {
+                  intervalSeconds: 300,
+                  horizonSeconds: 900,
+                  confirmations: {
+                    vwapBasis: 'five-bar-HLC3-volume-weighted',
+                    candleVwap: 50000 - sign * 10,
+                    ema9Change: sign * 5,
+                    ema9Acceleration: sign,
+                    obvChange: 3 * sign,
+                  },
+                },
         },
       });
       const ticker = 'KXBTC15M-TEST-' + i;
@@ -98,19 +107,37 @@ const buildArchive = async (client) => {
       });
       await tx.execute({
         sql: 'INSERT INTO round_opening_decisions VALUES(?,?,?)',
-        args: [key, decisionAt, '{}'],
+        args: [
+          key,
+          decisionAt + Number(i === 5),
+          JSON.stringify({
+            schemaVersion: i === 6 ? 'round-opening-decision-v3' : 'round-opening-decision-v2',
+            modelVersion: i === 7 ? 'other' : modelVersion,
+            roundKey: key,
+            technicalDecisionAt: decisionAt + Number(i === 4),
+            issuedAt: decisionAt,
+            side: i === 8 ? 'DOWN' : side,
+            reason: method,
+          }),
+        ],
       });
       await tx.execute({
         sql: 'INSERT INTO round_opening_references VALUES(?,?,?,?)',
         args: [key, startsAt, startsAt, JSON.stringify(reference)],
       });
       await tx.execute({
-        sql: "INSERT INTO round_learning_reviews(starts_at,expires_at,outcome,issue_status,outcome_status,payload) VALUES(?,?,?,'issued','verified',?)",
+        sql: "INSERT INTO round_learning_reviews(starts_at,expires_at,outcome,prediction,issue_status,outcome_status,payload) VALUES(?,?,?,?,'issued','verified',?)",
         args: [
           startsAt,
           expiresAt,
           sign > 0 ? 'UP' : 'DOWN',
+          side,
           JSON.stringify({
+            modelVersion,
+            issuedAt: decisionAt,
+            cutoffAt: decisionAt,
+            prediction: side,
+            originalCall: i === 9 ? 'DOWN' : side,
             officialReceipt: i === 2 ? null : outcome,
             officialAvailableAt: availableAt,
           }),
@@ -125,6 +152,40 @@ const buildArchive = async (client) => {
     tx.close();
   }
 };
+
+it('accepts only matching issued V2 calls independently of chart reconstruction', async () => {
+  const client = createClient({ url: ':memory:' });
+  try {
+    await createResearchRepository({ client, now: () => marketStart }).initialize();
+    await buildArchive(client, { count: 11, missingChart: 10 });
+    const at = marketStart + 11 * 900000 + 2000;
+    const plain = await readArchive(client, at);
+    const diagnostics = await readArchive(client, at, { includeDiagnostics: true });
+    expect(plain.every((row) => !row.rule)).toBe(true);
+    for (const [index, row] of plain.entries()) expect(diagnostics[index]).toMatchObject(row);
+    expect(diagnostics.filter((row) => row.rule).map((row) => row.startsAt)).toEqual([
+      plain[3].startsAt,
+      plain[10].startsAt,
+    ]);
+    expect(diagnostics[3].rule).toMatchObject({
+      v2Version: 'coinbase-opening-path-v1',
+      v2Direction: 'UP',
+      outcome: 'DOWN',
+      close: 49999,
+      target: 50000,
+      sourceHash: plain[3].sourceHash,
+      settlementHash: plain[3].settlementHash,
+      contradictions: ['Weak pressure'],
+    });
+    expect(diagnostics[10]).toMatchObject({
+      reason: 'missing_comparable_chart',
+      category: 'partial',
+      rule: { outcome: 'UP' },
+    });
+  } finally {
+    client.close();
+  }
+});
 
 it('isolates reconstructed observations, ignores future and damaged records and shadows a skipped opening', async () => {
   const client = createClient({ url: ':memory:' });

@@ -7,27 +7,30 @@ const sign = (value) =>
 const flag = (condition) => (condition == null ? null : Number(condition));
 const oppose = (a, b) => ([a, b].every(Number.isFinite) ? flag(a * b < 0) : null);
 const distance = (price, anchor) => (price > 0 ? Math.log(price / anchor) : null);
-const categories = ['candlestick', 'continuation', 'consolidation', 'reversal'];
+export const patternCategories = ['candlestick', 'continuation', 'consolidation', 'reversal'];
+export const directionRegimes = ['bullish', 'bearish', 'ranging', 'choppy', 'transitional'];
+export const volatilityRegimes = ['low', 'normal', 'elevated', 'extreme'];
+export const regimeInteractionInputs = [
+  'momentum_return5',
+  'pattern_direction',
+  'pressure_spot',
+  'volatility_realizedVolatility5',
+];
 const stages = ['emerging', 'developing', 'formed', 'confirmed'];
 
 export const getRegimeFeatures = (state, features) => {
   const { readings, regime, volatility } = state ?? {};
   const interactions = {};
-  for (const name of ['bullish', 'bearish', 'ranging', 'choppy', 'transitional']) {
+  for (const name of directionRegimes) {
     const active = state ? flag(regime === name) : null;
     interactions['regime_' + name] = active;
-    for (const key of [
-      'momentum_return5',
-      'pattern_direction',
-      'pressure_spot',
-      'volatility_realizedVolatility5',
-    ]) {
+    for (const key of regimeInteractionInputs) {
       const family = key.split('_')[0];
       interactions[family + '_' + name + 'Interaction'] =
         active != null && Number.isFinite(features[key]) ? active * features[key] : null;
     }
   }
-  for (const name of ['low', 'normal', 'elevated', 'extreme']) {
+  for (const name of volatilityRegimes) {
     interactions['regime_' + name] = volatility ? flag(volatility === name) : null;
   }
   return {
@@ -159,7 +162,7 @@ export const getStructureFeatures = ({
         ]),
       ),
       ...Object.fromEntries(
-        categories.map((name) => [
+        patternCategories.map((name) => [
           'pattern_category_' + name,
           category ? flag(category === name) : null,
         ]),

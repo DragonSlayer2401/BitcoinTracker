@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { execFile } from 'node:child_process';
 import { advanceLearning } from '@/services/research/probabilistic/learning.repository';
 import { createClient } from '@libsql/client';
 import { createResearchRepository } from '@/services/research/research.repository';
@@ -11,9 +12,15 @@ import {
   startLocalOpeningRecorder,
 } from '@/services/research/openingRound/openingRoundScheduler.service';
 import { getOpeningRound } from '../../utils/roundSchedule.utils';
+import { openingFeatureVersion } from '@/features/Forecasting/features/ProbabilisticForecast/utils/inference.utils';
+import { researchFeatureVersion } from '@/features/ForecastResearch/features/FeatureIntelligence/utils/contextMeasurements.utils';
 import { marketStart, marketAt, patternFeeds } from '../helpers/openingFixtures';
 
 jest.mock('server-only', () => ({}));
+jest.mock('node:child_process', () => ({
+  ...jest.requireActual('node:child_process'),
+  execFile: jest.fn((file, args, options, done) => done(null, { stdout: '', stderr: '' })),
+}));
 jest.mock('@/services/coinbase/roundPressure.service', () => ({
   startRoundPressureCapture: jest.fn(() => () => {}),
   readRoundPressure: jest.fn(() => null),
@@ -328,11 +335,14 @@ it('waits for the old owner to drain once when a running dev server adopts share
     ...process.env,
     NODE_ENV: 'development',
   });
-  process[key] = Object.assign(oldStop, { protocol: 'owned-round-recorder-probabilistic-v3' });
+  process[key] = Object.assign(oldStop, {
+    protocol: 'owned-round-recorder-context-1.1-' + openingFeatureVersion,
+  });
   globalThis[key] = priorGlobalStop;
   try {
     startLocalOpeningRecorder();
     const replacement = process[key];
+    expect(replacement.protocol).toContain(researchFeatureVersion);
     startLocalOpeningRecorder();
     expect(oldStop).toHaveBeenCalledTimes(1);
     expect(priorGlobalStop).toHaveBeenCalledTimes(1);
@@ -341,6 +351,8 @@ it('waits for the old owner to drain once when a running dev server adopts share
     finishOld();
     await jest.advanceTimersByTimeAsync(0);
     expect(jest.getTimerCount()).toBe(1);
+    await replacement();
+    expect(execFile).not.toHaveBeenCalled();
   } finally {
     finishOld?.();
     await process[key]?.();
